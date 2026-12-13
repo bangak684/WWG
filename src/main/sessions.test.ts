@@ -1,0 +1,253 @@
+import { expect, test, vi } from 'vitest'
+import type { Entry, GitInfo, WwgEvent } from '../shared/types'
+import { CANCEL_MESSAGE } from './permissions'
+import { isRecentExternal, NEW_SESSION_TITLE, NOT_LOGGED_IN_HINT, SessionManager, type Sdk } from './sessions'
+
+const DIR = '/tmp/wwg-프로젝트'
+const NOW = 1_800_000_000_000
+const NO_GIT: GitInfo = { isRepo: false, branch: null, changes: [] }
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+type Item = { msg?: unknown; error?: Error; done?: true }
+
+// 받은 인자를 기록하고, 테스트가 밀어 넣는 메시지를 내보내는 가짜 query
+function fakeQuery(params: { prompt: AsyncIterable<{ message: { content: unknown } }>; options: Record<string, any> }) {
+  const items: Item[] = []
+  let wake: (() => void) | null = null
+  const put = (item: Item) => { items.push(item); wake?.() }
+  return {
+    params,
+    emit: (msg: unknown) => put({ msg }),
+    fail: (error: Error) => put({ error }),
+    interrupt: vi.fn(async () => undefined),
+    setModel: vi.fn(async () => {}),
+    setPermissionMode: vi.fn(async () => undefined),
+    supportedModels: vi.fn(async () => [{ value: 'claude-opus-5-5', displayName: 'Opus 5.5', description: '', supportsAutoMode: true }]),
+    getContextUsage: vi.fn(async () => ({ percentage: 12 })),
+    close: vi.fn(() => put({ done: true })),
+    async *[Symbol.asyncIterator]() {
+      for (;;) {
+        const item = items.shift()
+        if (!item) await new Promise<void>((resolve) => (wake = resolve))
+        else if (item.error) throw item.error
+        else if (item.done) return
+        else yield item.msg
+      }
+    },
+  }
+}
+
+function setup(over: { sessions?: unknown[]; messages?: unknown[] } = {}) {
+  const runs: ReturnType<typeof fakeQuery>[] = []
+  const sdk = {
+    query: vi.fn((params: Parameters<typeof fakeQuery>[0]) => { const q = fakeQuery(params); runs.push(q); return q }),
+    listSessions: vi.fn(async () => over.sessions ?? []),
+    getSessionMessages: vi.fn(async () => over.messages ?? []),
+  }
+  const events: WwgEvent[] = []
+  const manager = new SessionManager({
+    sdk: sdk as unknown as Sdk,
+    env: { PATH: '/opt/homebrew/bin:/usr/bin' },
+    emit: (e) => events.push(e),
+    readGit: vi.fn(async () => NO_GIT),
+    now: () => NOW,
+  })
+  const patches = (key: string) => events.flatMap((e) => (e.type === 'patch' && e.key === key ? [e.patch] : []))
+  const added = (key: string): Entry[] => events.flatMap((e) => (e.type === 'ops' && e.key === key ? e.ops.flatMap((o) => (o.op === 'add' ? [o.entry] : [])) : []))
+  return { sdk, runs, events, manager, patches, added }
+}
+
+const init = { type: 'system', subtype: 'init', session_id: 's1', model: 'claude-opus-5-5', permissionMode: 'default' }
+const assistant = (uuid: string, content: unknown[]) => ({ type: 'assistant', uuid, parent_tool_use_id: null, message: { role: 'assistant', content } })
+const history = [
+  { type: 'user', uuid: 'u1', session_id: 's1', parent_tool_use_id: null, message: { role: 'user', content: '로그인 화면을 만들어줘' } },
+  { type: 'assistant', uuid: 'a1', session_id: 's1', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: '만들었습니다' }] } },
+]
+
+test('새 세션의 첫 전송이 정해진 옵션으로 query를 시작한다', async () => {
+  const { manager, runs } = setup()
+  const view = await manager.open(DIR, null)
+  expect(view.key).toMatch(/^new:/)
+  expect(view.title).toBe(NEW_SESSION_TITLE)
+  await manager.send(view.key, '안녕')
+  const { options, prompt } = runs[0].params
+  expect(options.cwd).toBe(DIR)
+  expect(options.resume).toBeUndefined()
+  expect(options.env).toMatchObject({ PATH: '/opt/homebrew/bin:/usr/bin', CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', CLAUDE_CODE_ENABLE_TASKS: '0', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' })
+  expect(options.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code' })
+  expect(options).not.toHaveProperty('permissionMode')
+  expect(options).not.toHaveProperty('settingSources')
+  const first = await prompt[Symbol.asyncIterator]().next()
+  expect(first.value.message.content).toBe('안녕')
+  expect(view.title).toBe('안녕')
+  expect(view.state).toBe('running')
+})
+
+test('init 메시지가 sessionId, 모델, 모드를 알린다', async () => {
+  const { manager, runs, events } = setup()
+  const { key } = await manager.open(DIR, null)
+  await manager.send(key, '안녕')
+  runs[0].emit(init)
+  await flush()
+  expect(events).toContainEqual({ type: 'patch', key, patch: { sessionId: 's1', model: 'claude-opus-5-5', permissionMode: 'default' } })
+})
+
+test('어시스턴트 메시지가 대화 항목과 요약으로 나온다', async () => {
+  const { manager, runs, patches, added } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '할 일을 세워줘')
+  runs[0].emit({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '세우' } } })
+  await flush()
+  expect(view.streamingText).toBe('세우')
+  const todos = [{ content: 'A', status: 'completed', activeForm: 'A 중' }, { content: 'B', status: 'pending', activeForm: 'B 중' }]
+  runs[0].emit({ ...assistant('a1', [{ type: 'text', text: '세웠습니다' }, { type: 'tool_use', id: 't1', name: 'TodoWrite', input: { todos } }]), context_usage: { percentage: 41 } })
+  await flush()
+  expect(added(view.key).map((e) => e.id)).toEqual(['local:0', 'a1:0', 't1'])
+  expect(patches(view.key).some((p) => p.summary?.todoTotal === 2 && p.streamingText === '' && p.contextPercent === 41)).toBe(true)
+  expect(view.summary.todoDone).toBe(1)
+})
+
+test('권한 요청이 대기 목록과 상태로 나오고 답하면 풀린다', async () => {
+  const { manager, runs, patches } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, 'ls 해줘')
+  const result = runs[0].params.options.canUseTool('Bash', { command: 'ls' }, { signal: new AbortController().signal, toolUseID: 'r1' })
+  expect(patches(view.key).some((p) => p.pending?.length === 1 && p.state === 'requires_action')).toBe(true)
+  manager.answer(view.key, 'r1', { kind: 'allow' })
+  expect(await result).toEqual({ behavior: 'allow', updatedInput: { command: 'ls' } })
+  expect(view.pending).toEqual([])
+  expect(view.state).toBe('running')
+})
+
+test('지난 세션을 열면 기록에서 대화와 요약을 복원한다', async () => {
+  const { manager } = setup({ messages: history })
+  const view = await manager.open(DIR, 's1')
+  expect(view.entries).toHaveLength(2)
+  expect(view.summary.goal).toBe('로그인 화면을 만들어줘')
+  expect(view.state).toBe('idle')
+  expect(view.contextPercent).toBeNull()
+  expect(view.tasks).toEqual([])
+  expect(view.git).toEqual(NO_GIT)
+})
+
+test('같은 세션을 두 번 열면 같은 화면 상태를 돌려준다', async () => {
+  const { manager, sdk } = setup({ messages: history })
+  const [a, b] = await Promise.all([manager.open(DIR, 's1'), manager.open(DIR, 's1')])
+  const c = await manager.open(DIR, 's1')
+  expect(b.key).toBe(a.key)
+  expect(c.key).toBe(a.key)
+  expect(sdk.getSessionMessages).toHaveBeenCalledTimes(1)
+  expect(sdk.getSessionMessages).toHaveBeenCalledWith('s1', { dir: DIR })
+})
+
+test('지난 세션에서 보내면 resume으로 시작한다', async () => {
+  const { manager, runs } = setup({ messages: history })
+  const { key } = await manager.open(DIR, 's1')
+  await manager.send(key, '이어서 해줘')
+  expect(runs[0].params.options.resume).toBe('s1')
+})
+
+test('로그인 오류는 안내와 함께 오류 상태가 되고 다음 전송에서 다시 시작한다', async () => {
+  const { manager, runs, sdk, added } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '안녕')
+  const waiting = runs[0].params.options.canUseTool('Bash', {}, { signal: new AbortController().signal, toolUseID: 'r1' })
+  runs[0].emit(init)
+  runs[0].fail(new Error('Not logged in · Please run /login'))
+  await flush()
+  const error = added(view.key).find((e) => e.kind === 'error')
+  expect(error?.kind === 'error' && error.text).toBe(`Not logged in · Please run /login\n${NOT_LOGGED_IN_HINT}`)
+  expect(view.state).toBe('error')
+  expect(await waiting).toEqual({ behavior: 'deny', message: CANCEL_MESSAGE })
+  await manager.send(view.key, '다시')
+  expect(sdk.query).toHaveBeenCalledTimes(2)
+  expect(runs[1].params.options.resume).toBe('s1')
+  expect(view.state).toBe('running')
+})
+
+test('최근에 바뀐 외부 세션만 확인이 필요하다', async () => {
+  expect(isRecentExternal(1000, 1000 + 119_999)).toBe(true)
+  expect(isRecentExternal(1000, 1000 + 120_000)).toBe(false)
+  const { manager, sdk } = setup({ sessions: [{ sessionId: 's1', summary: '로그인 화면', lastModified: NOW - 60_000 }, { sessionId: 's2', summary: '', firstPrompt: '', lastModified: NOW - 600_000 }] })
+  expect(await manager.list(DIR)).toEqual([
+    { sessionId: 's1', dir: DIR, title: '로그인 화면', lastModified: NOW - 60_000 },
+    { sessionId: 's2', dir: DIR, title: '(제목 없음)', lastModified: NOW - 600_000 },
+  ])
+  // 워크트리의 세션은 이 폴더에서 이어 할 수 없어서 목록에 넣지 않는다
+  expect(sdk.listSessions).toHaveBeenCalledWith({ dir: DIR, limit: 200, includeWorktrees: false })
+  const recent = await manager.open(DIR, 's1')
+  expect(recent.title).toBe('로그인 화면')
+  expect(manager.needsConfirm(recent.key)).toBe(true)
+  await manager.send(recent.key, '이어서')
+  expect(manager.needsConfirm(recent.key)).toBe(false)
+  expect(manager.needsConfirm((await manager.open(DIR, 's2')).key)).toBe(false)
+  expect(manager.needsConfirm((await manager.open(DIR, null)).key)).toBe(false)
+})
+
+test('closeAll이 대기 요청을 풀고 실행을 닫는다', async () => {
+  const { manager, runs } = setup()
+  const { key } = await manager.open(DIR, null)
+  await manager.send(key, '안녕')
+  expect(manager.activeCount()).toBe(1)
+  const waiting = runs[0].params.options.canUseTool('Bash', {}, { signal: new AbortController().signal, toolUseID: 'r1' })
+  await manager.closeAll()
+  expect(await waiting).toEqual({ behavior: 'deny', message: CANCEL_MESSAGE })
+  expect(runs[0].close).toHaveBeenCalled()
+  expect(manager.activeCount()).toBe(0)
+})
+
+test('실행 전에 고른 모드는 시작 옵션으로 넘긴다', async () => {
+  const { manager, runs } = setup()
+  const view = await manager.open(DIR, null)
+  await expect(manager.setModel(view.key, 'claude-opus-5-5')).rejects.toThrow('세션을 시작한 뒤에 바꿀 수 있습니다')
+  expect(await manager.models(view.key)).toEqual([])
+  await manager.setPermissionMode(view.key, 'plan')
+  expect(view.permissionMode).toBe('plan')
+  await manager.send(view.key, '계획만 세워줘')
+  expect(runs[0].params.options.permissionMode).toBe('plan')
+  expect(await manager.models(view.key)).toEqual([{ value: 'claude-opus-5-5', displayName: 'Opus 5.5', supportsAutoMode: true }])
+  await manager.setModel(view.key, 'claude-opus-5-5')
+  expect(runs[0].setModel).toHaveBeenCalledWith('claude-opus-5-5')
+  await manager.setPermissionMode(view.key, 'acceptEdits')
+  expect(runs[0].setPermissionMode).toHaveBeenCalledWith('acceptEdits')
+})
+
+test('result 오류는 오류 항목으로 나오고 세션은 살아 있다', async () => {
+  const { manager, runs, sdk, added } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '안녕')
+  runs[0].emit({ type: 'system', subtype: 'session_state_changed', state: 'running' })
+  runs[0].emit({ type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['차례 한도를 넘었습니다'] })
+  runs[0].emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+  await flush()
+  expect(added(view.key).at(-1)).toMatchObject({ kind: 'error', text: '차례 한도를 넘었습니다' })
+  expect(view.state).toBe('idle')
+  expect(view.contextPercent).toBe(12) // 이번 차례에 context_usage가 없어서 getContextUsage로 채운다
+  await manager.send(view.key, '다시')
+  expect(sdk.query).toHaveBeenCalledTimes(1)
+})
+
+test('모양이 틀린 메시지가 와도 세션이 죽지 않는다', async () => {
+  const { manager, runs, added } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '안녕')
+  const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+  runs[0].emit({ type: 'stream_event', parent_tool_use_id: null })
+  runs[0].emit({ type: 'system' })
+  runs[0].emit(null)
+  runs[0].emit(assistant('a1', [{ type: 'text', text: '네' }]))
+  await flush()
+  quiet.mockRestore()
+  expect(added(view.key).at(-1)).toMatchObject({ kind: 'assistant', text: '네' })
+  expect(view.state).toBe('running')
+})
+
+test('중단하면 SDK에 알리고 대기 요청을 푼다', async () => {
+  const { manager, runs } = setup()
+  const { key } = await manager.open(DIR, null)
+  await manager.send(key, '안녕')
+  const waiting = runs[0].params.options.canUseTool('Bash', {}, { signal: new AbortController().signal, toolUseID: 'r1' })
+  await manager.interrupt(key)
+  expect(runs[0].interrupt).toHaveBeenCalled()
+  expect(await waiting).toEqual({ behavior: 'deny', message: CANCEL_MESSAGE })
+})
