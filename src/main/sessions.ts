@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { ImageInput } from '../shared/attachments'
 import { acpDraft, draftsFromSuggestions, matchesAcp, ruleLabel, ruleString, type RuleDraft } from '../shared/allowRules'
 import { applyOps, toOps, type RawMessage } from '../shared/entries'
 import { deriveState, summarize } from '../shared/summarize'
@@ -25,6 +26,7 @@ export const NOT_LOGGED_IN_HINT = '터미널에서 `claude`를 실행해 로그�
 export const PROVIDER_HINT = '오른쪽 정보의 프로바이더 설정(키, 주소, 지역)을 확인한 뒤 다시 시도하세요.'
 export const NEW_SESSION_TITLE = '새 세션'
 export const RECENT_EXTERNAL_MS = 120_000
+export const IMAGES_CLAUDE_ONLY = '이미지는 Claude 세션에서만 보낼 수 있습니다.'
 export const REVOKE_PARTIAL = '규칙은 지웠지만 실행 중인 세션 일부에는 아직 남아 있습니다. 그 세션을 중단하고 다시 보내면 사라집니다.'
 
 export function isRecentExternal(lastModified: number, now: number): boolean {
@@ -139,11 +141,12 @@ export class SessionManager {
     return !s.started && meta !== undefined && isRecentExternal(meta.lastModified, (this.deps.now ?? Date.now)())
   }
 
-  async send(key: string, text: string): Promise<void> {
+  async send(key: string, text: string, images: ImageInput[] = []): Promise<void> {
     const s = this.get(key)
-    if (!text.trim()) return
-    const entry: Entry = { kind: 'user', id: `local:${s.seq++}`, text }
-    this.apply(s, [{ op: 'add', entry }], s.view.title === NEW_SESSION_TITLE ? { title: text.trim().slice(0, 60) } : {})
+    if (!text.trim() && !images.length) return
+    if (images.length && s.view.agent !== CLAUDE) throw new Error(IMAGES_CLAUDE_ONLY)
+    const entry: Entry = { kind: 'user', id: `local:${s.seq++}`, text, ...(images.length ? { images: images.length } : {}) }
+    this.apply(s, [{ op: 'add', entry }], s.view.title === NEW_SESSION_TITLE ? { title: text.trim().slice(0, 60) || '이미지' } : {})
     let run = s.run
     if (!run) {
       try {
@@ -156,7 +159,10 @@ export class SessionManager {
         return
       }
     }
-    run.queue.push({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null })
+    const content = images.length
+      ? [...images.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mediaType as 'image/png', data: i.data } })), ...(text.trim() ? [{ type: 'text' as const, text }] : [])]
+      : text
+    run.queue.push({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null })
     s.errored = false
     s.sdkState = 'running'
     this.sync(s)

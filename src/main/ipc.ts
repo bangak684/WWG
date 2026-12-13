@@ -1,3 +1,4 @@
+import { isImages } from '../shared/attachments'
 import type { AgentChoice, FileDiff } from '../shared/types'
 import type { UsageReport } from '../shared/usage'
 import type { Library } from './library'
@@ -58,11 +59,12 @@ export function registerIpc(deps: {
     const id = str(sessionId)
     return manager.open(d, SESSION_ID.test(id) || manager.knows(id) ? id : bad())
   })
-  on('send', async (key, text) => {
+  on('send', async (key, text, images) => {
     const k = str(key)
     const t = str(text)
+    if (images !== undefined && !isImages(images)) bad()
     if (manager.needsConfirm(k) && !(await deps.confirm(CONFIRM_EXTERNAL))) return false
-    await manager.send(k, t)
+    await (images?.length ? manager.send(k, t, images) : manager.send(k, t))
     return true
   })
   on('interrupt', async (key) => manager.interrupt(str(key)))

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { WwgApi, WwgEvent } from '../shared/types'
 
 const call = (name: string) => (...args: unknown[]) => ipcRenderer.invoke(`wwg:${name}`, ...args)
@@ -12,6 +12,7 @@ const api: WwgApi = {
   agents: call('agents'),
   open: call('open'),
   send: call('send'),
+  pathForFile: (file) => webUtils.getPathForFile(file),
   interrupt: call('interrupt'),
   answer: call('answer'),
   removeAllowRule: call('removeAllowRule'),

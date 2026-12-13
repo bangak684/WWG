@@ -392,3 +392,23 @@ test('지난 세션을 열면 저장해 둔 사용량이 보이고, 이어 한 �
   await flush()
   expect(record).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', fresh: false }))
 })
+
+test('이미지를 붙여 보내면 이미지 블록과 글이 함께 간다', async () => {
+  const { manager, runs, added } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '이 화면 봐줘', [{ mediaType: 'image/png', data: 'aGk=' }])
+  const sent: unknown[] = []
+  for await (const m of runs[0].params.prompt) { sent.push(m.message.content); break }
+  expect(sent[0]).toEqual([{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGk=' } }, { type: 'text', text: '이 화면 봐줘' }])
+  expect(added(view.key)[0]).toMatchObject({ kind: 'user', text: '이 화면 봐줘', images: 1 })
+})
+
+test('글 없이 이미지만 보낼 수 있고, 둘 다 없으면 보내지 않는다', async () => {
+  const { manager, runs, added, sdk } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '  ', [])
+  expect(sdk.query).not.toHaveBeenCalled()
+  await manager.send(view.key, '', [{ mediaType: 'image/jpeg', data: 'aGk=' }])
+  for await (const m of runs[0].params.prompt) { expect(m.message.content).toEqual([{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'aGk=' } }]); break }
+  expect(added(view.key)[0]).toMatchObject({ kind: 'user', text: '', images: 1 })
+})

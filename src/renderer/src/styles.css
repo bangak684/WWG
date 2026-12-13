@@ -306,3 +306,10 @@ kbd { margin-left: 6px; font: 11px var(--sans); opacity: 0.6; }
 .usage-table th:first-child { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .usage-table thead th { color: var(--muted); font-size: 12px; }
 .usage-table small { display: block; color: var(--muted); font-size: 11px; }
+
+/* 붙인 이미지 */
+.attached { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; padding: 0; list-style: none; }
+.attached li { position: relative; }
+.attached img { display: block; width: 64px; height: 64px; border: 1px solid var(--line); border-radius: 6px; object-fit: cover; }
+.attached .icon-button { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); font-size: 12px; line-height: 15px; }
+.msg-images { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
