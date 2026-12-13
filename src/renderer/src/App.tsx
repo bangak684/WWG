@@ -6,7 +6,7 @@ import { errorText } from './chatLogic'
 import { Library } from './Library'
 import { Rail } from './Rail'
 import { SessionList } from './SessionList'
-import { initialState, reducer, titleOf } from './store'
+import { initialState, reducer, titleOf, workspaceOf } from './store'
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
@@ -30,11 +30,14 @@ export function App() {
   useEffect(() => {
     run(window.wwg.workspaces().then(setWorkspaces))
     run(window.wwg.agents().then(setAgents))
+    run(window.wwg.schedules().then((schedules) => dispatch({ type: 'event', event: { type: 'schedules', schedules } })))
     run(window.wwg.library().then(setLibrary))
     const unsubscribe = window.wwg.onEvent((event) => {
       dispatch({ type: 'event', event })
       // 차례가 끝나면 제목과 최근 순서가 바뀌므로 그 폴더의 목록을 다시 읽는다
-      const dir = event.type === 'patch' && event.patch.state === 'idle' ? latest.current.views[event.key]?.dir : undefined
+      // 워크트리를 지워 세션이 빠졌을 때도 다시 읽는다. latest는 아직 이 이벤트 전의 상태다
+      const changed = (event.type === 'patch' && event.patch.state === 'idle') || event.type === 'gone' ? latest.current.views[event.key] : undefined
+      const dir = changed ? workspaceOf(changed) : undefined
       if (dir) refreshList(dir)
     })
     // 다른 곳(터미널 등)에서 만든 세션을 창으로 돌아올 때 반영한다
@@ -55,7 +58,8 @@ export function App() {
         state={state}
         notice={notice}
         agents={agents}
-        onOpen={(dir, sessionId, agent) => run(window.wwg.open(dir, sessionId, agent).then((view) => dispatch({ type: 'opened', view })))}
+        onOpen={(dir, sessionId, agent, options) => run((options ? window.wwg.open(dir, sessionId, agent, options) : window.wwg.open(dir, sessionId, agent)).then((view) => dispatch({ type: 'opened', view })))}
+        run={run}
         onSelect={select}
         onAddWorkspace={() => run(window.wwg.addWorkspace().then(setWorkspaces))}
         onRemoveWorkspace={(dir) => run(window.wwg.removeWorkspace(dir).then(setWorkspaces))}
@@ -64,7 +68,7 @@ export function App() {
       <Chat view={view} title={view ? titleOf(state, view) : ''} />
       <aside className="rail" aria-label="세션 요약">
         {/* 세션을 바꾸면 모델 목록과 오류 표시를 새로 시작한다 */}
-        <Rail key={view?.key ?? ''} view={view} agentName={agents.find((a) => a.id === view?.agent)?.name ?? view?.agent ?? ''} />
+        <Rail key={view?.key ?? ''} view={view} agentName={agents.find((a) => a.id === view?.agent)?.name ?? view?.agent ?? ''} onNotice={setNotice} />
         <ActiveSessions state={state} onSelect={select} />
       </aside>
     </div>

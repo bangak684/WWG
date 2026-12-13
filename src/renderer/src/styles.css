@@ -229,6 +229,27 @@ progress::-webkit-progress-value { background: var(--run); transition: width 0.3
 .active-row progress { grid-column: 2 / -1; }
 .empty { margin: auto; padding: 24px; color: var(--muted); text-align: center; }
 
+/* 워크트리와 예약 실행 */
+.worktree-toggle { flex: none; display: flex; align-items: center; gap: 3px; padding: 0 4px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.info .worktree { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.info .worktree span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.info .worktree .quiet { flex: none; width: auto; height: 22px; }
+.info .worktree .quiet:disabled { opacity: 0.4; }
+.schedules { margin-top: 2px; }
+.schedule-list { list-style: none; margin: 0; padding: 0; }
+.schedule { display: flex; flex-direction: column; gap: 1px; padding: 4px 4px 4px 8px; border-radius: 6px; font-size: 12px; }
+.schedule:hover { background: var(--hover); }
+.schedule-off { opacity: 0.55; }
+.schedule-head { display: flex; align-items: center; gap: 2px; }
+.schedule-repeat { flex: 1; min-width: 0; font-weight: 600; }
+.schedule-prompt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.schedule-meta { color: var(--muted); overflow-wrap: anywhere; }
+.schedule-form { display: flex; flex-direction: column; gap: 6px; padding: 6px 4px; }
+.schedule-form textarea { resize: vertical; }
+.schedule-when { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.schedule-when label { display: flex; align-items: center; gap: 3px; }
+.schedule-when input[type='number'] { width: 64px; }
+.schedule-when input, .schedule-when select { font: inherit; color: inherit; }
 /* 변경된 파일 하나의 diff: 창 위에 뜨는 대화 상자 */
 .diff { width: min(1100px, 92vw); height: 86vh; max-width: none; max-height: none; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--ink); }
 .diff[open] { display: flex; flex-direction: column; }

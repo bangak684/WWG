@@ -42,7 +42,18 @@ export class Notifier {
   }
 
   observe(e: WwgEvent): void {
-    if (e.type === 'delta' || e.type === 'select') return
+    if (e.type === 'delta' || e.type === 'select' || e.type === 'schedules') return
+    if (e.type === 'gone') {
+      this.sessions.delete(e.key)
+      return
+    }
+    if (e.type === 'opened') {
+      // 화면이 열지 않은 세션(예약 실행)도 같은 기준으로 알린다
+      const t = this.track(e.view.key)
+      t.title = e.view.title
+      t.state = e.view.state
+      return
+    }
     const t = this.track(e.key)
     if (e.type === 'ops') {
       for (const op of e.ops) {

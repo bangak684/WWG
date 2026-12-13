@@ -120,3 +120,12 @@ test('requestBody: 인자가 없으면 도구 이름만', () => {
   expect(requestBody({ id: 'x', kind: 'permission', toolName: 'WebFetch', input: {} })).toBe('WebFetch')
   expect(requestBody({ id: 'x', kind: 'permission', toolName: 'Bash', input: { command: 'ls\n  -la' } })).toBe('Bash: ls -la')
 })
+
+test('예약 실행으로 열린 세션도 끝나면 알리고, 예약 목록과 지운 세션 이벤트는 넘어간다', () => {
+  const { shown, send, state } = setup()
+  const view = { key: KEY, title: '예약', state: 'idle' } as unknown as Extract<WwgEvent, { type: 'opened' }>['view']
+  send({ type: 'opened', view }, { type: 'schedules', schedules: [] }, state('running'), answer('정리 끝'), state('idle'))
+  expect(shown).toEqual([{ key: KEY, kind: 'done', title: '작업 완료 · n8n / 예약', body: '정리 끝' }])
+  send({ type: 'gone', key: KEY })
+  expect(() => send(state('idle'))).not.toThrow()
+})

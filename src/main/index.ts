@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { getSessionMessages, listSessions, query } from '@anthropic-ai/claude-agent-sdk'
 import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
 import { isSafeExternalUrl } from '../shared/links'
-import { CLAUDE } from '../shared/types'
+import { CLAUDE, type WwgEvent } from '../shared/types'
 import { acpSdk } from './acp'
 import { createRuleStore } from './allow-rules'
 import { createClaudeReviewer, setApprovalLog } from './approval'
@@ -11,6 +11,7 @@ import { createSessionIndex, loadAgents } from './agents'
 import { readDiff } from './diff'
 import { readGit } from './git'
 import { registerIpc } from './ipc'
+import { registerLaterIpc } from './ipc-later'
 import { createLibrary } from './library'
 import { LIBRARY_TOOLS, libraryServer } from './library-mcp'
 import { Notifier, type Notice } from './notify'
@@ -18,6 +19,8 @@ import { packagedClaudePath } from './paths'
 import { SessionManager } from './sessions'
 import { subagentServer } from './subagent'
 import { loginShellEnv } from './shell-env'
+import { Scheduler } from './schedules'
+import { createWorktree, createWorktreeStore, git } from './worktrees'
 import { loadWorkspaces, saveWorkspaces } from './workspaces'
 
 const indexHtml = join(import.meta.dirname, '../renderer/index.html')
@@ -95,6 +98,12 @@ app.whenReady().then(async () => {
   setApprovalLog(join(app.getPath('userData'), 'auto-approvals.jsonl'))
   const agentDefs = loadAgents(join(app.getPath('userData'), 'agents.json'))
   const agentSessions = createSessionIndex(join(app.getPath('userData'), 'agent-sessions.json'))
+  const worktrees = createWorktreeStore(join(app.getPath('userData'), 'worktrees.json'))
+  const worktreeRoot = join(app.getPath('userData'), 'worktrees')
+  const send = (e: WwgEvent) => {
+    notifier.observe(e)
+    if (win && !win.isDestroyed()) win.webContents.send('wwg:event', e)
+  }
   const library = createLibrary(join(app.getPath('userData'), 'library'))
   // manager보다 먼저 만들고, describe는 알릴 때에야 부르므로 나중에 채워도 된다
   const notifier: Notifier = new Notifier({
@@ -112,11 +121,16 @@ app.whenReady().then(async () => {
     },
     agents: Object.fromEntries(agentDefs.map((def) => [def.id, acpSdk(def, agentSessions)])),
     env: await loginShellEnv(),
-    emit: (e) => {
-      notifier.observe(e)
-      if (win && !win.isDestroyed()) win.webContents.send('wwg:event', e)
-    },
+    emit: send,
     readGit,
+    worktrees: {
+      list: (workspace) => worktrees.list(workspace),
+      create: async (workspace) => {
+        const rec = await createWorktree(workspace, { root: worktreeRoot, git, now: Date.now() })
+        worktrees.add(rec)
+        return rec
+      },
+    },
     rules: createRuleStore(join(app.getPath('userData'), 'allow-rules.json')),
     // subagent가 켜진 에이전트를 Claude 세션의 하위 에이전트 도구(mcp__<id>__delegate)로 붙인다. 권한 요청은 AI가 검토한다
     subagents: ({ dir, ask, env }) => {
@@ -126,13 +140,32 @@ app.whenReady().then(async () => {
     ...(app.isPackaged ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}),
   })
 
+  const agentIds = [CLAUDE, ...agentDefs.map((def) => def.id)]
+  const scheduler = new Scheduler({
+    file: join(app.getPath('userData'), 'schedules.json'),
+    agents: agentIds,
+    workspaces: () => workspaces,
+    // 예약 실행도 권한은 평소처럼 묻는다. 묻는 동안 세션은 "승인" 뱃지를 달고 기다린다
+    fire: async (s) => {
+      const view = await manager.open(s.workspace, null, s.agent, { worktree: s.worktree })
+      send({ type: 'opened', view })
+      await manager.send(view.key, s.prompt)
+      return view.key
+    },
+    isActive: (key) => manager.isActive(key),
+    emit: (schedules) => send({ type: 'schedules', schedules }),
+  })
+  scheduler.load()
+  scheduler.start()
+
+  const handle = (channel: string, fn: (...args: unknown[]) => unknown) =>
+    ipcMain.handle(channel, (event, ...args) => {
+      // 우리 화면의 최상위 프레임에서 온 요청만 받는다
+      if (event.senderFrame !== win?.webContents.mainFrame || !event.senderFrame.url.startsWith(appUrl)) throw new Error('잘못된 요청')
+      return fn(...args)
+    })
   registerIpc({
-    handle: (channel, fn) =>
-      ipcMain.handle(channel, (event, ...args) => {
-        // 우리 화면의 최상위 프레임에서 온 요청만 받는다
-        if (event.senderFrame !== win?.webContents.mainFrame || !event.senderFrame.url.startsWith(appUrl)) throw new Error('잘못된 요청')
-        return fn(...args)
-      }),
+    handle,
     manager,
     // 자동 허용이 켜진 에이전트는 이름 옆에 보인다
     agents: [{ id: CLAUDE, name: 'Claude' }, ...agentDefs.map(({ id, name, approval }) => ({ id, name: approval === 'auto' ? `${name} · 자동 허용` : name }))],
@@ -155,11 +188,13 @@ app.whenReady().then(async () => {
     },
     readDiff,
   })
+  registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, git, confirm: (message) => ask(message, '지우기') })
 
   app.on('before-quit', (event) => {
     const active = manager.activeCount()
     if (quitting === 'yes' || active === 0) {
       quitting = 'yes'
+      scheduler.stop()
       notifier.stop()
       void manager.closeAll() // 대기 중인 요청을 풀고 SDK 프로세스를 닫는다
       return
