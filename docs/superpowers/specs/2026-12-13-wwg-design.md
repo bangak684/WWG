@@ -192,6 +192,7 @@ Claude 말고도 Codex, Muse Code, Oh My Pi(omp), Hermes로 세션을 열 수 �
 - 새 세션: 폴더의 "+ 새 세션"은 Claude, 옆의 "다른 에이전트" 선택 상자에서 고르면 그 에이전트로 연다. 목록의 세션 줄에는 에이전트 이름이 붙는다.
 - 권한: 에이전트가 권한을 물으면 같은 권한 카드가 뜬다. "승인"은 "이번 한 번 허용" 선택지만 고른다. 그 선택지가 없다고 "항상 허용"으로 넓히지 않는다. 파일 읽기·쓰기와 터미널 대행은 맡지 않는다(에이전트가 직접 한다).
 - 모델·권한 모드: 에이전트마다 달라서 WWG에서 바꾸지 않는다. 각 에이전트의 자기 설정을 따른다. 오른쪽 "정보"에는 에이전트 이름만 보인다.
+- Antigravity (다음 단계 후보에서 추가, 작성자 판단): Antigravity CLI가 1.5.0(2026-11-04)부터 ACP 서버 `agy acp`를 공식으로 낸다(`https://antigravity.google/docs/ide/extensions/acp/`, 2026-12-13 확인). 그래서 따로 붙이지 않고 기본 목록에 `agy acp`로 더했다. 문서에 적힌 동작: 프로토콜 버전 1, 세션 불러오기 지원, 명령·편집 전에 허용·거절을 묻는다, 로그인이 없으면 오류 -32000 `Authentication required`. WWG는 -32000을 "로그인이 필요합니다"로 바꿔 보여 준다(다른 ACP 에이전트에도 같다). 로그인은 터미널에서 `agy` 또는 `agy acp --login`. Antigravity 앱·IDE에서 만든 대화는 ACP로 열 수 없다(문서). 확인함: 문서의 동작을 흉내 낸 가짜 `agy`(`src/main/fixtures/fake-agy.mjs`)로 새 세션, 허용·거절, 이어 하기, 로그인 없음 오류를 테스트한다. 진짜 `agy`로는 실행해 보지 않았다. 허용·거절 선택지의 종류(`allow_once`/`reject_once`)는 문서에 없어 확인하지 못했다. 종류가 다르면 "승인"이 취소로 답한다. 세션 모드(`default`, `accept-edits`, `auto`, `plan`)는 WWG에서 바꾸지 않으므로 Antigravity가 정한 기본 모드로 시작한다.
 - 세션 목록: WWG에서 시작한 세션만 `agent-sessions.json`에 적어 두고 보여 준다. 에이전트의 자기 화면에서 만든 세션은 나오지 않는다.
 - 지난 세션: 열면 바로 에이전트를 띄워 `session/load`로 지난 대화를 다시 받는다(Claude는 기록 파일을 읽고, 첫 전송 때 띄운다).
 - 계획(`plan`) 알림은 오른쪽 "할 일"로 보인다. 도구 종류(read/edit/execute/search)는 Read/Edit/Bash/Grep 이름으로 보인다.

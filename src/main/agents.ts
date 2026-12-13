@@ -11,6 +11,8 @@ export const AGENT_PRESETS: AgentDef[] = [
   { id: 'muse', name: 'Muse Code', command: 'muse', args: ['acp'] },
   { id: 'omp', name: 'Oh My Pi', command: 'omp', args: ['--mode', 'acp'] },
   { id: 'hermes', name: 'Hermes', command: 'hermes', args: ['acp'] },
+  // Antigravity CLI(agy)는 1.5.0부터 ACP를 직접 말한다. 로그인은 터미널에서 `agy` 또는 `agy acp --login`으로 한 번 해 둔다
+  { id: 'antigravity', name: 'Antigravity', command: 'agy', args: ['acp'] },
 ]
 
 function isDef(v: unknown): v is AgentDef {

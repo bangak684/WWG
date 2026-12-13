@@ -19,6 +19,13 @@ export function toolOf(call: Json): { name: string; input: Record<string, unknow
   return { name: KIND_NAME[String(call.kind)] ?? '도구', input: isObj(call.rawInput) ? call.rawInput : title ? { description: title } : {} }
 }
 
+// ACP 규격의 오류 번호 -32000은 로그인이 필요하다는 뜻이다(Antigravity는 'Authentication required'로 답한다)
+export const AUTH_REQUIRED = -32000
+export function errorText(error: Json): string {
+  const message = String(error.message ?? '에이전트 오류')
+  return error.code === AUTH_REQUIRED ? `로그인이 필요합니다 (${message})` : message
+}
+
 // 글 조각 하나({type:'text'}) 또는 도구 결과 목록({type:'content'|'diff'|...}[])에서 글만 모은다
 function textOf(content: unknown): string {
   if (isObj(content)) return content.type === 'text' && typeof content.text === 'string' ? content.text : ''
@@ -180,7 +187,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
           const w = typeof msg.id === 'number' ? waiting.get(msg.id) : undefined
           if (!w) return
           waiting.delete(msg.id as number)
-          if (isObj(msg.error)) w.reject(new Error(String(msg.error.message ?? '에이전트 오류')))
+          if (isObj(msg.error)) w.reject(new Error(errorText(msg.error)))
           else w.resolve(msg.result)
           return
         }
