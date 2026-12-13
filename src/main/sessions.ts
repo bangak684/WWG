@@ -501,7 +501,7 @@ export class SessionManager {
       }
       run.queue.end()
       run.pending.cancelAll()
-      if (current) this.sync(s, { streamingText: '' })
+      if (current) this.sync(s, { streamingText: '', ...(s.view.compacting ? { compacting: false } : {}) })
     }
   }
 
@@ -517,9 +517,14 @@ export class SessionManager {
           this.note(s, compactNote(s.compacting, pre_tokens, post_tokens))
           s.compacting = null
           s.compactFloor = post_tokens ?? null
-        } else if (msg.subtype === 'status' && msg.compact_result === 'failed') {
-          this.note(s, `대화를 압축하지 못했습니다: ${msg.compact_error || '알 수 없는 까닭'}`)
-          s.compacting = null
+          this.patch(s, { compacting: false })
+        } else if (msg.subtype === 'status') {
+          if (msg.compact_result === 'failed') {
+            this.note(s, `대화를 압축하지 못했습니다: ${msg.compact_error || '알 수 없는 까닭'}`)
+            s.compacting = null
+          }
+          const compacting = msg.status === 'compacting'
+          if (compacting !== (s.view.compacting ?? false)) this.patch(s, { compacting })
         } else if (msg.subtype === 'session_state_changed') {
           s.sdkState = msg.state
           this.sync(s)

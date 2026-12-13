@@ -1,4 +1,5 @@
 import { isCompactSettings, type CompactSettings } from '../shared/compaction'
+import { isLook, type Look } from '../shared/themes'
 import type { SessionManager } from './sessions'
 import { isScheduleInput, type Scheduler } from './schedules'
 import { mergeWorktree, pushWorktree, removeWorktree, type Git, type WorktreeStore } from './worktrees'
@@ -10,7 +11,7 @@ function bad(): never {
 }
 const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 
-// 워크트리 정리·합치기, 되돌리기·갈라내기, 자동 압축 설정, 예약 실행의 채널. 화면에서 온 값은 믿지 않는다
+// 워크트리 정리·합치기, 되돌리기·갈라내기, 자동 압축과 모양 설정, 예약 실행의 채널. 화면에서 온 값은 믿지 않는다
 export function registerLaterIpc(deps: {
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void
   manager: Pick<SessionManager, 'worktreeOf' | 'busyIn' | 'dropWorktree' | 'rewind' | 'fork'>
@@ -22,6 +23,7 @@ export function registerLaterIpc(deps: {
   confirm: (message: string) => Promise<boolean>
   ask: (message: string, yes: string) => Promise<boolean>
   compact: { get: () => CompactSettings; set: (settings: CompactSettings) => void }
+  setLook: (look: Look) => void // 저장하고 창과 시스템 대화 상자의 밝기를 맞춘다
 }): void {
   const on = (name: string, fn: (...args: unknown[]) => Promise<unknown>) => deps.handle(`wwg:${name}`, fn)
 
@@ -51,6 +53,13 @@ export function registerLaterIpc(deps: {
     if (!isCompactSettings(settings)) bad()
     deps.compact.set({ maxTokens: settings.maxTokens, idleMinutes: settings.idleMinutes })
     return deps.compact.get()
+  })
+
+  on('setLook', async (look) => {
+    if (!isLook(look)) bad()
+    const next = { theme: look.theme, mode: look.mode }
+    deps.setLook(next)
+    return next
   })
 
   on('schedules', async () => deps.scheduler.all())

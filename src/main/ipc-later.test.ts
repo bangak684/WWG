@@ -18,14 +18,15 @@ function setup(over: { busy?: boolean; dirty?: boolean; confirm?: boolean } = {}
   const confirm = vi.fn(async () => over.confirm ?? true)
   let saved = { maxTokens: 100_000 as number | null, idleMinutes: 60 as number | null }
   const compact = { get: () => saved, set: vi.fn((next: typeof saved) => { saved = next }) }
+  const setLook = vi.fn()
   const ask = vi.fn(async (_message: string, _yes: string) => over.confirm ?? true)
-  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: manager as never, worktrees, scheduler: scheduler as never, agents: ['claude'], getWorkspaces: () => ['/a'], git, confirm, ask, compact })
+  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: manager as never, worktrees, scheduler: scheduler as never, agents: ['claude'], getWorkspaces: () => ['/a'], git, confirm, ask, compact, setLook })
   const call = (channel: string, ...args: unknown[]) => handlers.get(`wwg:${channel}`)!(...args)
-  return { call, handlers, manager, worktrees, scheduler, git, confirm, ask, compact }
+  return { call, handlers, manager, worktrees, scheduler, git, confirm, ask, compact, setLook }
 }
 
 test('채널 목록', () => {
-  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'compactSettings', 'fork', 'mergeWorktree', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'rewindFiles', 'runScheduleNow', 'schedules', 'setCompactSettings', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
+  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'compactSettings', 'fork', 'mergeWorktree', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'rewindFiles', 'runScheduleNow', 'schedules', 'setCompactSettings', 'setLook', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
 })
 
 test('WWG가 만든 워크트리만, 도는 세션이 없을 때만 지운다', async () => {
@@ -107,4 +108,13 @@ test('자동 압축 설정은 모양이 맞을 때만 바꾼다', async () => {
   expect(t.compact.set).not.toHaveBeenCalled()
   expect(await t.call('setCompactSettings', { maxTokens: null, idleMinutes: 5, extra: 1 })).toEqual({ maxTokens: null, idleMinutes: 5 })
   expect(await t.call('compactSettings')).toEqual({ maxTokens: null, idleMinutes: 5 })
+})
+
+test('모양 설정은 아는 테마와 밝기일 때만 바꾼다', async () => {
+  const t = setup()
+  await expect(t.call('setLook', { theme: 'neon', mode: 'dark' })).rejects.toThrow('잘못된 요청')
+  await expect(t.call('setLook', { theme: 'claude' })).rejects.toThrow('잘못된 요청')
+  expect(t.setLook).not.toHaveBeenCalled()
+  expect(await t.call('setLook', { theme: 'claude', mode: 'dark', extra: 1 })).toEqual({ theme: 'claude', mode: 'dark' })
+  expect(t.setLook).toHaveBeenCalledWith({ theme: 'claude', mode: 'dark' })
 })

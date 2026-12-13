@@ -6,11 +6,12 @@ import { Chat } from './Chat'
 import { errorText } from './chatLogic'
 import { Library } from './Library'
 import { Palette } from './Palette'
-import { ProviderSettings } from './Providers'
 import { Rail } from './Rail'
 import { SessionList } from './SessionList'
 import { UsageDialog } from './Usage'
-import { CompactDialog } from './Compact'
+import { Settings } from './Settings'
+import { applyLook, onSystemChange } from './applyLook'
+import type { Look } from '../../shared/themes'
 import { shortcutOf } from './shortcuts'
 import { activeSessions, initialState, reducer, titleOf, workspaceOf } from './store'
 
@@ -19,11 +20,11 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null)
   const [agents, setAgents] = useState<AgentChoice[]>([])
   const [providers, setProviders] = useState<ProviderState>({ providers: [], folders: {}, secretsAvailable: false })
-  const [showProviders, setShowProviders] = useState(false)
+  const [showSettings, setShowSettings] = useState(false)
   const [library, setLibrary] = useState<LibraryItem[]>([])
   const [showPalette, setShowPalette] = useState(false)
   const [showUsage, setShowUsage] = useState(false)
-  const [showCompact, setShowCompact] = useState(false)
+  const [look, setLook] = useState<Look>(window.wwg.look)
   const [seed, setSeed] = useState<{ key: string; text: string } | null>(null) // 갈라낸 세션의 입력창에 채울 글
   const latest = useRef(state)
   latest.current = state
@@ -66,6 +67,16 @@ export function App() {
     run((options ? window.wwg.open(dir, sessionId, agent, options) : window.wwg.open(dir, sessionId, agent)).then((view) => dispatch({ type: 'opened', view })))
   }, [run])
 
+  // 테마를 화면에 올리고, 밝기가 '시스템'이면 macOS의 밝기를 따라간다
+  useEffect(() => {
+    applyLook(look)
+    return onSystemChange(() => applyLook(look))
+  }, [look])
+  const changeLook = useCallback((next: Look) => {
+    setLook(next)
+    run(window.wwg.setLook(next))
+  }, [run])
+
   const rewind = useCallback((key: string, entryId: string) => run(window.wwg.rewindFiles(key, entryId).then((text) => { if (text) setNotice(text) })), [run])
   const fork = useCallback((key: string, entryId: string) => {
     run(window.wwg.fork(key, entryId).then(({ view, text }) => {
@@ -84,6 +95,7 @@ export function App() {
       const view = s.selected ? s.views[s.selected] : undefined
       const request = view?.pending.find((p) => p.kind === 'permission')
       if (shortcut.type === 'find') setShowPalette(true)
+      else if (shortcut.type === 'settings') setShowSettings(true)
       else if (shortcut.type === 'new') {
         const dir = view ? workspaceOf(view) : s.workspaces[0]
         if (dir) open(dir, null)
@@ -102,6 +114,10 @@ export function App() {
 
   const view = state.selected ? (state.views[state.selected] ?? null) : null
   const select = (key: string) => dispatch({ type: 'select', key })
+  // 왼쪽 목록과 설정 화면이 같이 쓴다
+  const addWorkspace = () => run(window.wwg.addWorkspace().then(setWorkspaces))
+  const removeWorkspace = (dir: string) => run(window.wwg.removeWorkspace(dir).then(setWorkspaces))
+  const folderProvider = (dir: string, id: string) => run(window.wwg.setFolderProvider(dir, id).then(setProviders))
 
   return (
     <div className="app">
@@ -110,16 +126,15 @@ export function App() {
         notice={notice}
         agents={agents}
         providers={providers}
-        onFolderProvider={(dir, id) => run(window.wwg.setFolderProvider(dir, id).then(setProviders))}
-        onShowProviders={() => setShowProviders(true)}
+        onFolderProvider={folderProvider}
         onShowUsage={() => setShowUsage(true)}
-        onShowCompact={() => setShowCompact(true)}
+        onShowSettings={() => setShowSettings(true)}
         onOpen={open}
         onFind={() => setShowPalette(true)}
         run={run}
         onSelect={select}
-        onAddWorkspace={() => run(window.wwg.addWorkspace().then(setWorkspaces))}
-        onRemoveWorkspace={(dir) => run(window.wwg.removeWorkspace(dir).then(setWorkspaces))}
+        onAddWorkspace={addWorkspace}
+        onRemoveWorkspace={removeWorkspace}
         library={<Library items={library} onInstall={() => run(window.wwg.installLibrary().then((items) => items && setLibrary(items)))} onRemove={(name) => run(window.wwg.removeLibrary(name).then(setLibrary))} />}
       />
       <Chat view={view} title={view ? titleOf(state, view) : ''} seed={view && seed?.key === view.key ? seed.text : ''} onRewind={rewind} onFork={fork} />
@@ -130,8 +145,20 @@ export function App() {
       </aside>
       {showPalette && <Palette state={state} onPick={({ dir, row }) => (row.key ? select(row.key) : open(dir, row.sessionId))} onClose={() => setShowPalette(false)} />}
       {showUsage && <UsageDialog providers={providers.providers} onClose={() => setShowUsage(false)} />}
-      {showCompact && <CompactDialog onClose={() => setShowCompact(false)} />}
-      {showProviders && <ProviderSettings state={providers} onChange={setProviders} onClose={() => setShowProviders(false)} />}
+      {showSettings && (
+        <Settings
+          look={look}
+          onLook={changeLook}
+          providers={providers}
+          onProviders={setProviders}
+          workspaces={state.workspaces}
+          onAddWorkspace={addWorkspace}
+          onRemoveWorkspace={removeWorkspace}
+          onFolderProvider={folderProvider}
+          notice={notice}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
     </div>
   )
 }
