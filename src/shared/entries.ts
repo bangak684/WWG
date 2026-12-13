@@ -17,6 +17,13 @@ function joinText(blocks: unknown[]): string {
     .join('\n')
 }
 
+// 슬래시 명령(자동 압축의 /compact)과 그 출력. 사용자가 쓴 글이 아니라서 대화에 넣지 않는다
+const COMMAND_TRACE = /^\s*(<local-command-(stdout|stderr)>|<command-(name|message)>|\/compact\s*$)/
+
+// 압축된 세션의 기록은 요약 글로 시작한다. 기록에는 따로 표시가 없어서 Claude Code가 쓰는 첫 문장으로 알아본다
+const COMPACT_SUMMARY = /^This session is being continued from a previous conversation/
+export const COMPACTED_NOTE = '이 앞의 대화는 압축되어 요약만 남았습니다.'
+
 export function toOps(raw: RawMessage, seq: number): EntryOp[] {
   if (raw.parent_tool_use_id) return [] // 하위 에이전트의 메시지는 대화에 넣지 않는다
   if (!isBlock(raw.message)) return []
@@ -39,12 +46,14 @@ export function toOps(raw: RawMessage, seq: number): EntryOp[] {
 
   if (raw.type === 'user') {
     const hidden = raw.isSynthetic === true || raw.isMeta === true
-    if (typeof content === 'string') return hidden || !content.trim() ? [] : [{ op: 'add', entry: { kind: 'user', id, text: content } }]
+    const said = typeof content === 'string' ? content : Array.isArray(content) ? joinText(content) : ''
+    if (COMPACT_SUMMARY.test(said)) return [{ op: 'add', entry: { kind: 'note', id, text: COMPACTED_NOTE } }]
+    if (typeof content === 'string') return hidden || !content.trim() || COMMAND_TRACE.test(content) ? [] : [{ op: 'add', entry: { kind: 'user', id, text: content } }]
     if (!Array.isArray(content)) return []
     const ops: EntryOp[] = []
     const text = joinText(content)
     const images = content.filter((b) => isBlock(b) && b.type === 'image').length
-    if (!hidden && (text.trim() || images)) ops.push({ op: 'add', entry: { kind: 'user', id, text, ...(images ? { images } : {}) } })
+    if (!hidden && !COMMAND_TRACE.test(text) && (text.trim() || images)) ops.push({ op: 'add', entry: { kind: 'user', id, text, ...(images ? { images } : {}) } })
     for (const b of content) {
       if (!isBlock(b) || b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') continue
       const result = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? joinText(b.content) : ''

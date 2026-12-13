@@ -22,6 +22,7 @@ import { subagentServer } from './subagent'
 import { loginShellEnv } from './shell-env'
 import { Scheduler } from './schedules'
 import { createUsageStore } from './usage'
+import { loadCompact, saveCompact } from './compact-settings'
 import { createWorktree, createWorktreeStore, git } from './worktrees'
 import { loadWorkspaces, saveWorkspaces } from './workspaces'
 
@@ -116,6 +117,8 @@ app.whenReady().then(async () => {
   }
   const library = createLibrary(join(app.getPath('userData'), 'library'))
   const usage = createUsageStore(join(app.getPath('userData'), 'usage.json'))
+  const compactFile = join(app.getPath('userData'), 'compact.json')
+  let compact = loadCompact(compactFile)
   // manager보다 먼저 만들고, describe는 알릴 때에야 부르므로 나중에 채워도 된다
   const notifier: Notifier = new Notifier({
     isFocused: () => win !== null && !win.isDestroyed() && win.isVisible() && win.isFocused(),
@@ -136,6 +139,7 @@ app.whenReady().then(async () => {
     readGit,
     providers,
     usage,
+    compact: () => compact,
     worktrees: {
       list: (workspace) => worktrees.list(workspace),
       create: async (workspace) => {
@@ -203,7 +207,7 @@ app.whenReady().then(async () => {
     readDiff,
     usage: () => usage.report(Date.now()),
   })
-  registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, git, confirm: (message) => ask(message, '지우기'), ask })
+  registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, git, confirm: (message) => ask(message, '지우기'), ask, compact: { get: () => compact, set: (next) => { saveCompact(compactFile, next); compact = next } } })
 
   app.on('before-quit', (event) => {
     const active = manager.activeCount()

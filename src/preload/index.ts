@@ -29,6 +29,8 @@ const api: WwgApi = {
   pushWorktree: call('pushWorktree'),
   rewindFiles: call('rewindFiles'),
   fork: call('fork'),
+  compactSettings: call('compactSettings'),
+  setCompactSettings: call('setCompactSettings'),
   schedules: call('schedules'),
   addSchedule: call('addSchedule'),
   removeSchedule: call('removeSchedule'),

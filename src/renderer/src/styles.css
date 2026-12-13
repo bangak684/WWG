@@ -243,7 +243,7 @@ progress::-webkit-progress-value { background: var(--run); transition: width 0.3
 .provider-form label { display: flex; flex-direction: column; gap: 3px; }
 .provider-form label > span:first-child { color: var(--muted); font-size: 12px; }
 .provider-form .check { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-.provider-form input[type='password'], .provider-form select { font: inherit; color: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
+.provider-form input[type='password'], .provider-form input[type='number'], .provider-form select { font: inherit; color: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
 .provider-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 /* 워크트리와 예약 실행 */
 .worktree-toggle { flex: none; display: flex; align-items: center; gap: 3px; padding: 0 4px; color: var(--muted); font-size: 12px; white-space: nowrap; }
@@ -317,4 +317,6 @@ kbd { margin-left: 6px; font: 11px var(--sans); opacity: 0.6; }
 .msg-actions { position: absolute; right: 8px; bottom: -14px; display: flex; gap: 2px; padding: 1px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); opacity: 0; }
 .msg-user:hover .msg-actions, .msg-actions:focus-within { opacity: 1; }
 .msg-actions .quiet { width: auto; height: 22px; padding: 0 7px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.msg-note { margin: 0; color: var(--muted); font-size: 12px; text-align: center; }
+.provider-form small { color: var(--muted); }
 .msg-images { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }

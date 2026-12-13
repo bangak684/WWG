@@ -18,6 +18,7 @@ type Handlers = {
   onFolderProvider: (dir: string, id: string) => void
   onShowProviders: () => void
   onShowUsage: () => void
+  onShowCompact: () => void
   onFind: () => void
   run: (work: Promise<unknown>) => void
 }
@@ -91,6 +92,7 @@ export function SessionList({ state, notice, agents, providers, library, ...hand
         <button className="quiet" onClick={handlers.onAddWorkspace}>+ 폴더 추가</button>
         <button className="quiet" onClick={handlers.onShowProviders}>프로바이더</button>
         <button className="quiet" onClick={handlers.onShowUsage}>사용량</button>
+        <button className="quiet" onClick={handlers.onShowCompact}>자동 압축</button>
         {library}
       </div>
     </nav>
