@@ -23,7 +23,8 @@ export function isRecentExternal(lastModified: number, now: number): boolean {
 }
 
 type Patch = Partial<Omit<SessionView, 'key' | 'entries'>>
-type Run = { query: AgentRun; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests }
+// replaying: ACP 에이전트는 이어 할 때 session/load로 지난 대화를 처음부터 다시 보낸다. 이미 화면에 있는 대화면 init이 올 때까지 버린다
+type Run = { query: AgentRun; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests; replaying: boolean }
 type Session = {
   view: SessionView
   run: Run | null // 실행 중인 SDK 프로세스. Claude는 첫 전송 때, ACP 에이전트의 지난 세션은 열 때 띄운다
@@ -211,7 +212,9 @@ export class SessionManager {
     }
     if (s.startMode) options.permissionMode = s.startMode
     if (this.deps.claudePath) options.pathToClaudeCodeExecutable = this.deps.claudePath
-    const run: Run = { query: this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options }), queue, pending }
+    // 프로세스가 죽은 뒤 다시 띄우는 경우다. 처음 열 때(load)는 대화가 비어 있어서 다시 받은 기록을 그대로 쓴다
+    const replaying = s.view.agent !== CLAUDE && options.resume !== undefined && s.view.entries.length > 0
+    const run: Run = { query: this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options }), queue, pending, replaying }
     s.run = run
     s.started = true
     void this.pump(s, run)
@@ -248,6 +251,7 @@ export class SessionManager {
     switch (msg.type) {
       case 'system':
         if (msg.subtype === 'init') {
+          run.replaying = false
           this.patch(s, { sessionId: msg.session_id, model: msg.model, permissionMode: msg.permissionMode })
         } else if (msg.subtype === 'session_state_changed') {
           s.sdkState = msg.state
@@ -264,6 +268,7 @@ export class SessionManager {
         return
       case 'assistant':
       case 'user': {
+        if (run.replaying) return
         const ops = toOps(msg, s.seq++)
         // 하위 에이전트의 메시지는 본 대화의 스트리밍 글과 컨텍스트 사용량을 건드리지 않는다
         const main = msg.type === 'assistant' && msg.parent_tool_use_id === null

@@ -1,0 +1,93 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, expect, test, vi } from 'vitest'
+import type { GitInfo, SessionView, WwgEvent } from '../shared/types'
+import { acpSdk } from './acp'
+import { createSessionIndex, type AgentDef } from './agents'
+import { SessionManager, type Sdk } from './sessions'
+
+// 가짜 ACP 에이전트를 실제 자식 프로세스로 띄워, 세션 관리부터 끝까지 지나가 본다
+const FAKE = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
+const NO_GIT: GitInfo = { isRepo: false, branch: null, changes: [] }
+const dirs: string[] = []
+const managers: SessionManager[] = []
+
+afterEach(async () => {
+  for (const m of managers.splice(0)) await m.closeAll()
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+})
+
+function setup(def: Partial<AgentDef> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'wwg-acp-'))
+  dirs.push(dir)
+  const index = createSessionIndex(join(dir, 'agent-sessions.json'))
+  const events: WwgEvent[] = []
+  const manager = new SessionManager({
+    sdk: {} as Sdk,
+    agents: { fake: acpSdk({ id: 'fake', name: '가짜', command: process.execPath, args: [FAKE], ...def }, index) },
+    env: Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined)),
+    emit: (e) => events.push(e),
+    readGit: vi.fn(async () => NO_GIT),
+  })
+  managers.push(manager)
+  return { dir, manager, index, events }
+}
+
+const lines = (view: SessionView) => view.entries.map((e) => (e.kind === 'tool' ? `${e.name}: ${e.result ?? '…'}` : `${e.kind}: ${e.text}`))
+
+test('새 세션에서 대화하고, 권한은 이번 한 번만 허용하고, 목록에 남는다', async () => {
+  const { dir, manager, index } = setup()
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, 'a.txt를 고쳐줘')
+  await vi.waitFor(() => expect(view.pending).toHaveLength(1))
+  expect(view.state).toBe('requires_action')
+  expect(view.pending[0]).toMatchObject({ kind: 'permission', toolName: 'Edit', input: { path: 'a.txt' } })
+  manager.answer(view.key, view.pending[0].id, { kind: 'allow' })
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(view.sessionId).toBe('fake-1')
+  // 되울려 온 사용자 글은 다시 그리지 않는다
+  expect(lines(view)).toEqual(['user: a.txt를 고쳐줘', 'assistant: 고치겠습니다.', 'Edit: 고름: once'])
+  expect(index.list('fake', dir)).toMatchObject([{ sessionId: 'fake-1', title: 'a.txt를 고쳐줘' }])
+  expect((await manager.list(dir)).map((m) => [m.agent, m.sessionId])).toEqual([['fake', 'fake-1']])
+})
+
+test('거절하면 거절 선택지를 고른다', async () => {
+  const { dir, manager } = setup()
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, '고쳐줘')
+  await vi.waitFor(() => expect(view.pending).toHaveLength(1))
+  manager.answer(view.key, view.pending[0].id, { kind: 'deny' })
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(lines(view).at(-1)).toBe('Edit: 거절됨')
+})
+
+test('지난 세션을 열면 session/load로 기록을 받고, 프로세스가 죽은 뒤 이어 해도 기록이 겹치지 않는다', async () => {
+  const { dir, manager, index } = setup()
+  index.touch({ agent: 'fake', sessionId: 'fake-1', dir, title: '지난 질문', lastModified: Date.now() })
+  await manager.list(dir)
+  const view = await manager.open(dir, 'fake-1')
+  await vi.waitFor(() => expect(lines(view)).toEqual(['user: 지난 질문', 'assistant: 지난 답']))
+  expect(view.summary.goal).toBe('지난 질문')
+
+  await manager.send(view.key, '죽어')
+  await vi.waitFor(() => expect(view.state).toBe('error'))
+  expect(view.entries.at(-1)).toMatchObject({ kind: 'error' })
+
+  await manager.send(view.key, '고쳐줘')
+  await vi.waitFor(() => expect(view.pending).toHaveLength(1))
+  manager.answer(view.key, view.pending[0].id, { kind: 'allow' })
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(lines(view).filter((l) => l === 'user: 지난 질문')).toHaveLength(1)
+  expect(lines(view).slice(-3)).toEqual(['user: 고쳐줘', 'assistant: 고치겠습니다.', 'Edit: 고름: once'])
+})
+
+test('명령이 없으면 설치를 확인하라는 오류가 된다', async () => {
+  const { dir, manager } = setup({ command: 'wwg-없는-명령' })
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, '안녕')
+  await vi.waitFor(() => expect(view.state).toBe('error'))
+  const last = view.entries.at(-1)
+  expect(last?.kind === 'error' && last.text).toContain('명령을 찾을 수 없습니다: wwg-없는-명령')
+})
