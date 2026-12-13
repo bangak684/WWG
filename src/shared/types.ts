@@ -33,6 +33,17 @@ export type RequestAnswer =
 export const CLAUDE = 'claude' // 기본 에이전트의 id. 그 밖의 id는 ACP로 붙는 에이전트다
 export type AgentChoice = { id: string; name: string }
 export type SessionMeta = { sessionId: string; dir: string; title: string; lastModified: number; agent: string }
+// 설치한 스킬·플러그인. 에이전트의 프롬프트에는 summary와 whenToUse만 들어가고 본문은 필요할 때 불러온다
+export type LibraryItem = {
+  kind: 'skill' | 'plugin'
+  name: string
+  summary: string
+  whenToUse?: string
+  entry: string // 항목 폴더 안에서 본문 파일의 경로
+  items: { name: string; kind: 'skill' | 'command'; summary: string; entry: string }[] // 플러그인 안의 스킬과 명령
+  installedAt: number
+  source: string // 설치할 때 고른 폴더
+}
 export type ModelChoice = { value: string; displayName: string; supportsAutoMode: boolean }
 
 export type SessionView = {
@@ -72,6 +83,9 @@ export interface WwgApi {
   models(key: string): Promise<ModelChoice[]>
   setModel(key: string, model: string): Promise<void>
   setPermissionMode(key: string, mode: PermissionModeChoice): Promise<void>
+  library(): Promise<LibraryItem[]>
+  installLibrary(): Promise<LibraryItem[] | null> // 폴더 선택 창. 취소하면 null
+  removeLibrary(name: string): Promise<LibraryItem[]>
   diff(key: string, path: string): Promise<FileDiff> // 세션 폴더에서 변경된 파일 하나의 diff
   onEvent(cb: (e: WwgEvent) => void): () => void // 구독 해제 함수를 돌려준다
 }

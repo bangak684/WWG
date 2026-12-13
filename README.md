@@ -24,6 +24,14 @@ WWG는 자격 정보를 읽거나 저장하지 않고, 이 Mac의 Claude Code �
 { "agents": [{ "id": "opencode", "name": "OpenCode", "command": "opencode", "args": ["acp"] }] }
 ```
 
+## 스킬·플러그인
+
+왼쪽 아래 "+ 스킬·플러그인 설치"로 폴더를 고르면 WWG가 그 폴더를 복사해 둔다. `SKILL.md`가 있으면 스킬, `.claude-plugin/plugin.json`이 있거나 `skills/*/SKILL.md`를 모아 둔 폴더면 플러그인이다. 설치할 때 `SKILL.md` 앞머리의 `description`(과 `when_to_use`)에서 한 줄 요약을 만든다.
+
+에이전트에게는 이 요약 목록만 간다. Claude는 시스템 프롬프트 뒤에 목록을 받고, 필요할 때 WWG의 `load_skill` 도구로 본문을, `read_skill_file`로 딸린 파일을 불러온다. 다른 에이전트는 새 세션의 첫 글 앞에 파일 경로가 붙은 목록을 받고 직접 읽는다. 설치·삭제는 다음에 시작하는 실행부터 반영된다.
+
+설치한 것은 `~/Library/Application Support/WWG/library/`에 있다.
+
 ## 설계
 
 `docs/superpowers/specs/2026-12-13-wwg-design.md`

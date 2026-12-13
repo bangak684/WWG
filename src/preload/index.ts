@@ -17,6 +17,9 @@ const api: WwgApi = {
   models: call('models'),
   setModel: call('setModel'),
   setPermissionMode: call('setPermissionMode'),
+  library: call('library'),
+  installLibrary: call('installLibrary'),
+  removeLibrary: call('removeLibrary'),
   diff: call('diff'),
   onEvent: (cb) => {
     const listener = (_event: unknown, e: WwgEvent) => cb(e)

@@ -79,6 +79,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .new-session select { flex: none; width: auto; max-width: 50%; border: 0; background: none; font: inherit; font-size: 12px; }
 .list-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
 .hint { margin: 8px; color: var(--muted); }
+/* 스킬·플러그인: 목록 아래. 요약은 줄에 올리면 보인다 */
+.library { margin: 10px 0 0; }
+.library-row { gap: 8px; height: 28px; padding-right: 4px; }
+.library-row:hover .icon-button, .library-row .icon-button:focus-visible { opacity: 1; }
 .notice { margin: 0 2px 8px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--err) 14%, transparent); overflow-wrap: anywhere; }
 
 /* 단추와 입력 */
