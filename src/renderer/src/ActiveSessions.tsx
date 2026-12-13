@@ -9,9 +9,9 @@ export function ActiveSessions({ state, onSelect }: { state: AppState; onSelect:
     <section className="active" aria-label="실행 중인 세션">
       <h2>실행 중인 세션 {sessions.length}</h2>
       <ul>
-        {sessions.map((v) => (
+        {sessions.map((v, i) => (
           <li key={v.key}>
-            <button className="active-row" aria-current={v.key === state.selected ? 'true' : undefined} onClick={() => onSelect(v.key)}>
+            <button className="active-row" title={i < 9 ? `⌘${i + 1}` : undefined} aria-current={v.key === state.selected ? 'true' : undefined} onClick={() => onSelect(v.key)}>
               <StateDot state={v.state} />
               <span className="row-title">{titleOf(state, v)}</span>
               {v.state === 'requires_action' && <span className="badge">승인</span>}

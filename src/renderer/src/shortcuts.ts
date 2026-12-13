@@ -1,0 +1,36 @@
+import { rowsFor, type AppState, type Row } from './store'
+
+export type Shortcut = { type: 'find' } | { type: 'new' } | { type: 'jump'; index: number } | { type: 'interrupt' } | { type: 'approve' } | { type: 'deny' }
+
+// 글쇠 자리(code)로 읽는다. 한글 입력 상태에서는 key가 'ㅏ'처럼 나와서 글자로는 맞출 수 없다
+export function shortcutOf(e: { code: string; metaKey: boolean; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }): Shortcut | null {
+  if (!e.metaKey || e.altKey || e.ctrlKey) return null
+  if (e.shiftKey) return e.code === 'Backspace' ? { type: 'deny' } : null
+  const digit = /^Digit([1-9])$/.exec(e.code)
+  if (digit) return { type: 'jump', index: Number(digit[1]) - 1 }
+  switch (e.code) {
+    case 'KeyK':
+      return { type: 'find' }
+    case 'KeyN':
+      return { type: 'new' }
+    case 'Period':
+      return { type: 'interrupt' }
+    case 'Enter':
+      return { type: 'approve' }
+    default:
+      return null
+  }
+}
+
+export type Found = { dir: string; row: Row }
+
+// 모든 폴더의 세션에서 찾는다. 낱말을 모두 가진 것만, 왼쪽 목록에 보이는 순서대로
+export function findSessions(state: AppState, query: string): Found[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  return state.workspaces.flatMap((dir) => {
+    const folder = (dir.split('/').filter(Boolean).at(-1) ?? dir).toLowerCase()
+    return rowsFor(state, dir)
+      .filter((row) => words.every((w) => row.title.toLowerCase().includes(w) || folder.includes(w)))
+      .map((row) => ({ dir, row }))
+  })
+}

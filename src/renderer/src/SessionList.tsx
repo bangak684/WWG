@@ -17,6 +17,7 @@ type Handlers = {
   onRemoveWorkspace: (dir: string) => void
   onFolderProvider: (dir: string, id: string) => void
   onShowProviders: () => void
+  onFind: () => void
   run: (work: Promise<unknown>) => void
 }
 
@@ -59,7 +60,7 @@ function Folder({ dir, rows, selected, agents, providers, schedules, onOpen, onS
       </ul>
       {rows.length > shown.length && <button className="quiet" onClick={() => setAll(true)}>더 보기 ({rows.length - shown.length})</button>}
       <div className="new-session">
-        <button className="quiet" onClick={() => onOpen(dir, null, undefined, options)}>+ 새 세션</button>
+        <button className="quiet" title="지금 보는 세션의 폴더에서는 ⌘N" onClick={() => onOpen(dir, null, undefined, options)}>+ 새 세션</button>
         {others.length > 0 && (
           // 고르면 바로 그 에이전트로 새 세션을 연다. 값은 늘 빈 칸으로 돌아온다
           <select className="quiet" aria-label={`${name}에서 다른 에이전트로 새 세션`} value="" onChange={(e) => e.target.value && onOpen(dir, null, e.target.value, options)}>
@@ -79,6 +80,7 @@ function Folder({ dir, rows, selected, agents, providers, schedules, onOpen, onS
 export function SessionList({ state, notice, agents, providers, library, ...handlers }: { state: AppState; notice: string | null; agents: AgentChoice[]; providers: ProviderState; library?: ReactNode } & Handlers) {
   return (
     <nav className="list" aria-label="세션 목록">
+      <button className="quiet find" onClick={handlers.onFind}>세션 찾기<kbd>⌘K</kbd></button>
       {notice && <p className="notice" role="alert">{notice}</p>}
       {state.workspaces.length === 0 && <p className="hint">폴더를 추가하면 그 폴더의 세션이 여기에 나옵니다.</p>}
       {state.workspaces.map((dir) => (
