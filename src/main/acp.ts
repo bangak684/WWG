@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { AgentDef, SessionIndex } from './agents'
+import { autoGate, recordApproval, type Gate } from './approval'
 import { createQueue } from './queue'
 import type { Sdk } from './sessions'
 
@@ -9,6 +10,13 @@ import type { Sdk } from './sessions'
 // 세션 관리와 화면은 Claude SDK 메시지 모양만 알고, 여기서 ACP의 JSON-RPC(한 줄에 하나)를 그 모양으로 바꾼다.
 
 type Json = Record<string, unknown>
+
+// 라이브러리 요약은 새 세션의 첫 글 앞에 이 표시로 감싸 붙인다. ACP에는 시스템 프롬프트가 없다.
+// 지난 기록을 다시 받을 때는 떼어 내고 보여 준다
+const LIB_OPEN = '<wwg-library>'
+const LIB_CLOSE = '</wwg-library>'
+export const withLibrary = (intro: string, text: string): string => (intro ? `${LIB_OPEN}\n${intro}\n${LIB_CLOSE}\n\n${text}` : text)
+export const withoutLibrary = (text: string): string => text.replace(new RegExp(`${LIB_OPEN}[\\s\\S]*?${LIB_CLOSE}\\s*`, 'g'), '')
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 // ACP의 도구 종류를 화면이 아는 도구 이름으로 바꾼다. 작업 기록 요약의 편집/명령/읽기/검색 분류가 그대로 맞는다
@@ -17,6 +25,13 @@ const KIND_NAME: Record<string, string> = { read: 'Read', edit: 'Edit', delete: 
 export function toolOf(call: Json): { name: string; input: Record<string, unknown> } {
   const title = typeof call.title === 'string' ? call.title : ''
   return { name: KIND_NAME[String(call.kind)] ?? '도구', input: isObj(call.rawInput) ? call.rawInput : title ? { description: title } : {} }
+}
+
+// ACP 규격의 오류 번호 -32000은 로그인이 필요하다는 뜻이다(Antigravity는 'Authentication required'로 답한다)
+export const AUTH_REQUIRED = -32000
+export function errorText(error: Json): string {
+  const message = String(error.message ?? '에이전트 오류')
+  return error.code === AUTH_REQUIRED ? `로그인이 필요합니다 (${message})` : message
 }
 
 // 글 조각 하나({type:'text'}) 또는 도구 결과 목록({type:'content'|'diff'|...}[])에서 글만 모은다
@@ -41,9 +56,11 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
   let userText = '' // 지난 기록의 사용자 글
   let plans = 0
   const calls = new Map<string, Json>()
+  const notes = new Map<string, string>() // WWG가 대신 답한 권한 요청. 도구 결과 앞에 보인다
   const out = (msg: Json) => emit({ parent_tool_use_id: null, ...msg } as unknown as SDKMessage)
   const flush = () => {
-    if (userText.trim()) out({ type: 'user', message: { role: 'user', content: userText } })
+    const said = withoutLibrary(userText)
+    if (said.trim()) out({ type: 'user', message: { role: 'user', content: said } })
     if (text.trim()) out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } })
     userText = ''
     text = ''
@@ -53,6 +70,7 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
   return {
     flush,
     call: (id: string): Json => calls.get(id) ?? {},
+    note: (id: string, text: string): void => void notes.set(id, text),
     update(u: unknown): void {
       if (!isObj(u)) return
       switch (u.sessionUpdate) {
@@ -65,6 +83,8 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
           return
         }
         case 'user_message_chunk':
+          // 실시간으로 보낸 글은 화면이 이미 보여 준다. 에이전트가 되울려 보내도 지난 기록을 다시 받을 때만 항목으로 만든다
+          if (live()) return
           if (text) flush()
           userText += textOf(u.content)
           return
@@ -84,7 +104,9 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
           }
           if (!done) return
           const raw = call.rawOutput
-          const result = textOf(call.content) || (typeof raw === 'string' ? raw : raw === undefined ? '' : (JSON.stringify(raw, null, 2) ?? ''))
+          const output = textOf(call.content) || (typeof raw === 'string' ? raw : raw === undefined ? '' : (JSON.stringify(raw, null, 2) ?? ''))
+          const note = notes.get(u.toolCallId)
+          const result = note ? `[${note}]${output ? `\n${output}` : ''}` : output
           out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: u.toolCallId, content: result, is_error: u.status === 'failed' }] } })
           return
         }
@@ -107,7 +129,9 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
 const errorResult = (text: string): SDKMessage => ({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: [text] }) as unknown as SDKMessage
 const state = (value: 'idle' | 'running'): SDKMessage => ({ type: 'system', subtype: 'session_state_changed', state: value }) as unknown as SDKMessage
 
-export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
+// gate가 있으면 권한 요청을 먼저 gate에 묻는다. 'ask'일 때만 사용자 카드(canUseTool)로 넘긴다.
+// approval이 'auto'인 에이전트는 따로 주지 않아도 autoGate를 쓴다
+export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefined = def.approval === 'auto' ? autoGate : undefined): Sdk {
   return {
     listSessions: async ({ dir }) => index.list(def.id, dir).map((s) => ({ sessionId: s.sessionId, summary: s.title, lastModified: s.lastModified })),
     // 기록 파일을 직접 읽지 않는다. 세션을 열면 에이전트가 session/load로 기록을 다시 보내 준다
@@ -121,8 +145,12 @@ export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
       let sessionId = ''
       let live = false
       let closed = false
+      let finished = false // 입력이 끝나 스스로 프로세스를 닫는 중
       let dead: Error | null = null
+      let fatal: Error | null = null // 이 실행을 끝낸 오류. 다 읽은 뒤 던져서 세션을 '오류' 상태로 만든다
       let stderr = ''
+      const sp = options.systemPrompt
+      let intro = !options.resume && typeof sp === 'object' && !Array.isArray(sp) && sp.type === 'preset' ? (sp.append ?? '') : ''
       const tr = createTranslator((m) => out.push(m), () => live)
 
       const proc = spawn(def.command, def.args, { cwd, env: options.env as NodeJS.ProcessEnv, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -145,14 +173,18 @@ export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
         for (const w of waiting.values()) w.reject(err)
         waiting.clear()
       }
+      // 이 실행을 오류로 끝낸다. 남은 응답 글을 먼저 내보낸다
+      const fail = (err: Error) => {
+        if (closed || finished || fatal) return
+        tr.flush()
+        fatal = err
+        out.end()
+      }
       // 프로세스가 죽으면 오류를 한 번 알리고 이 실행을 끝낸다. 다음 전송은 새 프로세스로 이어 한다
       const die = (err: Error) => {
         if (dead) return
         dead = err
-        if (!closed) {
-          tr.flush()
-          out.push(errorResult(err.message))
-        }
+        fail(err)
         out.end()
         failAll(err)
       }
@@ -162,8 +194,21 @@ export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
       const decide = async (params: Json): Promise<Json> => {
         const asked = isObj(params.toolCall) ? params.toolCall : {}
         const id = typeof asked.toolCallId === 'string' ? asked.toolCallId : `permission:${nextId++}`
-        const tool = toolOf({ ...tr.call(id), ...asked })
-        const answer = options.canUseTool ? await options.canUseTool(tool.name, tool.input, { signal: aborter.signal, toolUseID: id } as never) : { behavior: 'deny' }
+        const call = { ...tr.call(id), ...asked }
+        const tool = toolOf(call)
+        let input = tool.input
+        if (gate) {
+          const verdict = await gate({ call, cwd, signal: aborter.signal }).catch((err: unknown) => ({ decision: 'ask' as const, note: `자동 판단 실패: ${err instanceof Error ? err.message : String(err)}` }))
+          // 고를 선택지가 없으면(예: '이번 한 번'이 없음) 넓히지 않고 사용자에게 묻는다
+          const optionId = verdict.decision === 'ask' ? undefined : pickOption(params.options, verdict.decision === 'allow')
+          recordApproval({ agent: def.id, sessionId, dir: cwd, tool: `${tool.name} ${String(call.title ?? '')}`.trim(), decision: optionId === undefined ? 'ask' : verdict.decision, by: 'by' in verdict ? verdict.by : 'rule', note: verdict.note })
+          if (optionId !== undefined) {
+            tr.note(id, verdict.note)
+            return { outcome: 'selected', optionId }
+          }
+          input = { ...input, 'WWG 검토': verdict.note }
+        }
+        const answer = options.canUseTool ? await options.canUseTool(tool.name, input, { signal: aborter.signal, toolUseID: id } as never) : { behavior: 'deny' }
         const optionId = pickOption(params.options, answer?.behavior === 'allow')
         return optionId === undefined ? { outcome: 'cancelled' } : { outcome: 'selected', optionId }
       }
@@ -180,7 +225,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
           const w = typeof msg.id === 'number' ? waiting.get(msg.id) : undefined
           if (!w) return
           waiting.delete(msg.id as number)
-          if (isObj(msg.error)) w.reject(new Error(String(msg.error.message ?? '에이전트 오류')))
+          if (isObj(msg.error)) w.reject(new Error(errorText(msg.error)))
           else w.resolve(msg.result)
           return
         }
@@ -232,7 +277,9 @@ export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
           }
           out.push(state('running'))
           try {
-            await request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+            const sent = withLibrary(intro, text)
+            intro = '' // 한 번만 붙인다. 실패해도 에이전트가 이미 받았을 수 있다
+            await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: sent }] })
             tr.flush()
             out.push({ type: 'result', subtype: 'success', is_error: false, result: '' } as unknown as SDKMessage)
           } catch (err) {
@@ -243,14 +290,21 @@ export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
         }
       }
       void run()
-        .catch((err) => out.push(errorResult(`${err instanceof Error ? err.message : String(err)}\n터미널에서 \`${def.command}\`를 실행해 로그인과 설정을 확인하세요.`)))
+        .catch((err) => {
+          // 프로세스가 죽어서 난 오류면 die가 이미 알렸다
+          if (!dead) fail(new Error(`${err instanceof Error ? err.message : String(err)}\n터미널에서 \`${def.command}\`를 실행해 로그인과 설정을 확인하세요.`))
+        })
         .finally(() => {
+          finished = true
           out.end()
           proc.kill()
         })
 
       return {
-        [Symbol.asyncIterator]: () => out.iterable[Symbol.asyncIterator](),
+        async *[Symbol.asyncIterator]() {
+          yield* out.iterable
+          if (fatal && !closed) throw fatal
+        },
         interrupt: async () => {
           write({ method: 'session/cancel', params: { sessionId } })
           return undefined

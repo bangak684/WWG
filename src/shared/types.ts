@@ -19,19 +19,45 @@ export type BgTask = { id: string; description: string; kind: string; status: 'r
 
 export type FileChange = { path: string; added: number | null; deleted: number | null }
 export type GitInfo = { isRepo: boolean; branch: string | null; changes: FileChange[] }
+export type DiffLine = { kind: 'hunk' | 'add' | 'del' | 'ctx' | 'note'; text: string; oldNo: number | null; newNo: number | null }
+// gone: 지금은 변경 목록에 없는 경로. folder: 추적되지 않은 폴더(안의 파일을 따로 보여 주지 않는다)
+export type FileDiff = { path: string; status: 'text' | 'binary' | 'folder' | 'gone'; lines: DiffLine[]; truncated: boolean }
 
 export type Question = { question: string; header: string; options: { label: string; description: string }[]; multiSelect: boolean }
 export type PendingRequest =
-  | { id: string; kind: 'permission'; toolName: string; input: Record<string, unknown> }
+  | { id: string; kind: 'permission'; toolName: string; input: Record<string, unknown>; always?: string[] } // always: "항상 허용"을 누르면 저장할 규칙의 이름. 없으면 그 버튼이 없다
   | { id: string; kind: 'question'; questions: Question[] }
 export type RequestAnswer =
   | { kind: 'allow' }
+  | { kind: 'allowAlways' } // 이번 호출을 허용하고 규칙을 저장한다
   | { kind: 'deny' }
   | { kind: 'answers'; answers: Record<string, string | string[]> }
 
+// "항상 허용" 규칙. 폴더(작업공간)와 에이전트마다 따로 둔다. ruleContent가 null이면 그 도구의 모든 호출이다
+export type AllowRule = { id: string; agent: string; dir: string; toolName: string; ruleContent: string | null; createdAt: number }
+
 export const CLAUDE = 'claude' // 기본 에이전트의 id. 그 밖의 id는 ACP로 붙는 에이전트다
 export type AgentChoice = { id: string; name: string }
-export type SessionMeta = { sessionId: string; dir: string; title: string; lastModified: number; agent: string }
+// dir은 세션이 도는 폴더다. 워크트리 세션은 워크트리 안의 폴더이고, 목록에서는 원래 작업공간 아래에 묶인다
+export type WorktreeRef = { path: string; branch: string }
+export type SessionMeta = { sessionId: string; dir: string; title: string; lastModified: number; agent: string; worktree?: WorktreeRef }
+export type OpenOptions = { worktree?: boolean } // 새 세션에만 쓴다. worktree면 작업공간의 HEAD에서 새 브랜치와 워크트리를 만든다
+
+// 예약 실행. 시각은 이 Mac의 지역 시간으로 계산한다
+export type Repeat = { kind: 'once'; at: number } | { kind: 'daily'; time: string } | { kind: 'interval'; minutes: number }
+export type ScheduleInput = { workspace: string; agent: string; prompt: string; repeat: Repeat; worktree: boolean }
+export type Schedule = ScheduleInput & { id: string; enabled: boolean; nextRun: number | null; lastRun: number | null; lastResult: string | null }
+// 설치한 스킬·플러그인. 에이전트의 프롬프트에는 summary와 whenToUse만 들어가고 본문은 필요할 때 불러온다
+export type LibraryItem = {
+  kind: 'skill' | 'plugin'
+  name: string
+  summary: string
+  whenToUse?: string
+  entry: string // 항목 폴더 안에서 본문 파일의 경로
+  items: { name: string; kind: 'skill' | 'command'; summary: string; entry: string }[] // 플러그인 안의 스킬과 명령
+  installedAt: number
+  source: string // 설치할 때 고른 폴더
+}
 export type ModelChoice = { value: string; displayName: string; supportsAutoMode: boolean }
 
 export type SessionView = {
@@ -40,6 +66,8 @@ export type SessionView = {
   agent: string // CLAUDE 또는 ACP 에이전트의 id
   provider: string | null // Claude 세션이 모델을 부르는 프로바이더의 id. ACP 에이전트는 null
   dir: string
+  workspace?: string // 워크트리 세션이 묶이는 작업공간. 없으면 dir과 같다
+  worktree?: WorktreeRef
   title: string
   state: SessionState
   entries: Entry[]
@@ -51,12 +79,17 @@ export type SessionView = {
   model: string | null
   permissionMode: string | null // null이면 설정의 기본 모드
   contextPercent: number | null
+  allowRules: AllowRule[] // 이 세션의 폴더와 에이전트에 저장된 "항상 허용" 규칙
 }
 
 export type WwgEvent =
   | { type: 'patch'; key: string; patch: Partial<Omit<SessionView, 'key' | 'entries'>> }
   | { type: 'ops'; key: string; ops: EntryOp[] }
   | { type: 'delta'; key: string; text: string }
+  | { type: 'opened'; view: SessionView } // 화면이 열지 않은 세션(예약 실행)이 생겼다. 선택은 바꾸지 않는다
+  | { type: 'gone'; key: string } // 워크트리를 지워서 더 열 수 없는 세션
+  | { type: 'schedules'; schedules: Schedule[] }
+  | { type: 'select'; key: string } // 알림을 눌렀을 때 그 세션을 화면에 연다
 
 export interface WwgApi {
   workspaces(): Promise<string[]>
@@ -64,10 +97,11 @@ export interface WwgApi {
   removeWorkspace(dir: string): Promise<string[]>
   sessions(dir: string): Promise<SessionMeta[]>
   agents(): Promise<AgentChoice[]> // 첫 항목이 Claude
-  open(dir: string, sessionId: string | null, agent?: string): Promise<SessionView> // agent는 새 세션에만 쓴다
+  open(dir: string, sessionId: string | null, agent?: string, options?: OpenOptions): Promise<SessionView> // agent와 options는 새 세션에만 쓴다
   send(key: string, text: string): Promise<boolean> // 확인 창에서 취소하면 false
   interrupt(key: string): Promise<void>
   answer(key: string, requestId: string, answer: RequestAnswer): Promise<void>
+  removeAllowRule(key: string, ruleId: string): Promise<void> // 그 세션의 폴더와 에이전트에 있는 규칙만 지운다
   models(key: string): Promise<ModelChoice[]>
   setModel(key: string, model: string): Promise<void>
   setPermissionMode(key: string, mode: PermissionModeChoice): Promise<void>
@@ -76,5 +110,15 @@ export interface WwgApi {
   removeProvider(id: string): Promise<ProviderState>
   setFolderProvider(dir: string, id: string): Promise<ProviderState> // 그 폴더에서 새로 여는 Claude 세션의 기본값
   setProvider(key: string, id: string): Promise<void> // 쉬고 있는 Claude 세션의 프로바이더를 바꾼다
+  removeWorktree(key: string): Promise<string | null> // 확인 창에서 취소하면 null, 지우면 결과 한 줄
+  schedules(): Promise<Schedule[]>
+  addSchedule(input: ScheduleInput): Promise<Schedule[]>
+  removeSchedule(id: string): Promise<Schedule[]>
+  setScheduleEnabled(id: string, enabled: boolean): Promise<Schedule[]>
+  runScheduleNow(id: string): Promise<Schedule[]>
+  library(): Promise<LibraryItem[]>
+  installLibrary(): Promise<LibraryItem[] | null> // 폴더 선택 창. 취소하면 null
+  removeLibrary(name: string): Promise<LibraryItem[]>
+  diff(key: string, path: string): Promise<FileDiff> // 세션 폴더에서 변경된 파일 하나의 diff
   onEvent(cb: (e: WwgEvent) => void): () => void // 구독 해제 함수를 돌려준다
 }

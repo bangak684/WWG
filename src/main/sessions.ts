@@ -1,16 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { acpDraft, draftsFromSuggestions, matchesAcp, ruleLabel, ruleString, type RuleDraft } from '../shared/allowRules'
 import { applyOps, toOps, type RawMessage } from '../shared/entries'
 import { deriveState, summarize } from '../shared/summarize'
 import { applyTaskMessage } from '../shared/tasks'
 import { LOGIN_PROVIDER } from '../shared/providers'
-import { CLAUDE, type Entry, type EntryOp, type GitInfo, type ModelChoice, type PermissionModeChoice, type RequestAnswer, type SessionMeta, type SessionView, type WwgEvent } from '../shared/types'
-import { PendingRequests } from './permissions'
+import { CLAUDE, type Entry, type EntryOp, type GitInfo, type ModelChoice, type OpenOptions, type PermissionModeChoice, type RequestAnswer, type SessionMeta, type SessionView, type WorktreeRef, type WwgEvent } from '../shared/types'
+import { createRuleStore, type RuleStore } from './allow-rules'
+import { PendingRequests, type Always, type AlwaysPolicy } from './permissions'
 import type { ProviderStore } from './providers'
 import { createQueue } from './queue'
+import type { WorktreeRecord } from './worktrees'
 
 // 세션 관리가 실제로 쓰는 만큼만 적는다. Claude SDK가 그대로 맞고, ACP 에이전트는 acp.ts의 어댑터가 이 모양을 만든다
-export type AgentRun = AsyncIterable<SDKMessage> & Pick<Query, 'interrupt' | 'supportedModels' | 'setModel' | 'setPermissionMode' | 'getContextUsage' | 'close'>
+export type AgentRun = AsyncIterable<SDKMessage> & Pick<Query, 'interrupt' | 'supportedModels' | 'setModel' | 'setPermissionMode' | 'getContextUsage' | 'close'> & Partial<Pick<Query, 'applyFlagSettings'>>
 export type Sdk = {
   query: (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => AgentRun
   listSessions: (options: { dir: string; limit: number; includeWorktrees: boolean }) => Promise<Array<{ sessionId: string; summary?: string; firstPrompt?: string; lastModified: number }>>
@@ -20,13 +23,15 @@ export const NOT_LOGGED_IN_HINT = '터미널에서 `claude`를 실행해 로그�
 export const PROVIDER_HINT = '오른쪽 정보의 프로바이더 설정(키, 주소, 지역)을 확인한 뒤 다시 시도하세요.'
 export const NEW_SESSION_TITLE = '새 세션'
 export const RECENT_EXTERNAL_MS = 120_000
+export const REVOKE_PARTIAL = '규칙은 지웠지만 실행 중인 세션 일부에는 아직 남아 있습니다. 그 세션을 중단하고 다시 보내면 사라집니다.'
 
 export function isRecentExternal(lastModified: number, now: number): boolean {
   return now - lastModified < RECENT_EXTERNAL_MS
 }
 
 type Patch = Partial<Omit<SessionView, 'key' | 'entries'>>
-type Run = { query: AgentRun; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests }
+// replaying: ACP 에이전트는 이어 할 때 session/load로 지난 대화를 처음부터 다시 보낸다. 이미 화면에 있는 대화면 init이 올 때까지 버린다
+type Run = { query: AgentRun; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests; replaying: boolean }
 type Session = {
   view: SessionView
   run: Run | null // 실행 중인 SDK 프로세스. Claude는 첫 전송 때, ACP 에이전트의 지난 세션은 열 때 띄운다
@@ -38,14 +43,22 @@ type Session = {
   sawContext: boolean // 이번 차례에 context_usage를 받았는가
 }
 
+// 새 실행마다 라이브러리 요약과 도구를 받는다. Claude는 시스템 프롬프트 뒤에 붙이고, ACP 에이전트는 첫 글 앞에 붙인다
+export type LibraryOptions = { append?: string; mcpServers?: Options['mcpServers']; allowedTools?: string[] }
+
 type Deps = {
   sdk: Sdk
+  library?: (agent: string) => LibraryOptions
   agents?: Record<string, Sdk> // id별 ACP 에이전트
   env: Record<string, string>
   emit: (e: WwgEvent) => void
   readGit: (dir: string) => Promise<GitInfo>
+  rules?: RuleStore // "항상 허용" 규칙. 없으면 메모리에만 둔다
   claudePath?: string // 패키징된 앱에서만 넘긴다
   providers?: Pick<ProviderStore, 'forSession' | 'remember' | 'has' | 'kind' | 'env' | 'redact'> // 없으면 모든 Claude 세션이 셸 환경 그대로 뜬다
+  worktrees?: { list: (workspace: string) => WorktreeRecord[]; create: (workspace: string) => Promise<WorktreeRecord> }
+  // Claude 세션에 붙이는 하위 에이전트 도구. ask는 이 세션의 권한 카드로 묻는다
+  subagents?: (ctx: { dir: string; env: Record<string, string>; ask: PendingRequests['ask'] }) => Options['mcpServers']
   now?: () => number
 }
 
@@ -57,22 +70,27 @@ export class SessionManager {
   private metas = new Map<string, SessionMeta>()
   private loading = new Map<string, Promise<SessionView>>()
   private gitTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private rules: RuleStore
 
   constructor(deps: Deps) {
     this.deps = deps
+    this.rules = deps.rules ?? createRuleStore()
   }
 
   async list(dir: string): Promise<SessionMeta[]> {
+    // WWG가 만든 워크트리의 세션은 그 워크트리 폴더를 cwd로 이어 하므로 따로 읽어 이 작업공간 아래에 묶는다
+    const places: Array<{ cwd: string; worktree?: WorktreeRef }> = [{ cwd: dir }, ...(this.deps.worktrees?.list(dir) ?? []).map((r) => ({ cwd: r.cwd, worktree: { path: r.path, branch: r.branch } }))]
+    const agents = [CLAUDE, ...Object.keys(this.deps.agents ?? {})]
     const lists = await Promise.all(
-      [CLAUDE, ...Object.keys(this.deps.agents ?? {})].map(async (agent): Promise<SessionMeta[]> => {
+      places.flatMap(({ cwd, worktree }) => agents.map(async (agent): Promise<SessionMeta[]> => {
         try {
-          // 워크트리의 세션은 이 폴더를 cwd로 이어 할 수 없어서 뺀다
-          const infos = await this.sdkOf(agent).listSessions({ dir, limit: 200, includeWorktrees: false })
-          return infos.map((info) => ({ sessionId: info.sessionId, dir, title: info.summary || info.firstPrompt || '(제목 없음)', lastModified: info.lastModified, agent }))
+          // 다른 도구가 만든 워크트리의 세션은 이 폴더를 cwd로 이어 할 수 없어서 뺀다
+          const infos = await this.sdkOf(agent).listSessions({ dir: cwd, limit: 200, includeWorktrees: false })
+          return infos.map((info) => ({ sessionId: info.sessionId, dir: cwd, title: info.summary || info.firstPrompt || '(제목 없음)', lastModified: info.lastModified, agent, ...(worktree ? { worktree } : {}) }))
         } catch {
           return []
         }
-      }),
+      })),
     )
     // 에이전트가 하나뿐이면 SDK가 준 순서 그대로다
     const metas = lists.length === 1 ? lists[0] : lists.flat().sort((a, b) => b.lastModified - a.lastModified)
@@ -86,20 +104,29 @@ export class SessionManager {
   }
 
   // agent는 새 세션에만 쓴다. 지난 세션의 에이전트는 목록이 안다
-  async open(dir: string, sessionId: string | null, agent: string = CLAUDE): Promise<SessionView> {
+  async open(dir: string, sessionId: string | null, agent: string = CLAUDE, options: OpenOptions = {}): Promise<SessionView> {
     if (sessionId === null) {
       this.sdkOf(agent)
-      return this.create(`new:${randomUUID()}`, dir, null, NEW_SESSION_TITLE, [], await this.deps.readGit(dir), 0, agent).view
+      if (!options.worktree) return this.create(`new:${randomUUID()}`, dir, null, NEW_SESSION_TITLE, [], await this.deps.readGit(dir), 0, agent).view
+      if (!this.deps.worktrees) throw new Error('워크트리를 쓸 수 없습니다')
+      const rec = await this.deps.worktrees.create(dir)
+      const worktree = { path: rec.path, branch: rec.branch }
+      return this.create(`new:${randomUUID()}`, rec.cwd, null, NEW_SESSION_TITLE, [], await this.deps.readGit(rec.cwd), 0, agent, { workspace: dir, worktree }).view
     }
     // 세션 하나에 화면 상태 하나, 실행 하나
     const existing = [...this.sessions.values()].find((s) => s.view.sessionId === sessionId)
     if (existing) return existing.view
     let loading = this.loading.get(sessionId)
     if (!loading) {
-      loading = this.load(dir, sessionId, this.metas.get(sessionId)?.agent ?? CLAUDE).finally(() => this.loading.delete(sessionId))
+      loading = this.load(dir, sessionId, this.metas.get(sessionId)).finally(() => this.loading.delete(sessionId))
       this.loading.set(sessionId, loading)
     }
     return loading
+  }
+
+  // 세션의 폴더. diff처럼 화면이 세션 키로 묻는 조회가 쓴다
+  dirOf(key: string): string {
+    return this.get(key).view.dir
   }
 
   needsConfirm(key: string): boolean {
@@ -145,6 +172,14 @@ export class SessionManager {
     this.get(key).run?.pending.answer(requestId, answer)
   }
 
+  // 그 세션의 폴더와 에이전트에 있는 규칙만 지운다. 실행 중인 Claude 세션에도 바로 반영한다
+  async removeAllowRule(key: string, ruleId: string): Promise<void> {
+    const { agent, dir } = this.get(key).view
+    if (!this.rules.list(agent, dir).some((r) => r.id === ruleId)) throw new Error('모르는 규칙입니다')
+    this.rules.remove(ruleId)
+    if (!(await this.rulesChanged(agent, dir))) throw new Error(REVOKE_PARTIAL)
+  }
+
   async models(key: string): Promise<ModelChoice[]> {
     const run = this.get(key).run
     if (!run) return []
@@ -185,6 +220,43 @@ export class SessionManager {
     this.sync(s, { provider, model: null })
   }
 
+  isActive(key: string): boolean {
+    const state = this.sessions.get(key)?.view.state
+    return state === 'running' || state === 'requires_action'
+  }
+
+  worktreeOf(key: string): WorktreeRef | null {
+    return this.get(key).view.worktree ?? null
+  }
+
+  // 그 워크트리에서 응답을 기다리거나 실행 중인 세션이 있는가
+  busyIn(path: string): boolean {
+    return [...this.sessions.values()].some((s) => s.view.worktree?.path === path && this.isActive(s.view.key))
+  }
+
+  // 워크트리를 지우기 전에 그 안의 세션을 닫고 화면에서도 뺀다
+  async dropWorktree(path: string): Promise<void> {
+    for (const s of [...this.sessions.values()]) {
+      if (s.view.worktree?.path !== path) continue
+      const run = s.run
+      s.run = null
+      if (run) {
+        run.pending.cancelAll()
+        run.queue.end()
+        run.query.close()
+      }
+      this.sessions.delete(s.view.key)
+      if (s.view.sessionId) this.metas.delete(s.view.sessionId)
+      this.deps.emit({ type: 'gone', key: s.view.key })
+    }
+  }
+
+  // 알림에 쓸 세션 이름과 폴더. 모르는 세션이면 null
+  describe(key: string): { title: string; dir: string } | null {
+    const view = this.sessions.get(key)?.view
+    return view ? { title: view.title, dir: view.dir } : null
+  }
+
   activeCount(): number {
     return [...this.sessions.values()].filter((s) => s.view.state === 'running' || s.view.state === 'requires_action').length
   }
@@ -216,27 +288,31 @@ export class SessionManager {
     return s
   }
 
-  private create(key: string, dir: string, sessionId: string | null, title: string, entries: Entry[], git: GitInfo, seq: number, agent: string): Session {
-    const provider = agent === CLAUDE ? (this.deps.providers?.forSession(sessionId, dir) ?? LOGIN_PROVIDER) : null
-    const view: SessionView = { key, sessionId, agent, provider, dir, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null }
+  private create(key: string, dir: string, sessionId: string | null, title: string, entries: Entry[], git: GitInfo, seq: number, agent: string, place?: { workspace: string; worktree: WorktreeRef }): Session {
+    // 워크트리 세션은 원래 작업공간의 기본 프로바이더를 따른다
+    const provider = agent === CLAUDE ? (this.deps.providers?.forSession(sessionId, place?.workspace ?? dir) ?? LOGIN_PROVIDER) : null
+    const view: SessionView = { key, sessionId, agent, provider, dir, ...place, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null, allowRules: this.rules.list(agent, dir) }
     const s: Session = { view, run: null, sdkState: null, errored: false, started: false, startMode: null, seq, sawContext: false }
     this.sessions.set(key, s)
     return s
   }
 
-  private async load(dir: string, sessionId: string, agent: string): Promise<SessionView> {
+  private async load(workspace: string, sessionId: string, meta: SessionMeta | undefined): Promise<SessionView> {
+    const agent = meta?.agent ?? CLAUDE
+    const dir = meta?.dir ?? workspace // 워크트리 세션은 워크트리 안에서 이어 한다
     const [messages, git] = await Promise.all([this.sdkOf(agent).getSessionMessages(sessionId, { dir }).catch(() => []), this.deps.readGit(dir)])
     const entries = applyOps([], messages.flatMap((m, i) => toOps(m, i)))
-    const title = this.metas.get(sessionId)?.title ?? summarize(entries).goal?.slice(0, 60) ?? NEW_SESSION_TITLE
-    const s = this.create(sessionId, dir, sessionId, title, entries, git, messages.length, agent)
+    const title = meta?.title ?? summarize(entries).goal?.slice(0, 60) ?? NEW_SESSION_TITLE
+    const s = this.create(sessionId, dir, sessionId, title, entries, git, messages.length, agent, meta?.worktree ? { workspace, worktree: meta.worktree } : undefined)
     if (agent !== CLAUDE) this.start(s) // ACP 에이전트는 기록을 파일로 읽을 수 없고, 띄우면 지난 대화를 다시 보내 준다
     return s.view
   }
 
   private start(s: Session): Run {
     const queue = createQueue<SDKUserMessage>()
-    const pending = new PendingRequests((list) => this.sync(s, { pending: list }))
+    const pending = new PendingRequests((list) => this.sync(s, { pending: list }), this.alwaysPolicy(s))
     const options: Options = {
+      ...this.ruleSettings(s.view.agent, s.view.dir),
       cwd: s.view.dir,
       resume: s.view.sessionId ?? undefined,
       // 권한은 사용자의 Claude Code 설정을 그대로 따른다. settingSources를 넘기지 않으면 모든 설정을 읽는다
@@ -245,9 +321,17 @@ export class SessionManager {
       includePartialMessages: true,
       canUseTool: (name, input, o) => pending.ask(name, input, o),
     }
+    const library = this.deps.library?.(s.view.agent) ?? {}
+    if (library.append) options.systemPrompt = { type: 'preset', preset: 'claude_code', append: library.append }
+    if (library.mcpServers) options.mcpServers = library.mcpServers
+    if (library.allowedTools?.length) options.allowedTools = library.allowedTools
     if (s.startMode) options.permissionMode = s.startMode
+    const subagents = s.view.agent === CLAUDE ? this.deps.subagents?.({ dir: s.view.dir, env: options.env as Record<string, string>, ask: (n, i, o) => pending.ask(n, i, o) }) : undefined
+    if (subagents && Object.keys(subagents).length) options.mcpServers = { ...options.mcpServers, ...subagents }
     if (this.deps.claudePath) options.pathToClaudeCodeExecutable = this.deps.claudePath
-    const run: Run = { query: this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options }), queue, pending }
+    // 프로세스가 죽은 뒤 다시 띄우는 경우다. 처음 열 때(load)는 대화가 비어 있어서 다시 받은 기록을 그대로 쓴다
+    const replaying = s.view.agent !== CLAUDE && options.resume !== undefined && s.view.entries.length > 0
+    const run: Run = { query: this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options }), queue, pending, replaying }
     s.run = run
     s.started = true
     void this.pump(s, run)
@@ -257,6 +341,49 @@ export class SessionManager {
   private providerEnv(s: Session): Record<string, string> {
     const { providers, env } = this.deps
     return providers && s.view.provider ? providers.env(s.view.provider, env) : env
+  }
+
+  // Claude 세션: Claude Code가 준 허용 규칙 제안을 "항상 허용"으로 내고, 저장한 규칙은 Claude Code가 맞춰 본다(설정의 ask·deny 규칙이 먼저다).
+  // ACP 에이전트: 에이전트에게는 늘 '이번 한 번'으로만 답하고, 규칙은 WWG가 맞춰 본다. 그래야 규칙이 WWG에 보이고 지울 수 있다
+  private alwaysPolicy(s: Session): AlwaysPolicy {
+    const { agent, dir } = s.view
+    const offer = (drafts: RuleDraft[]): Always | null =>
+      drafts.length ? { labels: drafts.map(ruleLabel), save: () => { this.rules.add(agent, dir, drafts); void this.rulesChanged(agent, dir) } } : null
+    if (agent === CLAUDE) return { always: (_name, _input, opts) => offer(draftsFromSuggestions(opts)) }
+    return {
+      autoAllow: (name, input) => matchesAcp(this.rules.list(agent, dir), name, input),
+      always: (name, input) => {
+        const draft = acpDraft(name, input)
+        return draft ? offer([draft]) : null
+      },
+    }
+  }
+
+  // Claude Code의 flag 설정 층에 허용 규칙을 넣는다. 사용자의 설정 파일은 건드리지 않는다
+  private ruleSettings(agent: string, dir: string): Pick<Options, 'settings'> {
+    const allow = agent === CLAUDE ? this.rules.list(agent, dir).map(ruleString) : []
+    return allow.length ? { settings: { permissions: { allow } } } : {}
+  }
+
+  // 규칙이 바뀌면 같은 폴더·에이전트의 화면과 실행 중인 Claude 세션에 알린다. 모두 반영했으면 true
+  private async rulesChanged(agent: string, dir: string): Promise<boolean> {
+    const list = this.rules.list(agent, dir)
+    const allow = list.map(ruleString)
+    const applied = await Promise.all(
+      [...this.sessions.values()].filter((s) => s.view.agent === agent && s.view.dir === dir).map(async (s) => {
+        this.patch(s, { allowRules: list })
+        const apply = agent === CLAUDE ? s.run?.query.applyFlagSettings : undefined
+        if (!apply || !s.run) return true
+        try {
+          await apply.call(s.run.query, { permissions: allow.length ? { allow } : null })
+          return true
+        } catch (err) {
+          console.error('WWG: 허용 규칙 반영 실패', err)
+          return false
+        }
+      }),
+    )
+    return applied.every(Boolean)
   }
 
   private async pump(s: Session, run: Run): Promise<void> {
@@ -289,6 +416,7 @@ export class SessionManager {
     switch (msg.type) {
       case 'system':
         if (msg.subtype === 'init') {
+          run.replaying = false
           this.patch(s, { sessionId: msg.session_id, model: msg.model, permissionMode: msg.permissionMode })
           if (s.view.provider) this.deps.providers?.remember(msg.session_id, s.view.provider)
         } else if (msg.subtype === 'session_state_changed') {
@@ -306,6 +434,7 @@ export class SessionManager {
         return
       case 'assistant':
       case 'user': {
+        if (run.replaying) return
         const ops = toOps(msg, s.seq++)
         // 하위 에이전트의 메시지는 본 대화의 스트리밍 글과 컨텍스트 사용량을 건드리지 않는다
         const main = msg.type === 'assistant' && msg.parent_tool_use_id === null

@@ -1,9 +1,10 @@
 import { expect, test, vi } from 'vitest'
-import { CONFIRM_EXTERNAL, registerIpc } from './ipc'
+import type { FileDiff } from '../shared/types'
+import { CONFIRM_EXTERNAL, registerIpc, replaceMessage } from './ipc'
 
 const SESSION = '0a1b2c3d-1111-2222-3333-444455556666'
 
-function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: string | null } = {}) {
+function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: string | null; existing?: boolean } = {}) {
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const manager = {
     list: vi.fn(async () => []),
@@ -13,9 +14,11 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
     send: vi.fn(async () => {}),
     interrupt: vi.fn(async () => {}),
     answer: vi.fn(),
+    removeAllowRule: vi.fn(async () => {}),
     models: vi.fn(async () => []),
     setModel: vi.fn(async () => {}),
     setPermissionMode: vi.fn(async () => {}),
+    dirOf: vi.fn((key: string) => (key === 'k' ? '/a' : (() => { throw new Error('모르는 세션입니다') })())),
     setProvider: vi.fn(async () => {}),
   }
   const providers = {
@@ -27,6 +30,14 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
   let dirs = ['/a']
   const setWorkspaces = vi.fn((next: string[]) => { dirs = next })
   const confirm = vi.fn(async () => over.confirm ?? true)
+  const item = { kind: 'skill', name: 'pdf', summary: 'PDF를 읽는다', entry: 'SKILL.md', items: [], installedAt: 1, source: '/src/pdf' }
+  const library = {
+    list: vi.fn(() => [item]),
+    peek: vi.fn(() => ({ item, existing: over.existing ? item : null })),
+    install: vi.fn(() => item),
+    remove: vi.fn(),
+  }
+  const readDiff = vi.fn(async (_dir: string, path: string): Promise<FileDiff> => ({ path, status: 'gone', lines: [], truncated: false }))
   registerIpc({
     handle: (channel, fn) => handlers.set(channel, fn),
     manager: manager as never,
@@ -36,15 +47,18 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
     setWorkspaces,
     pickFolder: async () => over.picked ?? null,
     confirm,
+    library: library as never,
+    pickLibraryFolder: async () => over.picked ?? null,
+    readDiff,
   })
   const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!(...args)
-  return { call, handlers, manager, providers, setWorkspaces, confirm }
+  return { call, handlers, manager, providers, setWorkspaces, confirm, library, readDiff }
 }
 
 test('WwgApi의 모든 메서드에 채널이 있다', () => {
   const { handlers } = setup()
   expect([...handlers.keys()].sort()).toEqual(
-    ['addWorkspace', 'agents', 'answer', 'interrupt', 'models', 'open', 'providers', 'removeProvider', 'removeWorkspace', 'saveProvider', 'send', 'sessions', 'setFolderProvider', 'setModel', 'setPermissionMode', 'setProvider', 'workspaces'].map((n) => `wwg:${n}`),
+    ['addWorkspace', 'agents', 'answer', 'diff', 'installLibrary', 'interrupt', 'library', 'models', 'open', 'providers', 'removeAllowRule', 'removeLibrary', 'removeProvider', 'removeWorkspace', 'saveProvider', 'send', 'sessions', 'setFolderProvider', 'setModel', 'setPermissionMode', 'setProvider', 'workspaces'].map((n) => `wwg:${n}`),
   )
 })
 
@@ -134,4 +148,49 @@ test('프로바이더 채널은 문자열과 등록된 폴더만 받는다', asy
   const input = { name: 'OpenRouter', kind: 'custom', baseUrl: 'https://openrouter.ai/api', secret: 'sk-or-1234567890' }
   await call('wwg:saveProvider', input)
   expect(providers.save).toHaveBeenCalledWith(input)
+})
+
+test('항상 허용 규칙 지우기는 문자열 인자만 넘긴다', async () => {
+  const { call, manager } = setup()
+  await expect(call('wwg:removeAllowRule', 'k', 7)).rejects.toThrow('잘못된 요청')
+  expect(manager.removeAllowRule).not.toHaveBeenCalled()
+  await call('wwg:removeAllowRule', 'k', 'rule-1')
+  expect(manager.removeAllowRule).toHaveBeenCalledWith('k', 'rule-1')
+  await call('wwg:answer', 'k', 'r1', { kind: 'allowAlways' })
+  expect(manager.answer).toHaveBeenCalledWith('k', 'r1', { kind: 'allowAlways' })
+})
+
+test('스킬 설치는 고른 폴더를 설치하고, 같은 이름은 물어보고 바꾸며, 취소하면 null이다', async () => {
+  const fresh = setup({ picked: '/src/pdf' })
+  expect(await fresh.call('wwg:installLibrary')).toHaveLength(1)
+  expect(fresh.library.install).toHaveBeenCalledWith('/src/pdf')
+  expect(fresh.confirm).not.toHaveBeenCalled()
+
+  const declined = setup({ picked: '/src/pdf', existing: true, confirm: false })
+  expect(await declined.call('wwg:installLibrary')).toBeNull()
+  expect(declined.confirm).toHaveBeenCalledWith(replaceMessage('pdf'))
+  expect(declined.library.install).not.toHaveBeenCalled()
+
+  const cancelled = setup({ picked: null })
+  expect(await cancelled.call('wwg:installLibrary')).toBeNull()
+  expect(cancelled.library.peek).not.toHaveBeenCalled()
+})
+
+test('없는 이름은 지우지 않는다', async () => {
+  const { call, library } = setup()
+  await expect(call('wwg:removeLibrary', 'ssh')).rejects.toThrow('잘못된 요청')
+  await expect(call('wwg:removeLibrary', 3)).rejects.toThrow('잘못된 요청')
+  expect(library.remove).not.toHaveBeenCalled()
+  await call('wwg:removeLibrary', 'pdf')
+  expect(library.remove).toHaveBeenCalledWith('pdf')
+})
+
+test('diff는 세션의 폴더에서 읽고, 문자열이 아니거나 모르는 세션이면 거부한다', async () => {
+  const { call, readDiff } = setup()
+  await expect(call('wwg:diff', 'k', 7)).rejects.toThrow('잘못된 요청')
+  await expect(call('wwg:diff', ['k'], 'a.txt')).rejects.toThrow('잘못된 요청')
+  await expect(call('wwg:diff', 'x', 'a.txt')).rejects.toThrow('모르는 세션입니다')
+  expect(readDiff).not.toHaveBeenCalled()
+  await call('wwg:diff', 'k', 'a.txt')
+  expect(readDiff).toHaveBeenCalledWith('/a', 'a.txt')
 })

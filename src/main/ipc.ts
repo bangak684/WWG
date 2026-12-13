@@ -1,9 +1,11 @@
-import type { AgentChoice } from '../shared/types'
+import type { AgentChoice, FileDiff } from '../shared/types'
+import type { Library } from './library'
 import type { ProviderStore } from './providers'
 import type { SessionManager } from './sessions'
-import { isAnswer, isMode } from './validate'
+import { isAnswer, isMode, isOpenOptions } from './validate'
 import { addWorkspace, removeWorkspace } from './workspaces'
 
+export const replaceMessage = (name: string): string => `이미 설치된 ${name}을(를) 새 폴더의 것으로 바꿀까요?`
 export const CONFIRM_EXTERNAL = '다른 곳에서 사용 중일 수 있습니다. 계속할까요?'
 
 const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
@@ -16,13 +18,16 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 // 화면에서 온 값은 믿지 않는다. 모든 핸들러가 자료형을 먼저 검사한다.
 export function registerIpc(deps: {
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void // ipcMain.handle에서 event 인자를 뗀 것
-  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'models' | 'setModel' | 'setPermissionMode' | 'setProvider'>
+  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'removeAllowRule' | 'models' | 'setModel' | 'setPermissionMode' | 'setProvider' | 'dirOf'>
   providers: Pick<ProviderStore, 'state' | 'save' | 'remove' | 'setFolder'>
   agents: AgentChoice[] // 새 세션에 고를 수 있는 에이전트. 첫 항목이 Claude
   getWorkspaces: () => string[]
   setWorkspaces: (dirs: string[]) => void
   pickFolder: () => Promise<string | null>
   confirm: (message: string) => Promise<boolean>
+  library: Pick<Library, 'list' | 'peek' | 'install' | 'remove'>
+  pickLibraryFolder: () => Promise<string | null>
+  readDiff: (dir: string, path: string) => Promise<FileDiff> // 경로가 변경 목록에 있는지는 readDiff가 확인한다
 }): void {
   const { manager } = deps
   const on = (name: string, fn: (...args: unknown[]) => Promise<unknown>) => deps.handle(`wwg:${name}`, fn)
@@ -40,9 +45,13 @@ export function registerIpc(deps: {
   })
   on('sessions', async (dir) => manager.list(workspace(dir)))
   on('agents', async () => deps.agents)
-  on('open', async (dir, sessionId, agent) => {
+  on('open', async (dir, sessionId, agent, options) => {
     const d = workspace(dir)
-    if (sessionId === null) return manager.open(d, null, agent === undefined ? undefined : deps.agents.some((a) => a.id === agent) ? (agent as string) : bad())
+    if (sessionId === null) {
+      const ag = agent === undefined ? undefined : deps.agents.some((a) => a.id === agent) ? (agent as string) : bad()
+      if (!isOpenOptions(options)) bad()
+      return options === undefined ? manager.open(d, null, ag) : manager.open(d, null, ag, options)
+    }
     // Claude의 세션 id는 UUID다. 다른 에이전트의 id는 모양이 제각각이라 목록에 나온 것만 받는다
     const id = str(sessionId)
     return manager.open(d, SESSION_ID.test(id) || manager.knows(id) ? id : bad())
@@ -56,8 +65,25 @@ export function registerIpc(deps: {
   })
   on('interrupt', async (key) => manager.interrupt(str(key)))
   on('answer', async (key, requestId, answer) => manager.answer(str(key), str(requestId), isAnswer(answer) ? answer : bad()))
+  on('removeAllowRule', async (key, ruleId) => manager.removeAllowRule(str(key), str(ruleId)))
   on('models', async (key) => manager.models(str(key)))
   on('setModel', async (key, model) => manager.setModel(str(key), str(model)))
+  // 스킬·플러그인. 설치는 고른 폴더를 복사하고 요약을 만든다. 실행 중인 세션은 다음 실행부터 반영된다
+  on('library', async () => deps.library.list())
+  on('installLibrary', async () => {
+    const src = await deps.pickLibraryFolder()
+    if (src === null) return null
+    const { existing } = deps.library.peek(src)
+    if (existing && !(await deps.confirm(replaceMessage(existing.name)))) return null
+    deps.library.install(src)
+    return deps.library.list()
+  })
+  on('removeLibrary', async (name) => {
+    const n = str(name)
+    if (!deps.library.list().some((i) => i.name === n)) bad()
+    deps.library.remove(n)
+    return deps.library.list()
+  })
   on('setPermissionMode', async (key, mode) => manager.setPermissionMode(str(key), isMode(mode) ? mode : bad()))
   // 키는 화면으로 다시 나가지 않는다. 상태에는 키가 있는지만 담긴다
   on('providers', async () => deps.providers.state())
@@ -65,4 +91,5 @@ export function registerIpc(deps: {
   on('removeProvider', async (id) => deps.providers.remove(str(id)))
   on('setFolderProvider', async (dir, id) => deps.providers.setFolder(workspace(dir), str(id)))
   on('setProvider', async (key, id) => manager.setProvider(str(key), str(id)))
+  on('diff', async (key, path) => deps.readDiff(manager.dirOf(str(key)), str(path)))
 }

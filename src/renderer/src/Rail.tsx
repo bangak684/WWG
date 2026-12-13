@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ProviderView } from '../../shared/providers'
+import { ruleLabel } from '../../shared/allowRules'
 import { CLAUDE, type BgTask, type ModelChoice, type PermissionModeChoice, type SessionView } from '../../shared/types'
 import { errorText } from './chatLogic'
+import { DiffView } from './DiffView'
 import { progressLabel } from './store'
 
 const MODE_LABEL: Record<PermissionModeChoice, string> = { default: '수동 승인', acceptEdits: '편집 자동 승인', plan: '계획', auto: '자동 판단' }
@@ -11,7 +13,7 @@ const FILE_LIMIT = 50
 // SDK의 모델 목록은 별칭('opus', 'claude-…[1m]')이고 세션이 알려 주는 모델은 풀린 이름이라 느슨하게 맞춘다
 const findModel = (models: ModelChoice[], model: string | null) => models.find((m) => m.value === model || m.value.replace(/\[.*\]$/, '') === model)
 
-function Info({ view, agentName, providers }: { view: SessionView; agentName: string; providers: ProviderView[] }) {
+function Info({ view, agentName, providers, onNotice }: { view: SessionView; agentName: string; providers: ProviderView[]; onNotice: (text: string) => void }) {
   const [models, setModels] = useState<ModelChoice[]>([])
   const [error, setError] = useState<string | null>(null)
   // 모델 목록은 SDK가 뜬 뒤에만 읽을 수 있다. 세션이 모델을 알려 올 때와 묶음을 열 때 읽는다
@@ -37,6 +39,16 @@ function Info({ view, agentName, providers }: { view: SessionView; agentName: st
         <dd title={view.dir}>{view.dir.split('/').filter(Boolean).at(-1) ?? view.dir}</dd>
         <dt>브랜치</dt>
         <dd>{view.git?.branch ?? '—'}</dd>
+        {view.worktree && (
+          <>
+            <dt>워크트리</dt>
+            <dd className="worktree">
+              <span title={view.worktree.path}>{view.worktree.path.split('/').at(-1)}</span>
+              {/* 지우면 이 세션은 닫힌다. 변경이 남아 있으면 메인 프로세스가 한 번 더 묻는다 */}
+              <button className="quiet" disabled={view.state === 'running' || view.state === 'requires_action'} title="워크트리를 지운다. 병합되지 않은 브랜치는 남긴다" onClick={() => change(window.wwg.removeWorktree(view.key).then((text) => { if (text) onNotice(text) }))}>정리</button>
+            </dd>
+          </>
+        )}
         {view.agent !== CLAUDE ? (
           <>
             {/* 모델과 권한 모드는 그 에이전트의 자기 설정을 따른다 */}
@@ -89,7 +101,32 @@ function Info({ view, agentName, providers }: { view: SessionView; agentName: st
   )
 }
 
-export function Rail({ view, agentName, providers }: { view: SessionView | null; agentName: string; providers: ProviderView[] }) {
+// 이 폴더와 에이전트에 저장된 "항상 허용" 규칙. 규칙이 있을 때만 보인다
+function AllowRules({ view }: { view: SessionView }) {
+  const [error, setError] = useState<string | null>(null)
+  if (view.allowRules.length === 0) return null
+  const remove = (id: string) => {
+    setError(null)
+    window.wwg.removeAllowRule(view.key, id).catch((err) => setError(errorText(err)))
+  }
+  return (
+    <details open>
+      <summary>항상 허용<span className="count">{view.allowRules.length}</span></summary>
+      <ul className="rules">
+        {view.allowRules.map((r) => (
+          <li key={r.id}>
+            <span className="rule-text" title={ruleLabel(r)}>{ruleLabel(r)}</span>
+            <button className="button button-small" aria-label={`${ruleLabel(r)} 규칙 지우기`} onClick={() => remove(r.id)}>지우기</button>
+          </li>
+        ))}
+      </ul>
+      {error && <p className="notice" role="alert">{error}</p>}
+    </details>
+  )
+}
+
+export function Rail({ view, agentName, providers, onNotice }: { view: SessionView | null; agentName: string; providers: ProviderView[]; onNotice: (text: string) => void }) {
+  const [diffPath, setDiffPath] = useState<string | null>(null) // diff를 띄운 파일. 세션을 바꾸면 App이 Rail을 새로 만들어 닫힌다
   if (!view) return <div className="rail-summary" />
   const { goal, todos, todoDone, todoTotal } = view.summary
   const changes = view.git?.changes ?? []
@@ -125,10 +162,12 @@ export function Rail({ view, agentName, providers }: { view: SessionView | null;
             {changes.slice(0, FILE_LIMIT).map((c) => {
               const cut = c.path.replace(/\/$/, '').lastIndexOf('/') + 1
               return (
-                <li key={c.path} title={c.path}>
-                  <span className="file-dir">{c.path.slice(0, cut)}</span>
-                  <span className="file-name">{c.path.slice(cut)}</span>
-                  {c.added === null ? <span className="file-new">새 파일</span> : <span className="file-stat"><span className="plus">+{c.added}</span> <span className="minus">−{c.deleted}</span></span>}
+                <li key={c.path}>
+                  <button className="file" title={`${c.path} 변경 내용 보기`} onClick={() => setDiffPath(c.path)}>
+                    <span className="file-dir">{c.path.slice(0, cut)}</span>
+                    <span className="file-name">{c.path.slice(cut)}</span>
+                    {c.added === null ? <span className="file-new">새 파일</span> : <span className="file-stat"><span className="plus">+{c.added}</span> <span className="minus">−{c.deleted}</span></span>}
+                  </button>
                 </li>
               )
             })}
@@ -137,7 +176,11 @@ export function Rail({ view, agentName, providers }: { view: SessionView | null;
         )}
       </details>
 
-      <Info view={view} agentName={agentName} providers={providers} />
+      {diffPath !== null && <DiffView sessionKey={view.key} path={diffPath} git={view.git} onClose={() => setDiffPath(null)} />}
+
+      <Info view={view} agentName={agentName} providers={providers} onNotice={onNotice} />
+
+      <AllowRules view={view} />
 
       <details open>
         <summary>하위 에이전트·작업</summary>

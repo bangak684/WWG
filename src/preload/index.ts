@@ -14,6 +14,7 @@ const api: WwgApi = {
   send: call('send'),
   interrupt: call('interrupt'),
   answer: call('answer'),
+  removeAllowRule: call('removeAllowRule'),
   models: call('models'),
   setModel: call('setModel'),
   setPermissionMode: call('setPermissionMode'),
@@ -22,6 +23,16 @@ const api: WwgApi = {
   removeProvider: call('removeProvider'),
   setFolderProvider: call('setFolderProvider'),
   setProvider: call('setProvider'),
+  removeWorktree: call('removeWorktree'),
+  schedules: call('schedules'),
+  addSchedule: call('addSchedule'),
+  removeSchedule: call('removeSchedule'),
+  setScheduleEnabled: call('setScheduleEnabled'),
+  runScheduleNow: call('runScheduleNow'),
+  library: call('library'),
+  installLibrary: call('installLibrary'),
+  removeLibrary: call('removeLibrary'),
+  diff: call('diff'),
   onEvent: (cb) => {
     const listener = (_event: unknown, e: WwgEvent) => cb(e)
     ipcRenderer.on('wwg:event', listener)
