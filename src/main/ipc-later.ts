@@ -1,3 +1,4 @@
+import { isCompactSettings, type CompactSettings } from '../shared/compaction'
 import type { SessionManager } from './sessions'
 import { isScheduleInput, type Scheduler } from './schedules'
 import { mergeWorktree, pushWorktree, removeWorktree, type Git, type WorktreeStore } from './worktrees'
@@ -9,7 +10,7 @@ function bad(): never {
 }
 const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 
-// 워크트리 정리·합치기, 되돌리기·갈라내기, 예약 실행의 채널. 화면에서 온 값은 믿지 않는다
+// 워크트리 정리·합치기, 되돌리기·갈라내기, 자동 압축 설정, 예약 실행의 채널. 화면에서 온 값은 믿지 않는다
 export function registerLaterIpc(deps: {
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void
   manager: Pick<SessionManager, 'worktreeOf' | 'busyIn' | 'dropWorktree' | 'rewind' | 'fork'>
@@ -20,6 +21,7 @@ export function registerLaterIpc(deps: {
   git: Git
   confirm: (message: string) => Promise<boolean>
   ask: (message: string, yes: string) => Promise<boolean>
+  compact: { get: () => CompactSettings; set: (settings: CompactSettings) => void }
 }): void {
   const on = (name: string, fn: (...args: unknown[]) => Promise<unknown>) => deps.handle(`wwg:${name}`, fn)
 
@@ -43,6 +45,13 @@ export function registerLaterIpc(deps: {
   // 글이 그 세션의 사용자 글인지는 manager가 확인한다
   on('rewindFiles', async (key, entryId) => deps.manager.rewind(str(key), str(entryId), (message) => deps.ask(message, '되돌리기')))
   on('fork', async (key, entryId) => deps.manager.fork(str(key), str(entryId)))
+
+  on('compactSettings', async () => deps.compact.get())
+  on('setCompactSettings', async (settings) => {
+    if (!isCompactSettings(settings)) bad()
+    deps.compact.set({ maxTokens: settings.maxTokens, idleMinutes: settings.idleMinutes })
+    return deps.compact.get()
+  })
 
   on('schedules', async () => deps.scheduler.all())
   on('addSchedule', async (input) => {

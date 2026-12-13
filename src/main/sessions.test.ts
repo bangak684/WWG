@@ -12,7 +12,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 type Item = { msg?: unknown; error?: Error; done?: true }
 
 // 받은 인자를 기록하고, 테스트가 밀어 넣는 메시지를 내보내는 가짜 query
-function fakeQuery(params: { prompt: AsyncIterable<{ message: { content: unknown } }>; options: Record<string, any> }) {
+function fakeQuery(params: { prompt: AsyncIterable<{ message: { content: unknown } }>; options: Record<string, any> }, context: Record<string, unknown> = { percentage: 12 }) {
   const items: Item[] = []
   let wake: (() => void) | null = null
   const put = (item: Item) => { items.push(item); wake?.() }
@@ -24,7 +24,7 @@ function fakeQuery(params: { prompt: AsyncIterable<{ message: { content: unknown
     setModel: vi.fn(async () => {}),
     setPermissionMode: vi.fn(async () => undefined),
     supportedModels: vi.fn(async () => [{ value: 'claude-opus-5-5', displayName: 'Opus 5.5', description: '', supportsAutoMode: true }]),
-    getContextUsage: vi.fn(async () => ({ percentage: 12 })),
+    getContextUsage: vi.fn(async () => context),
     rewindFiles: vi.fn(async (_id: string, _options?: { dryRun?: boolean }): Promise<Record<string, unknown>> => ({ canRewind: true, filesChanged: ['a.ts', 'b.ts'], insertions: 3, deletions: 1 })),
     close: vi.fn(() => put({ done: true })),
     async *[Symbol.asyncIterator]() {
@@ -39,10 +39,11 @@ function fakeQuery(params: { prompt: AsyncIterable<{ message: { content: unknown
   }
 }
 
-function setup(over: { sessions?: unknown[]; messages?: unknown[]; providers?: unknown; library?: (agent: string) => Record<string, unknown>; usage?: unknown } = {}) {
+function setup(over: { sessions?: unknown[]; messages?: unknown[]; providers?: unknown; library?: (agent: string) => Record<string, unknown>; usage?: unknown; compact?: unknown; context?: Record<string, unknown> } = {}) {
+  const clock = { now: NOW }
   const runs: ReturnType<typeof fakeQuery>[] = []
   const sdk = {
-    query: vi.fn((params: Parameters<typeof fakeQuery>[0]) => { const q = fakeQuery(params); runs.push(q); return q }),
+    query: vi.fn((params: Parameters<typeof fakeQuery>[0]) => { const q = fakeQuery(params, over.context); runs.push(q); return q }),
     listSessions: vi.fn(async () => over.sessions ?? []),
     getSessionMessages: vi.fn(async (_id: string, _options?: unknown): Promise<unknown[]> => over.messages ?? []),
     forkSession: vi.fn(async (_id: string, _options?: unknown) => ({ sessionId: 'f1' })),
@@ -53,14 +54,15 @@ function setup(over: { sessions?: unknown[]; messages?: unknown[]; providers?: u
     env: { PATH: '/opt/homebrew/bin:/usr/bin' },
     emit: (e) => events.push(e),
     readGit: vi.fn(async () => NO_GIT),
-    now: () => NOW,
+    now: () => clock.now,
+    ...(over.compact ? { compact: () => over.compact as never } : {}),
     ...(over.providers ? { providers: over.providers as never } : {}),
     ...(over.library ? { library: over.library } : {}),
     ...(over.usage ? { usage: over.usage as never } : {}),
   })
   const patches = (key: string) => events.flatMap((e) => (e.type === 'patch' && e.key === key ? [e.patch] : []))
   const added = (key: string): Entry[] => events.flatMap((e) => (e.type === 'ops' && e.key === key ? e.ops.flatMap((o) => (o.op === 'add' ? [o.entry] : [])) : []))
-  return { sdk, runs, events, manager, patches, added }
+  return { sdk, runs, events, manager, patches, added, clock }
 }
 
 const init = { type: 'system', subtype: 'init', session_id: 's1', model: 'claude-opus-5-5', permissionMode: 'default' }
@@ -499,4 +501,116 @@ test('아직 기록에 없는 글에서는 갈라내지 않는다', async () => 
   await manager.open(DIR, 's1')
   await manager.send('s1', '이어서')
   await expect(manager.fork('s1', added('s1')[0].id)).rejects.toThrow(NOT_SAVED_YET)
+})
+
+// 자동 압축: 다음 글을 보내기 직전에 판단한다
+const sent = async (run: { params: { prompt: AsyncIterable<{ message: { content: unknown } }> } }, n: number) => {
+  const it = run.params.prompt[Symbol.asyncIterator]()
+  const out: unknown[] = []
+  for (let i = 0; i < n; i++) out.push((await it.next()).value.message.content)
+  return out
+}
+const LIMIT = { maxTokens: 100_000, idleMinutes: null }
+const IDLE = { maxTokens: null, idleMinutes: 60 }
+
+test('최대 길이를 넘은 대화는 다음 글 앞에 /compact를 먼저 보낸다', async () => {
+  const { manager, runs } = setup({ messages: history, compact: LIMIT, context: { percentage: 60, totalTokens: 120_000 } })
+  await manager.open(DIR, 's1')
+  await manager.send('s1', '이어서')
+  expect(await sent(runs[0], 2)).toEqual(['/compact', '이어서'])
+})
+
+test('최대 길이 아래면 글만 보낸다', async () => {
+  const { manager, runs } = setup({ messages: history, compact: LIMIT, context: { percentage: 40, totalTokens: 80_000 } })
+  await manager.open(DIR, 's1')
+  await manager.send('s1', '이어서')
+  await manager.send('s1', '하나 더')
+  expect(await sent(runs[0], 2)).toEqual(['이어서', '하나 더'])
+})
+
+test('새 세션의 첫 글과 다른 에이전트의 세션은 압축을 따지지 않는다', async () => {
+  const { manager, runs } = setup({ compact: LIMIT, context: { percentage: 60, totalTokens: 120_000 } })
+  const { key } = await manager.open(DIR, null)
+  await manager.send(key, '안녕')
+  expect(runs[0].getContextUsage).not.toHaveBeenCalled()
+  expect(await sent(runs[0], 1)).toEqual(['안녕'])
+})
+
+test('마지막 응답 뒤 오래 쉬었으면 다음 글 앞에 압축하고, 금방 보내면 묻지도 않는다', async () => {
+  const { manager, runs, clock } = setup({ messages: history, compact: IDLE, context: { percentage: 25, totalTokens: 50_000 } })
+  await manager.open(DIR, 's1')
+  await manager.send('s1', '하나')
+  runs[0].emit(init)
+  runs[0].emit({ type: 'result', subtype: 'success', is_error: false, result: '' })
+  await flush()
+  runs[0].getContextUsage.mockClear()
+  clock.now += 59 * 60_000
+  await manager.send('s1', '둘')
+  expect(runs[0].getContextUsage).not.toHaveBeenCalled()
+  runs[0].emit({ type: 'result', subtype: 'success', is_error: false, result: '' })
+  await flush()
+  clock.now += 61 * 60_000
+  await manager.send('s1', '셋')
+  expect(await sent(runs[0], 4)).toEqual(['하나', '둘', '/compact', '셋'])
+})
+
+test('앱을 다시 켠 뒤에는 기록이 마지막으로 바뀐 때부터 쉰 시간을 잰다', async () => {
+  const old = { sessionId: 's1', summary: '로그인', lastModified: NOW - 3 * 3_600_000 }
+  const { manager, runs } = setup({ messages: history, sessions: [old], compact: IDLE, context: { percentage: 25, totalTokens: 50_000 } })
+  await manager.list(DIR)
+  await manager.open(DIR, 's1')
+  await manager.send('s1', '이어서')
+  expect(await sent(runs[0], 2)).toEqual(['/compact', '이어서'])
+})
+
+test('짧은 대화는 오래 쉬어도 압축하지 않는다', async () => {
+  const old = { sessionId: 's1', summary: '로그인', lastModified: NOW - 3 * 3_600_000 }
+  const { manager, runs } = setup({ messages: history, sessions: [old], compact: IDLE, context: { percentage: 15, totalTokens: 30_000 } })
+  await manager.list(DIR)
+  await manager.open(DIR, 's1')
+  await manager.send('s1', '이어서')
+  expect(await sent(runs[0], 1)).toEqual(['이어서'])
+})
+
+test('압축이 끝나기 전에 또 보내도 한 번만 압축하고, 끝나면 알림 글을 남긴다', async () => {
+  const { manager, runs, added } = setup({ messages: history, compact: LIMIT, context: { percentage: 60, totalTokens: 120_000 } })
+  await manager.open(DIR, 's1')
+  await manager.send('s1', '하나')
+  await manager.send('s1', '둘')
+  expect(await sent(runs[0], 3)).toEqual(['/compact', '하나', '둘'])
+  runs[0].emit({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 120_000, post_tokens: 9_300 } })
+  await flush()
+  expect(added('s1').at(-1)).toMatchObject({ kind: 'note', text: '최대 길이를 넘어 대화를 압축했습니다 (120.0k → 9.3k 토큰)' })
+})
+
+test('압축에 실패하면 까닭을 남기고 다음 글에서 다시 따진다', async () => {
+  const { manager, runs, added } = setup({ messages: history, compact: LIMIT, context: { percentage: 60, totalTokens: 120_000 } })
+  await manager.open(DIR, 's1')
+  await manager.send('s1', '하나')
+  runs[0].emit({ type: 'system', subtype: 'status', status: null, compact_result: 'failed', compact_error: 'Not enough messages to compact.' })
+  await flush()
+  expect(added('s1').at(-1)).toMatchObject({ kind: 'note', text: '대화를 압축하지 못했습니다: Not enough messages to compact.' })
+  await manager.send('s1', '둘')
+  expect(await sent(runs[0], 4)).toEqual(['/compact', '하나', '/compact', '둘'])
+})
+
+test('사용량을 묻지 못하면 압축 없이 글을 보낸다', async () => {
+  const { manager, runs, sdk } = setup({ messages: history, compact: LIMIT })
+  sdk.query.mockImplementationOnce((params: Parameters<typeof fakeQuery>[0]) => { const q = fakeQuery(params); q.getContextUsage.mockRejectedValue(new Error('x')); runs.push(q); return q })
+  await manager.open(DIR, 's1')
+  await manager.send('s1', '이어서')
+  expect(await sent(runs[0], 1)).toEqual(['이어서'])
+})
+
+test('방금 압축한 대화는 줄지 않았어도 늘기 전에는 다시 압축하지 않고, 요약 글은 알림으로 겹쳐 남기지 않는다', async () => {
+  const { manager, runs, added } = setup({ messages: history, compact: LIMIT, context: { percentage: 60, totalTokens: 120_000 } })
+  await manager.open(DIR, 's1')
+  await manager.send('s1', '하나')
+  runs[0].emit({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 120_000, post_tokens: 115_000 } })
+  runs[0].emit({ type: 'user', uuid: 'c1', parent_tool_use_id: null, message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context.' } })
+  runs[0].emit({ type: 'result', subtype: 'success', is_error: false, result: '' })
+  await flush()
+  expect(added('s1').filter((e) => e.kind === 'note')).toHaveLength(1)
+  await manager.send('s1', '둘')
+  expect(await sent(runs[0], 3)).toEqual(['/compact', '하나', '둘'])
 })

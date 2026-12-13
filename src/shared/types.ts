@@ -1,3 +1,4 @@
+import type { CompactSettings } from './compaction'
 import type { ImageInput } from './attachments'
 import type { ProviderInput, ProviderState } from './providers'
 import type { Usage, UsageReport } from './usage'
@@ -10,6 +11,7 @@ export type Entry =
   | { kind: 'assistant'; id: string; text: string }
   | { kind: 'tool'; id: string; name: string; input: unknown; result?: string; isError?: boolean }
   | { kind: 'error'; id: string; text: string }
+  | { kind: 'note'; id: string; text: string } // 대화 사이에 남기는 알림 한 줄(자동 압축)
 
 export type EntryOp =
   | { op: 'add'; entry: Entry }
@@ -118,6 +120,8 @@ export interface WwgApi {
   mergeWorktree(key: string): Promise<string | null> // 원래 폴더의 브랜치에 합친다. 취소하면 null
   pushWorktree(key: string): Promise<string | null> // 브랜치를 원격에 보낸다. 취소하면 null
   rewindFiles(key: string, entryId: string): Promise<string | null> // 그 사용자 글을 보내기 전의 파일 상태로 되돌린다. 취소하면 null
+  compactSettings(): Promise<CompactSettings>
+  setCompactSettings(settings: CompactSettings): Promise<CompactSettings> // 범위를 벗어나면 거절한다
   fork(key: string, entryId: string): Promise<{ view: SessionView; text: string }> // 그 글 앞까지의 대화로 새 세션을 연다. text는 입력창에 채울 글
   schedules(): Promise<Schedule[]>
   addSchedule(input: ScheduleInput): Promise<Schedule[]>

@@ -65,6 +65,8 @@ const EntryView = memo(function EntryView({ entry, rewinds }: { entry: Entry; re
       return <ToolEntry entry={entry} />
     case 'error':
       return <div className="msg msg-error">{entry.text}</div>
+    case 'note':
+      return <p className="msg-note">{entry.text}</p>
   }
 })
 

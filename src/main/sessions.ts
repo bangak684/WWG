@@ -3,6 +3,7 @@ import { isAbsolute, relative } from 'node:path'
 import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { ImageInput } from '../shared/attachments'
 import { acpDraft, draftsFromSuggestions, matchesAcp, ruleLabel, ruleString, type RuleDraft } from '../shared/allowRules'
+import { compactNote, compactReason, idleLong, type CompactReason, type CompactSettings } from '../shared/compaction'
 import { applyOps, toOps, type RawMessage } from '../shared/entries'
 import { deriveState, summarize } from '../shared/summarize'
 import { applyTaskMessage } from '../shared/tasks'
@@ -54,6 +55,9 @@ type Session = {
   startMode: PermissionModeChoice | null
   seq: number
   sawContext: boolean // 이번 차례에 context_usage를 받았는가
+  lastTurnAt: number | null // 이번 앱 실행에서 마지막 차례가 끝난 때. 쉰 시간을 잰다
+  compacting: CompactReason | null // 보내 둔 자동 압축. 끝나기 전에는 또 보내지 않는다
+  compactFloor: number | null // 마지막 압축 직후의 길이
 }
 
 // 새 실행마다 라이브러리 요약과 도구를 받는다. Claude는 시스템 프롬프트 뒤에 붙이고, ACP 에이전트는 첫 글 앞에 붙인다
@@ -73,6 +77,7 @@ type Deps = {
   // Claude 세션에 붙이는 하위 에이전트 도구. ask는 이 세션의 권한 카드로 묻는다
   subagents?: (ctx: { dir: string; env: Record<string, string>; ask: PendingRequests['ask'] }) => Options['mcpServers']
   usage?: Pick<UsageStore, 'record' | 'of'> // 없으면 세션 요약에만 보이고 합계는 쌓지 않는다
+  compact?: () => CompactSettings // 자동 압축 설정. 없으면 압축하지 않는다
   now?: () => number
 }
 
@@ -172,10 +177,27 @@ export class SessionManager {
     const content = images.length
       ? [...images.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mediaType as 'image/png', data: i.data } })), ...(text.trim() ? [{ type: 'text' as const, text }] : [])]
       : text
-    run.queue.push({ type: 'user', uuid, message: { role: 'user', content }, parent_tool_use_id: null })
     s.errored = false
     s.sdkState = 'running'
     this.sync(s)
+    const reason = await this.shouldCompact(s, run)
+    if (s.run !== run) return // 묻는 사이에 실행이 죽었다. 오류는 pump가 이미 보였다
+    if (reason && !s.compacting) {
+      s.compacting = reason
+      run.queue.push({ type: 'user', message: { role: 'user', content: '/compact' }, parent_tool_use_id: null })
+    }
+    run.queue.push({ type: 'user', uuid, message: { role: 'user', content }, parent_tool_use_id: null })
+  }
+
+  // 이 글을 보내기 전에 대화를 압축해야 하는가. 길이는 실행에 물어야 알 수 있어서, 물을 까닭이 있을 때만 묻는다
+  private async shouldCompact(s: Session, run: Run): Promise<CompactReason | null> {
+    const settings = this.deps.compact?.()
+    if (!settings || s.view.agent !== CLAUDE || !s.view.sessionId) return null
+    const last = s.lastTurnAt ?? this.metas.get(s.view.sessionId)?.lastModified
+    const idleMs = last === undefined ? 0 : (this.deps.now ?? Date.now)() - last
+    if (settings.maxTokens === null && !idleLong(settings, idleMs)) return null
+    const usage = await run.query.getContextUsage().catch(() => null)
+    return typeof usage?.totalTokens === 'number' ? compactReason(settings, { tokens: usage.totalTokens, idleMs, floor: s.compactFloor }) : null
   }
 
   // 그 글을 보내기 직전의 파일 상태로 되돌린다. 대화는 그대로 둔다. 확인 창에서 취소하면 null
@@ -362,7 +384,7 @@ export class SessionManager {
     // 워크트리 세션은 원래 작업공간의 기본 프로바이더를 따른다
     const provider = agent === CLAUDE ? (this.deps.providers?.forSession(sessionId, place?.workspace ?? dir) ?? LOGIN_PROVIDER) : null
     const view: SessionView = { key, sessionId, agent, provider, dir, ...place, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null, usage: (sessionId && this.deps.usage?.of(sessionId)) || null, allowRules: this.rules.list(agent, dir) }
-    const s: Session = { view, run: null, sdkState: null, errored: false, started: false, startMode: null, seq, sawContext: false }
+    const s: Session = { view, run: null, sdkState: null, errored: false, started: false, startMode: null, seq, sawContext: false, lastTurnAt: null, compacting: null, compactFloor: null }
     this.sessions.set(key, s)
     return s
   }
@@ -490,6 +512,14 @@ export class SessionManager {
           run.replaying = false
           this.patch(s, { sessionId: msg.session_id, model: msg.model, permissionMode: msg.permissionMode })
           if (s.view.provider) this.deps.providers?.remember(msg.session_id, s.view.provider)
+        } else if (msg.subtype === 'compact_boundary') {
+          const { pre_tokens, post_tokens } = msg.compact_metadata
+          this.note(s, compactNote(s.compacting, pre_tokens, post_tokens))
+          s.compacting = null
+          s.compactFloor = post_tokens ?? null
+        } else if (msg.subtype === 'status' && msg.compact_result === 'failed') {
+          this.note(s, `대화를 압축하지 못했습니다: ${msg.compact_error || '알 수 없는 까닭'}`)
+          s.compacting = null
         } else if (msg.subtype === 'session_state_changed') {
           s.sdkState = msg.state
           this.sync(s)
@@ -506,7 +536,8 @@ export class SessionManager {
       case 'assistant':
       case 'user': {
         if (run.replaying) return
-        const ops = toOps(msg, s.seq++)
+        // 압축 요약은 기록을 읽을 때만 알림이 된다. 실행 중에는 compact_boundary가 이미 알렸다
+        const ops = toOps(msg, s.seq++).filter((o) => !(o.op === 'add' && o.entry.kind === 'note'))
         // 하위 에이전트의 메시지는 본 대화의 스트리밍 글과 컨텍스트 사용량을 건드리지 않는다
         const main = msg.type === 'assistant' && msg.parent_tool_use_id === null
         const extra: Patch = main ? { streamingText: '' } : {}
@@ -519,6 +550,7 @@ export class SessionManager {
         return
       }
       case 'result':
+        s.lastTurnAt = (this.deps.now ?? Date.now)()
         this.refreshGit(s.view.dir)
         if (!s.sawContext) {
           void run.query.getContextUsage().then(
@@ -544,6 +576,10 @@ export class SessionManager {
     } catch (err) {
       console.error('WWG: 사용량 저장 실패', err) // 합계에 빠질 뿐 대화는 계속한다
     }
+  }
+
+  private note(s: Session, text: string): void {
+    this.apply(s, [{ op: 'add', entry: { kind: 'note', id: `local:${s.seq++}`, text } }])
   }
 
   private addError(s: Session, raw: string): void {

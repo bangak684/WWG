@@ -73,3 +73,9 @@ test('사용자 글 없이 시작하는 기록도 묶는다', () => {
 test('묶음 요약은 도구를 종류별로 센다', () => {
   expect(workSummary([say('a'), tool('1', 'Read'), tool('2', 'Edit'), tool('3', 'Write'), tool('4', 'Bash'), tool('5', 'Grep'), tool('6', 'TodoWrite'), tool('7', 'Agent')])).toBe('읽기 1, 편집 2, 명령 1, 검색 1, 그 밖 1, 하위 에이전트 1')
 })
+
+test('알림 글은 묶음에 넣지 않고 따로 보인다', () => {
+  const tool = (id: string): Entry => ({ kind: 'tool', id, name: 'Read', input: {} })
+  const items = groupTurns([{ kind: 'user', id: 'u1', text: '이어서' }, { kind: 'note', id: 'n1', text: '대화를 압축했습니다' }, tool('t1'), tool('t2'), { kind: 'assistant', id: 'a1', text: '끝' }])
+  expect(items.map((i) => (i.kind === 'entry' ? i.entry.id : i.entries.map((e) => e.id)))).toEqual(['u1', 'n1', ['t1', 't2'], 'a1'])
+})

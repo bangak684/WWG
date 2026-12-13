@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { applyOps, RESULT_LIMIT, toOps } from './entries'
+import { applyOps, COMPACTED_NOTE, RESULT_LIMIT, toOps } from './entries'
 
 const assistant = {
   type: 'assistant', uuid: 'a1', parent_tool_use_id: null,
@@ -65,4 +65,19 @@ test('사용자 글의 이미지는 장수로 남긴다. 글 없이 이미지만
   const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGk=' } }
   expect(toOps({ type: 'user', uuid: 'u1', message: { role: 'user', content: [image, image, { type: 'text', text: '이 화면 봐줘' }] } }, 0)).toEqual([{ op: 'add', entry: { kind: 'user', id: 'u1', text: '이 화면 봐줘', images: 2 } }])
   expect(toOps({ type: 'user', uuid: 'u2', message: { role: 'user', content: [image] } }, 0)).toEqual([{ op: 'add', entry: { kind: 'user', id: 'u2', text: '', images: 1 } }])
+})
+
+test('/compact 같은 명령의 흔적은 사용자 글로 보이지 않는다', () => {
+  const user = (content: unknown) => toOps({ type: 'user', uuid: 'u1', message: { role: 'user', content } }, 0)
+  expect(user('<local-command-stdout>Compacted </local-command-stdout>')).toEqual([])
+  expect(user([{ type: 'text', text: '<local-command-stderr>Error: x</local-command-stderr>' }])).toEqual([])
+  expect(user('<command-name>/compact</command-name>\n<command-message>compact</command-message>')).toEqual([])
+  expect(user('/compact')).toEqual([])
+  expect(user('<b>이건 사용자가 쓴 글</b>')).toHaveLength(1)
+})
+
+test('압축 요약은 사용자 글 대신 알림 한 줄로 보인다', () => {
+  const summary = 'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary:\n1. ...'
+  expect(toOps({ type: 'user', uuid: 'u1', message: { role: 'user', content: summary } }, 0)).toEqual([{ op: 'add', entry: { kind: 'note', id: 'u1', text: COMPACTED_NOTE } }])
+  expect(toOps({ type: 'user', uuid: 'u2', message: { role: 'user', content: [{ type: 'text', text: summary }] } }, 0)).toEqual([{ op: 'add', entry: { kind: 'note', id: 'u2', text: COMPACTED_NOTE } }])
 })

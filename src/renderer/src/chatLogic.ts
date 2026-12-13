@@ -15,7 +15,8 @@ export function groupTurns(entries: Entry[]): ThreadItem[] {
     turn = []
   }
   for (const entry of entries) {
-    if (entry.kind !== 'user') {
+    // 알림 글(자동 압축)도 묶음을 끊고 따로 보인다
+    if (entry.kind !== 'user' && entry.kind !== 'note') {
       turn.push(entry)
       continue
     }
