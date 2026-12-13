@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { ActiveSessions } from './ActiveSessions'
 import { Chat } from './Chat'
 import { errorText } from './chatLogic'
+import { Rail } from './Rail'
 import { SessionList } from './SessionList'
-import { initialState, reducer } from './store'
+import { initialState, reducer, titleOf } from './store'
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
@@ -39,8 +41,7 @@ export function App() {
   }, [run, refreshList, setWorkspaces])
 
   const view = state.selected ? (state.views[state.selected] ?? null) : null
-  // 머리줄 제목은 왼쪽 목록에 보이는 제목과 같게 한다
-  const listed = view ? state.lists[view.dir]?.find((m) => m.sessionId === view.sessionId) : undefined
+  const select = (key: string) => dispatch({ type: 'select', key })
 
   return (
     <div className="app">
@@ -48,12 +49,16 @@ export function App() {
         state={state}
         notice={notice}
         onOpen={(dir, sessionId) => run(window.wwg.open(dir, sessionId).then((view) => dispatch({ type: 'opened', view })))}
-        onSelect={(key) => dispatch({ type: 'select', key })}
+        onSelect={select}
         onAddWorkspace={() => run(window.wwg.addWorkspace().then(setWorkspaces))}
         onRemoveWorkspace={(dir) => run(window.wwg.removeWorkspace(dir).then(setWorkspaces))}
       />
-      <Chat view={view} title={listed?.title ?? view?.title ?? ''} />
-      <aside className="rail" />
+      <Chat view={view} title={view ? titleOf(state, view) : ''} />
+      <aside className="rail" aria-label="세션 요약">
+        {/* 세션을 바꾸면 모델 목록과 오류 표시를 새로 시작한다 */}
+        <Rail key={view?.key ?? ''} view={view} />
+        <ActiveSessions state={state} onSelect={select} />
+      </aside>
     </div>
   )
 }

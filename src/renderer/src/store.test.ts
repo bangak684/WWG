@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { SessionMeta, SessionView } from '../../shared/types'
-import { activeSessions, initialState, progressLabel, reducer, rowsFor, showActivePanel, type AppState } from './store'
+import { activeSessions, initialState, progressLabel, reducer, rowsFor, showActivePanel, titleOf, type AppState } from './store'
 
 const view = (over: Partial<SessionView> = {}): SessionView => ({
   key: 'k1', sessionId: null, dir: '/a', title: '제목', state: 'idle', entries: [], streamingText: '',
@@ -76,6 +76,14 @@ test('활성 세션이 둘 이상일 때만 실행 중인 세션 영역을 보�
 test('progressLabel', () => {
   expect(progressLabel(0, 0)).toBe('—')
   expect(progressLabel(3, 5)).toBe('3/5')
+})
+
+test('titleOf는 목록에 있는 세션이면 목록의 제목을 쓴다', () => {
+  const listed = view({ key: 'new:1', sessionId: 's1', title: '처음 보낸 글' })
+  const fresh = view({ key: 'new:2', title: '아직 목록에 없음' })
+  const s = reducer(withViews(listed, fresh), { type: 'list', dir: '/a', sessions: [meta('s1')] })
+  expect(titleOf(s, listed)).toBe('목록 s1')
+  expect(titleOf(s, fresh)).toBe('아직 목록에 없음')
 })
 
 test('workspaces는 폴더 목록을 바꾼다', () => {

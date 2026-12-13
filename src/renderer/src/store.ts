@@ -51,6 +51,11 @@ export function rowsFor(state: AppState, dir: string): Row[] {
   ]
 }
 
+// 같은 세션은 어디서나 왼쪽 목록에 보이는 제목으로 부른다
+export function titleOf(state: AppState, view: SessionView): string {
+  return state.lists[view.dir]?.find((m) => m.sessionId === view.sessionId)?.title ?? view.title
+}
+
 export function activeSessions(state: AppState): SessionView[] {
   return Object.values(state.views).filter((v) => v.state === 'running' || v.state === 'requires_action')
 }

@@ -155,6 +155,55 @@ input[type='checkbox'], input[type='radio'] { flex: none; margin: 4px 0 0; accen
 .composer textarea { flex: 1; min-height: 34px; max-height: 200px; padding: 6px 10px; resize: none; field-sizing: content; font-size: 14px; line-height: 1.45; }
 .composer .button { height: 34px; }
 
-/* 오른쪽 (요약은 다음 작업에서 채운다) */
-.rail { display: flex; flex-direction: column; background: var(--surface); border-left: 1px solid var(--line); }
+/* 오른쪽: 위는 선택한 세션의 요약(넘치면 이 안에서 스크롤), 아래는 실행 중인 세션(항상 보임) */
+.rail { display: flex; flex-direction: column; min-width: 0; background: var(--surface); border-left: 1px solid var(--line); }
+.rail-summary { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 0 12px; }
+.rail details { padding: 0 14px; border-bottom: 1px solid var(--line); }
+.rail details[open] { padding-bottom: 12px; }
+.rail summary { display: flex; align-items: center; gap: 8px; padding: 9px 0; border-radius: 4px; font-weight: 600; list-style: none; }
+.rail summary::-webkit-details-marker { display: none; }
+.rail summary::after { content: '›'; margin-left: auto; color: var(--muted); font-weight: 400; }
+.rail details[open] > summary::after { rotate: 90deg; }
+.count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.none { margin: 0; color: var(--muted); }
+.goal { display: -webkit-box; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+
+progress { display: block; width: 100%; height: 4px; border: 0; border-radius: 2px; appearance: none; background: var(--hover); overflow: hidden; }
+progress::-webkit-progress-bar { background: var(--hover); }
+progress::-webkit-progress-value { background: var(--run); transition: width 0.3s ease; }
+
+.rail ul { margin: 0; padding: 0; list-style: none; }
+.rail .todos { margin-top: 8px; }
+.todos li { display: flex; gap: 6px; padding: 2px 0; overflow-wrap: anywhere; }
+.todo-completed { color: var(--muted); }
+.todo-in_progress { font-weight: 600; }
+.files li { display: flex; align-items: baseline; gap: 6px; padding: 2px 0; font: 12px/1.5 var(--mono); }
+.file-dir { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); margin-right: -6px; }
+.file-name { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-stat, .file-new { flex: none; margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.plus { color: var(--run); }
+.minus { color: var(--err); }
+.info { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; align-items: center; margin: 0; }
+.info dt { color: var(--muted); }
+.info dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.info select { width: 100%; height: 24px; padding: 0 4px; border: 1px solid var(--line); border-radius: 5px; background: var(--raised); color: inherit; font: inherit; }
+.meter { display: flex; align-items: center; gap: 8px; }
+.meter span { flex: none; font-variant-numeric: tabular-nums; }
+.tasks li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding: 3px 0; }
+.task-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-kind { grid-column: 1; color: var(--muted); font-size: 12px; }
+.task-status { grid-column: 2; grid-row: 1; color: var(--muted); font-size: 12px; }
+.task-running .task-status { color: var(--run); font-weight: 600; }
+.task-failed .task-status { color: var(--err); }
+.rail .notice { margin: 8px 0 0; }
+
+/* 오른쪽 아래: 실행 중인 세션들의 진행도 */
+.active { flex: none; padding: 10px 8px 10px; border-top: 1px solid var(--line); background: var(--raised); }
+.active h2 { margin: 0 6px 6px; font-size: 13px; }
+.active ul { max-height: 180px; overflow-y: auto; } /* 다섯 줄 */
+.active-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 2px 8px; width: 100%; min-height: 36px; padding: 5px 6px; border-radius: 6px; }
+.active-row:hover { background: var(--hover); }
+.active-row[aria-current='true'] { background: var(--selected); font-weight: 600; }
+.active-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.active-row progress { grid-column: 2 / -1; }
 .empty { margin: auto; padding: 24px; color: var(--muted); text-align: center; }

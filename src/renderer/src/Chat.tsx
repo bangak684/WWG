@@ -112,7 +112,7 @@ function Composer({ view }: { view: SessionView }) {
       <div className="composer-row">
         <textarea
           aria-label="메시지"
-          placeholder="메시지를 입력하세요. Enter로 보내고 Shift+Enter로 줄을 바꿉니다."
+          placeholder="메시지 입력 (Enter 전송, Shift+Enter 줄바꿈)"
           rows={1}
           value={text}
           onChange={(e) => setText(e.target.value)}
