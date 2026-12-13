@@ -32,6 +32,7 @@ const api: WwgApi = {
   library: call('library'),
   installLibrary: call('installLibrary'),
   removeLibrary: call('removeLibrary'),
+  usage: call('usage'),
   diff: call('diff'),
   onEvent: (cb) => {
     const listener = (_event: unknown, e: WwgEvent) => cb(e)

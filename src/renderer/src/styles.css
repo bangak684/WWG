@@ -298,3 +298,11 @@ kbd { margin-left: 6px; font: 11px var(--sans); opacity: 0.6; }
 .palette li { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 6px; cursor: default; }
 .palette li[aria-selected='true'] { background: var(--selected); }
 .palette .none { padding: 14px; }
+
+/* 사용량 */
+.usage-table { width: 100%; margin-top: 14px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.usage-table caption { padding-bottom: 4px; font-weight: 600; text-align: left; }
+.usage-table th, .usage-table td { padding: 5px 0; border-bottom: 1px solid var(--line); font-weight: 400; text-align: right; }
+.usage-table th:first-child { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.usage-table thead th { color: var(--muted); font-size: 12px; }
+.usage-table small { display: block; color: var(--muted); font-size: 11px; }

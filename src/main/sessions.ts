@@ -4,11 +4,13 @@ import { acpDraft, draftsFromSuggestions, matchesAcp, ruleLabel, ruleString, typ
 import { applyOps, toOps, type RawMessage } from '../shared/entries'
 import { deriveState, summarize } from '../shared/summarize'
 import { applyTaskMessage } from '../shared/tasks'
+import { usageOfResult } from '../shared/usage'
 import { LOGIN_PROVIDER } from '../shared/providers'
 import { CLAUDE, type Entry, type EntryOp, type GitInfo, type ModelChoice, type OpenOptions, type PermissionModeChoice, type RequestAnswer, type SessionMeta, type SessionView, type WorktreeRef, type WwgEvent } from '../shared/types'
 import { createRuleStore, type RuleStore } from './allow-rules'
 import { PendingRequests, type Always, type AlwaysPolicy } from './permissions'
 import type { ProviderStore } from './providers'
+import type { UsageStore } from './usage'
 import { createQueue } from './queue'
 import type { WorktreeRecord } from './worktrees'
 
@@ -31,7 +33,8 @@ export function isRecentExternal(lastModified: number, now: number): boolean {
 
 type Patch = Partial<Omit<SessionView, 'key' | 'entries'>>
 // replaying: ACP 에이전트는 이어 할 때 session/load로 지난 대화를 처음부터 다시 보낸다. 이미 화면에 있는 대화면 init이 올 때까지 버린다
-type Run = { query: AgentRun; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests; replaying: boolean }
+// fresh: 이어 하기가 아니라 새로 시작한 실행. 사용량의 첫 누적값을 그대로 세도 되는지 가른다
+type Run = { query: AgentRun; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests; replaying: boolean; fresh: boolean }
 type Session = {
   view: SessionView
   run: Run | null // 실행 중인 SDK 프로세스. Claude는 첫 전송 때, ACP 에이전트의 지난 세션은 열 때 띄운다
@@ -59,6 +62,7 @@ type Deps = {
   worktrees?: { list: (workspace: string) => WorktreeRecord[]; create: (workspace: string) => Promise<WorktreeRecord> }
   // Claude 세션에 붙이는 하위 에이전트 도구. ask는 이 세션의 권한 카드로 묻는다
   subagents?: (ctx: { dir: string; env: Record<string, string>; ask: PendingRequests['ask'] }) => Options['mcpServers']
+  usage?: Pick<UsageStore, 'record' | 'of'> // 없으면 세션 요약에만 보이고 합계는 쌓지 않는다
   now?: () => number
 }
 
@@ -291,7 +295,7 @@ export class SessionManager {
   private create(key: string, dir: string, sessionId: string | null, title: string, entries: Entry[], git: GitInfo, seq: number, agent: string, place?: { workspace: string; worktree: WorktreeRef }): Session {
     // 워크트리 세션은 원래 작업공간의 기본 프로바이더를 따른다
     const provider = agent === CLAUDE ? (this.deps.providers?.forSession(sessionId, place?.workspace ?? dir) ?? LOGIN_PROVIDER) : null
-    const view: SessionView = { key, sessionId, agent, provider, dir, ...place, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null, allowRules: this.rules.list(agent, dir) }
+    const view: SessionView = { key, sessionId, agent, provider, dir, ...place, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null, usage: (sessionId && this.deps.usage?.of(sessionId)) || null, allowRules: this.rules.list(agent, dir) }
     const s: Session = { view, run: null, sdkState: null, errored: false, started: false, startMode: null, seq, sawContext: false }
     this.sessions.set(key, s)
     return s
@@ -331,7 +335,7 @@ export class SessionManager {
     if (this.deps.claudePath) options.pathToClaudeCodeExecutable = this.deps.claudePath
     // 프로세스가 죽은 뒤 다시 띄우는 경우다. 처음 열 때(load)는 대화가 비어 있어서 다시 받은 기록을 그대로 쓴다
     const replaying = s.view.agent !== CLAUDE && options.resume !== undefined && s.view.entries.length > 0
-    const run: Run = { query: this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options }), queue, pending, replaying }
+    const run: Run = { query: this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options }), queue, pending, replaying, fresh: options.resume === undefined }
     s.run = run
     s.started = true
     void this.pump(s, run)
@@ -456,8 +460,22 @@ export class SessionManager {
           )
         }
         s.sawContext = false
+        this.recordUsage(s, run, msg)
         if (msg.is_error) this.addError(s, msg.subtype === 'success' ? msg.result : msg.errors.join('\n') || msg.subtype)
         return
+    }
+  }
+
+  // 누적 비용과 토큰. 세션 요약에 보이고, 늘어난 만큼이 폴더·프로바이더별 합계에 쌓인다
+  private recordUsage(s: Session, run: Run, msg: { total_cost_usd?: unknown; modelUsage?: unknown }): void {
+    const total = usageOfResult(msg)
+    if (!total) return
+    this.patch(s, { usage: total })
+    if (!s.view.sessionId) return
+    try {
+      this.deps.usage?.record({ sessionId: s.view.sessionId, workspace: s.view.workspace ?? s.view.dir, provider: s.view.provider ?? s.view.agent, total, fresh: run.fresh, now: (this.deps.now ?? Date.now)() })
+    } catch (err) {
+      console.error('WWG: 사용량 저장 실패', err) // 합계에 빠질 뿐 대화는 계속한다
     }
   }
 

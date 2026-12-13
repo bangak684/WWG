@@ -1,4 +1,5 @@
 import type { AgentChoice, FileDiff } from '../shared/types'
+import type { UsageReport } from '../shared/usage'
 import type { Library } from './library'
 import type { ProviderStore } from './providers'
 import type { SessionManager } from './sessions'
@@ -28,6 +29,7 @@ export function registerIpc(deps: {
   library: Pick<Library, 'list' | 'peek' | 'install' | 'remove'>
   pickLibraryFolder: () => Promise<string | null>
   readDiff: (dir: string, path: string) => Promise<FileDiff> // 경로가 변경 목록에 있는지는 readDiff가 확인한다
+  usage: () => UsageReport
 }): void {
   const { manager } = deps
   const on = (name: string, fn: (...args: unknown[]) => Promise<unknown>) => deps.handle(`wwg:${name}`, fn)
@@ -91,5 +93,6 @@ export function registerIpc(deps: {
   on('removeProvider', async (id) => deps.providers.remove(str(id)))
   on('setFolderProvider', async (dir, id) => deps.providers.setFolder(workspace(dir), str(id)))
   on('setProvider', async (key, id) => manager.setProvider(str(key), str(id)))
+  on('usage', async () => deps.usage())
   on('diff', async (key, path) => deps.readDiff(manager.dirOf(str(key)), str(path)))
 }

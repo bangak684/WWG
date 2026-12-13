@@ -37,7 +37,7 @@ function fakeQuery(params: { prompt: AsyncIterable<{ message: { content: unknown
   }
 }
 
-function setup(over: { sessions?: unknown[]; messages?: unknown[]; providers?: unknown; library?: (agent: string) => Record<string, unknown> } = {}) {
+function setup(over: { sessions?: unknown[]; messages?: unknown[]; providers?: unknown; library?: (agent: string) => Record<string, unknown>; usage?: unknown } = {}) {
   const runs: ReturnType<typeof fakeQuery>[] = []
   const sdk = {
     query: vi.fn((params: Parameters<typeof fakeQuery>[0]) => { const q = fakeQuery(params); runs.push(q); return q }),
@@ -53,6 +53,7 @@ function setup(over: { sessions?: unknown[]; messages?: unknown[]; providers?: u
     now: () => NOW,
     ...(over.providers ? { providers: over.providers as never } : {}),
     ...(over.library ? { library: over.library } : {}),
+    ...(over.usage ? { usage: over.usage as never } : {}),
   })
   const patches = (key: string) => events.flatMap((e) => (e.type === 'patch' && e.key === key ? [e.patch] : []))
   const added = (key: string): Entry[] => events.flatMap((e) => (e.type === 'ops' && e.key === key ? e.ops.flatMap((o) => (o.op === 'add' ? [o.entry] : [])) : []))
@@ -363,4 +364,31 @@ test('describe는 알림에 쓸 제목과 폴더를 주고, 모르는 세션이�
   await manager.send(key, '화면 정리해줘')
   expect(manager.describe(key)?.title).toBe('화면 정리해줘')
   expect(manager.describe('nope')).toBeNull()
+})
+
+test('result의 누적 비용과 토큰을 세션 요약에 넣고 사용량 기록에 넘긴다', async () => {
+  const record = vi.fn()
+  const { manager, runs, patches } = setup({ usage: { record, of: () => null } })
+  const view = await manager.open(DIR, null)
+  expect(view.usage).toBeNull()
+  await manager.send(view.key, '안녕')
+  runs[0].emit(init)
+  runs[0].emit({ type: 'result', subtype: 'success', is_error: false, result: '', total_cost_usd: 0.5, modelUsage: { m: { inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } } })
+  await flush()
+  const usage = { costUsd: 0.5, inputTokens: 100, outputTokens: 20 }
+  expect(patches(view.key).some((p) => JSON.stringify(p.usage) === JSON.stringify(usage))).toBe(true)
+  expect(record).toHaveBeenCalledWith({ sessionId: 's1', workspace: DIR, provider: 'login', total: usage, fresh: true, now: NOW })
+})
+
+test('지난 세션을 열면 저장해 둔 사용량이 보이고, 이어 한 실행은 fresh가 아니다', async () => {
+  const record = vi.fn()
+  const { manager, runs } = setup({ sessions: [{ sessionId: 's1', summary: '로그인', lastModified: NOW - 600_000 }], messages: history, usage: { record, of: (id: string) => (id === 's1' ? { costUsd: 2, inputTokens: 5, outputTokens: 1 } : null) } })
+  await manager.list(DIR)
+  const view = await manager.open(DIR, 's1')
+  expect(view.usage).toEqual({ costUsd: 2, inputTokens: 5, outputTokens: 1 })
+  await manager.send(view.key, '이어서')
+  runs[0].emit(init)
+  runs[0].emit({ type: 'result', subtype: 'success', is_error: false, result: '', total_cost_usd: 2.5, modelUsage: {} })
+  await flush()
+  expect(record).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', fresh: false }))
 })
