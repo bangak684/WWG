@@ -1,8 +1,8 @@
-import { memo, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Entry, SessionView } from '../../shared/types'
-import { clip, errorText, shouldSend, toolSummary } from './chatLogic'
+import { clip, errorText, groupTurns, shouldSend, toolSummary, workSummary } from './chatLogic'
 import { RequestCard } from './RequestCard'
 import { STATE_LABEL, StateDot } from './SessionList'
 
@@ -53,10 +53,28 @@ const EntryView = memo(function EntryView({ entry }: { entry: Entry }) {
   }
 })
 
+// 한 턴의 도구 기록과 중간 글 묶음. 실행 중에는 펼쳐 두고, 끝나면 key가 바뀌어 접힌 채로 다시 시작한다
+function Work({ entries, live }: { entries: Entry[]; live: boolean }) {
+  const [open, setOpen] = useState(live) // 접혀 있을 때는 안쪽을 그리지 않는다
+  const failed = entries.filter((e) => e.kind === 'tool' && e.isError).length
+  return (
+    <details className="work" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        <span className="work-title">{live ? '작업 중' : '작업 기록'}</span>
+        <span className="tool-summary">{workSummary(entries)}</span>
+        {failed > 0 && <span className="tool-state">오류 {failed}</span>}
+      </summary>
+      {open && <div className="work-body">{entries.map((entry) => <EntryView key={entry.id} entry={entry} />)}</div>}
+    </details>
+  )
+}
+
 function Thread({ view }: { view: SessionView }) {
   const box = useRef<HTMLDivElement>(null)
   const atBottom = useRef(true)
   const [shown, setShown] = useState(PAGE)
+  const items = useMemo(() => groupTurns(view.entries.slice(-shown)), [view.entries, shown])
+  const active = view.state === 'running' || view.state === 'requires_action'
   // 맨 아래를 보고 있을 때만 새 내용을 따라간다. 위로 올려 읽는 중에는 건드리지 않는다
   useLayoutEffect(() => {
     if (atBottom.current && box.current) box.current.scrollTop = box.current.scrollHeight
@@ -73,7 +91,11 @@ function Thread({ view }: { view: SessionView }) {
     >
       <div className="thread-inner">
         {hidden > 0 && <button className="quiet" onClick={() => setShown(shown + PAGE)}>이전 대화 더 보기 ({hidden})</button>}
-        {view.entries.slice(-shown).map((entry) => <EntryView key={entry.id} entry={entry} />)}
+        {items.map((item) => {
+          if (item.kind === 'entry') return <EntryView key={item.entry.id} entry={item.entry} />
+          const live = active && item.current
+          return <Work key={`${item.id}:${live}`} entries={item.entries} live={live} />
+        })}
         {view.streamingText && <Prose text={view.streamingText} />}
         {view.pending.map((request) => <RequestCard key={request.id} sessionKey={view.key} request={request} />)}
       </div>

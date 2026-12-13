@@ -1,4 +1,43 @@
-import type { Question } from '../../shared/types'
+import type { Entry, Question } from '../../shared/types'
+
+export type ThreadItem = { kind: 'entry'; entry: Entry } | { kind: 'work'; id: string; entries: Entry[]; current: boolean }
+
+// 한 턴(사용자 글 하나에 대한 작업)에서 나온 도구 기록과 중간 글을 한 묶음으로 만든다.
+// 마지막 도구 뒤의 글이 답이라서 묶음 밖에 둔다. current는 마지막 턴의 묶음이라는 뜻이다.
+export function groupTurns(entries: Entry[]): ThreadItem[] {
+  const items: ThreadItem[] = []
+  let turn: Entry[] = []
+  const flush = (current: boolean) => {
+    const cut = turn.findLastIndex((e) => e.kind === 'tool') + 1
+    const work = cut > 1 ? turn.slice(0, cut) : [] // 하나뿐이면 묶어도 줄어들지 않는다
+    if (work.length) items.push({ kind: 'work', id: work[0].id, entries: work, current })
+    for (const entry of turn.slice(work.length)) items.push({ kind: 'entry', entry })
+    turn = []
+  }
+  for (const entry of entries) {
+    if (entry.kind !== 'user') {
+      turn.push(entry)
+      continue
+    }
+    flush(false)
+    items.push({ kind: 'entry', entry })
+  }
+  flush(true)
+  return items
+}
+
+const TOOL_LABEL: Record<string, string> = { Edit: '편집', Write: '편집', MultiEdit: '편집', NotebookEdit: '편집', Bash: '명령', Read: '읽기', Grep: '검색', Glob: '검색', WebSearch: '검색', Agent: '하위 에이전트', Task: '하위 에이전트' }
+
+// 묶음을 접었을 때 보이는 한 줄. 처음 나온 종류부터 센다
+export function workSummary(entries: Entry[]): string {
+  const counts = new Map<string, number>()
+  for (const e of entries) {
+    if (e.kind !== 'tool') continue
+    const label = TOOL_LABEL[e.name] ?? '그 밖'
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return [...counts].map(([label, n]) => `${label} ${n}`).join(', ')
+}
 
 // 한글 조합 중의 Enter는 글자를 확정할 뿐이다. 그때 보내면 마지막 글자가 잘리거나 두 번 간다.
 export function shouldSend(e: { key: string; shiftKey: boolean; isComposing: boolean }): boolean {

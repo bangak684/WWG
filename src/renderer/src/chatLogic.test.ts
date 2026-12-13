@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
-import { buildAnswers, clip, errorText, shouldSend, toolSummary } from './chatLogic'
+import type { Entry } from '../../shared/types'
+import { buildAnswers, clip, errorText, groupTurns, shouldSend, toolSummary, workSummary, type ThreadItem } from './chatLogic'
 
 test('Enter만 전송한다. 한글 조합 중과 Shift+Enter는 전송하지 않는다', () => {
   expect(shouldSend({ key: 'Enter', shiftKey: false, isComposing: false })).toBe(true)
@@ -43,4 +44,32 @@ test('오류 글에서 Electron 머리말을 뗀다', () => {
 test('긴 글은 잘라서 보여 준다', () => {
   expect(clip('abc', 10)).toBe('abc')
   expect(clip('x'.repeat(30), 10)).toBe('x'.repeat(10) + '\n… (잘림)')
+})
+
+const user = (id: string): Entry => ({ kind: 'user', id, text: id })
+const say = (id: string): Entry => ({ kind: 'assistant', id, text: id })
+const tool = (id: string, name = 'Bash'): Entry => ({ kind: 'tool', id, name, input: {} })
+// 묶음은 [항목들], 마지막 턴의 묶음은 뒤에 *
+const shape = (items: ThreadItem[]) => items.map((i) => (i.kind === 'work' ? `[${i.entries.map((e) => e.id).join(' ')}]${i.current ? '*' : ''}` : i.entry.id))
+
+test('한 턴의 도구 기록과 중간 글은 한 묶음이 되고 마지막 답은 밖에 남는다', () => {
+  expect(shape(groupTurns([user('u1'), say('a1'), tool('t1'), tool('t2'), say('a2'), tool('t3'), say('a3')]))).toEqual(['u1', '[a1 t1 t2 a2 t3]*', 'a3'])
+})
+
+test('턴마다 따로 묶고 마지막 턴의 묶음만 current다', () => {
+  expect(shape(groupTurns([user('u1'), tool('t1'), tool('t2'), say('a1'), user('u2'), tool('t3'), tool('t4')]))).toEqual(['u1', '[t1 t2]', 'a1', 'u2', '[t3 t4]*'])
+  expect(shape(groupTurns([user('u1'), tool('t1'), tool('t2'), say('a1'), user('u2')]))).toEqual(['u1', '[t1 t2]', 'a1', 'u2'])
+})
+
+test('도구가 없는 턴과 항목이 하나뿐인 묶음은 그대로 둔다', () => {
+  expect(shape(groupTurns([user('u1'), say('a1'), user('u2'), tool('t1'), say('a2')]))).toEqual(['u1', 'a1', 'u2', 't1', 'a2'])
+})
+
+test('사용자 글 없이 시작하는 기록도 묶는다', () => {
+  expect(shape(groupTurns([tool('t1'), tool('t2'), say('a1')]))).toEqual(['[t1 t2]*', 'a1'])
+  expect(groupTurns([])).toEqual([])
+})
+
+test('묶음 요약은 도구를 종류별로 센다', () => {
+  expect(workSummary([say('a'), tool('1', 'Read'), tool('2', 'Edit'), tool('3', 'Write'), tool('4', 'Bash'), tool('5', 'Grep'), tool('6', 'TodoWrite'), tool('7', 'Agent')])).toBe('읽기 1, 편집 2, 명령 1, 검색 1, 그 밖 1, 하위 에이전트 1')
 })
