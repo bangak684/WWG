@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { SessionState } from '../../shared/types'
 import { LIST_PAGE, rowsFor, type AppState, type Row } from './store'
 
-const STATE_LABEL: Record<SessionState, string> = { running: '실행 중', requires_action: '응답 대기', idle: '대기', error: '오류' }
+export const STATE_LABEL: Record<SessionState, string> = { running: '실행 중', requires_action: '응답 대기', idle: '대기', error: '오류' }
 
 export function StateDot({ state }: { state: SessionState }) {
   return <span className={`dot dot-${state}`} role="img" aria-label={STATE_LABEL[state]} />

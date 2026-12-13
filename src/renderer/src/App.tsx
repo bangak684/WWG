@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { Chat } from './Chat'
+import { errorText } from './chatLogic'
 import { SessionList } from './SessionList'
 import { initialState, reducer } from './store'
-
-// Electron이 붙이는 "Error invoking remote method ..." 머리말을 뗀다
-export const errorText = (err: unknown): string => String(err instanceof Error ? err.message : err).replace(/^Error invoking remote method '[^']*': (Error: )?/, '')
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
@@ -39,6 +38,10 @@ export function App() {
     }
   }, [run, refreshList, setWorkspaces])
 
+  const view = state.selected ? (state.views[state.selected] ?? null) : null
+  // 머리줄 제목은 왼쪽 목록에 보이는 제목과 같게 한다
+  const listed = view ? state.lists[view.dir]?.find((m) => m.sessionId === view.sessionId) : undefined
+
   return (
     <div className="app">
       <SessionList
@@ -49,9 +52,7 @@ export function App() {
         onAddWorkspace={() => run(window.wwg.addWorkspace().then(setWorkspaces))}
         onRemoveWorkspace={(dir) => run(window.wwg.removeWorkspace(dir).then(setWorkspaces))}
       />
-      <main className="chat">
-        <p className="empty">왼쪽에서 세션을 고르거나 새 세션을 시작하세요.</p>
-      </main>
+      <Chat view={view} title={listed?.title ?? view?.title ?? ''} />
       <aside className="rail" />
     </div>
   )
