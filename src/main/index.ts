@@ -5,6 +5,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { isSafeExternalUrl } from '../shared/links'
 import { readGit } from './git'
 import { registerIpc } from './ipc'
+import { packagedClaudePath } from './paths'
 import { SessionManager } from './sessions'
 import { loginShellEnv } from './shell-env'
 import { loadWorkspaces, saveWorkspaces } from './workspaces'
@@ -67,6 +68,7 @@ app.whenReady().then(async () => {
       if (win && !win.isDestroyed()) win.webContents.send('wwg:event', e)
     },
     readGit,
+    ...(app.isPackaged ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}),
   })
 
   registerIpc({

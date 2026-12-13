@@ -1,0 +1,17 @@
+appId: app.wwg.desktop
+productName: WWG
+directories:
+  output: release
+files:
+  - out/**
+  - package.json
+# Claude 실행 파일은 asar 안에서는 실행할 수 없어서 밖에 풀어 둔다 (src/main/paths.ts)
+asarUnpack:
+  - node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/**
+mac:
+  target:
+    - target: dir
+      arch: arm64
+  # 이 Mac에서만 쓰는 임시 서명. 배포하려면 개발자 인증서 서명과 공증이 필요하다
+  identity: "-"
+  hardenedRuntime: false
