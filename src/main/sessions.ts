@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isAbsolute, relative } from 'node:path'
 import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { ImageInput } from '../shared/attachments'
 import { acpDraft, draftsFromSuggestions, matchesAcp, ruleLabel, ruleString, type RuleDraft } from '../shared/allowRules'
@@ -16,17 +17,24 @@ import { createQueue } from './queue'
 import type { WorktreeRecord } from './worktrees'
 
 // 세션 관리가 실제로 쓰는 만큼만 적는다. Claude SDK가 그대로 맞고, ACP 에이전트는 acp.ts의 어댑터가 이 모양을 만든다
-export type AgentRun = AsyncIterable<SDKMessage> & Pick<Query, 'interrupt' | 'supportedModels' | 'setModel' | 'setPermissionMode' | 'getContextUsage' | 'close'> & Partial<Pick<Query, 'applyFlagSettings'>>
+export type AgentRun = AsyncIterable<SDKMessage> & Pick<Query, 'interrupt' | 'supportedModels' | 'setModel' | 'setPermissionMode' | 'getContextUsage' | 'close'> & Partial<Pick<Query, 'applyFlagSettings' | 'rewindFiles'>>
 export type Sdk = {
   query: (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => AgentRun
   listSessions: (options: { dir: string; limit: number; includeWorktrees: boolean }) => Promise<Array<{ sessionId: string; summary?: string; firstPrompt?: string; lastModified: number }>>
   getSessionMessages: (sessionId: string, options: { dir: string }) => Promise<RawMessage[]>
+  forkSession?: (sessionId: string, options: { dir: string; upToMessageId: string; title: string }) => Promise<{ sessionId: string }> // Claude만
 }
 export const NOT_LOGGED_IN_HINT = '터미널에서 `claude`를 실행해 로그인한 뒤 다시 시도하세요.'
 export const PROVIDER_HINT = '오른쪽 정보의 프로바이더 설정(키, 주소, 지역)을 확인한 뒤 다시 시도하세요.'
 export const NEW_SESSION_TITLE = '새 세션'
 export const RECENT_EXTERNAL_MS = 120_000
 export const IMAGES_CLAUDE_ONLY = '이미지는 Claude 세션에서만 보낼 수 있습니다.'
+export const CLAUDE_ONLY = 'Claude 세션에서만 할 수 있습니다.'
+export const REWIND_BUSY = '실행 중에는 되돌릴 수 없습니다. 먼저 중단하거나 끝나기를 기다리세요.'
+export const NO_CHECKPOINT = '이 글에는 파일 체크포인트가 없어 되돌릴 수 없습니다. 이 세션에서 WWG로 보낸 글만 되돌릴 수 있습니다.'
+// SDK가 준 까닭(영어)은 괄호 안에 그대로 붙인다
+const noCheckpoint = (reason?: string) => (reason ? `${NO_CHECKPOINT} (${reason})` : NO_CHECKPOINT)
+export const NOT_SAVED_YET = '아직 기록에 없는 글입니다. 차례가 끝난 뒤 다시 시도하세요.'
 export const REVOKE_PARTIAL = '규칙은 지웠지만 실행 중인 세션 일부에는 아직 남아 있습니다. 그 세션을 중단하고 다시 보내면 사라집니다.'
 
 export function isRecentExternal(lastModified: number, now: number): boolean {
@@ -145,7 +153,9 @@ export class SessionManager {
     const s = this.get(key)
     if (!text.trim() && !images.length) return
     if (images.length && s.view.agent !== CLAUDE) throw new Error(IMAGES_CLAUDE_ONLY)
-    const entry: Entry = { kind: 'user', id: `local:${s.seq++}`, text, ...(images.length ? { images: images.length } : {}) }
+    // 기록에 같은 uuid로 남아서 되돌리기와 갈라내기가 이 글을 가리킬 수 있다
+    const uuid = randomUUID()
+    const entry: Entry = { kind: 'user', id: uuid, text, ...(images.length ? { images: images.length } : {}) }
     this.apply(s, [{ op: 'add', entry }], s.view.title === NEW_SESSION_TITLE ? { title: text.trim().slice(0, 60) || '이미지' } : {})
     let run = s.run
     if (!run) {
@@ -162,10 +172,60 @@ export class SessionManager {
     const content = images.length
       ? [...images.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mediaType as 'image/png', data: i.data } })), ...(text.trim() ? [{ type: 'text' as const, text }] : [])]
       : text
-    run.queue.push({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null })
+    run.queue.push({ type: 'user', uuid, message: { role: 'user', content }, parent_tool_use_id: null })
     s.errored = false
     s.sdkState = 'running'
     this.sync(s)
+  }
+
+  // 그 글을 보내기 직전의 파일 상태로 되돌린다. 대화는 그대로 둔다. 확인 창에서 취소하면 null
+  async rewind(key: string, entryId: string, ask: (message: string) => Promise<boolean>): Promise<string | null> {
+    const s = this.get(key)
+    this.userEntry(s, entryId)
+    if (s.view.agent !== CLAUDE) throw new Error(CLAUDE_ONLY)
+    if (s.view.state === 'running' || s.view.state === 'requires_action') throw new Error(REWIND_BUSY)
+    if (!s.view.sessionId) throw new Error(NO_CHECKPOINT)
+    const query = (s.run ?? this.start(s)).query // 되돌리기는 살아 있는 실행에만 물을 수 있다
+    if (!query.rewindFiles) throw new Error(CLAUDE_ONLY)
+    const preview = await query.rewindFiles(entryId, { dryRun: true })
+    if (!preview.canRewind) throw new Error(noCheckpoint(preview.error))
+    const files = preview.filesChanged ?? []
+    if (!files.length) return '그 뒤로 바뀐 파일이 없습니다.'
+    const shown = files.slice(0, 8).map((f) => (isAbsolute(f) ? relative(s.view.dir, f) : f))
+    const more = files.length > shown.length ? [`… 외 ${files.length - shown.length}개`] : []
+    if (!(await ask([`파일 ${files.length}개를 이 글을 보내기 전 상태로 되돌릴까요? (+${preview.insertions ?? 0} −${preview.deletions ?? 0})`, ...shown, ...more].join('\n')))) return null
+    const done = await query.rewindFiles(entryId)
+    if (!done.canRewind) throw new Error(noCheckpoint(done.error))
+    this.refreshGit(s.view.dir)
+    return `파일 ${(done.filesChanged ?? files).length}개를 되돌렸습니다.${done.skippedLinks ? ` 링크가 걸린 ${done.skippedLinks}개는 건드리지 않았습니다.` : ''}`
+  }
+
+  // 그 글 바로 앞까지의 대화를 새 세션으로 갈라낸다. 파일은 건드리지 않는다. text는 새 세션의 입력창에 채울 글
+  async fork(key: string, entryId: string): Promise<{ view: SessionView; text: string }> {
+    const s = this.get(key)
+    const { text } = this.userEntry(s, entryId)
+    const { sessionId, dir, workspace, worktree } = s.view
+    if (s.view.agent !== CLAUDE || !this.deps.sdk.forkSession) throw new Error(CLAUDE_ONLY)
+    if (!sessionId) throw new Error(NOT_SAVED_YET)
+    const place = workspace && worktree ? { workspace, worktree } : undefined
+    const messages = await this.deps.sdk.getSessionMessages(sessionId, { dir })
+    const at = messages.findIndex((m) => m.uuid === entryId)
+    if (at < 0) throw new Error(NOT_SAVED_YET)
+    const before = messages[at - 1]?.uuid
+    // 첫 글이면 가져갈 대화가 없다
+    if (!before) return { view: this.create(`new:${randomUUID()}`, dir, null, NEW_SESSION_TITLE, [], await this.deps.readGit(dir), 0, CLAUDE, place).view, text }
+    const title = `${s.view.title} (갈래)`
+    const forked = (await this.deps.sdk.forkSession(sessionId, { dir, upToMessageId: before, title })).sessionId
+    if (s.view.provider) this.deps.providers?.remember(forked, s.view.provider)
+    const view = await this.load(workspace ?? dir, forked, { sessionId: forked, dir, title, lastModified: (this.deps.now ?? Date.now)(), agent: CLAUDE, ...(worktree ? { worktree } : {}) })
+    this.get(view.key).started = true // 방금 여기서 만든 기록이라 다른 곳에서 쓰는 중일 수 없다
+    return { view, text }
+  }
+
+  private userEntry(s: Session, entryId: string): Extract<Entry, { kind: 'user' }> {
+    const entry = s.view.entries.find((e) => e.id === entryId)
+    if (entry?.kind !== 'user') throw new Error('잘못된 요청')
+    return entry
   }
 
   async interrupt(key: string): Promise<void> {
@@ -329,6 +389,7 @@ export class SessionManager {
       env: { ...this.providerEnv(s), CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', CLAUDE_CODE_ENABLE_TASKS: '0', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' },
       systemPrompt: { type: 'preset', preset: 'claude_code' },
       includePartialMessages: true,
+      enableFileCheckpointing: true, // 글마다 파일 상태를 남겨 그 지점으로 되돌릴 수 있게 한다
       canUseTool: (name, input, o) => pending.ask(name, input, o),
     }
     const library = this.deps.library?.(s.view.agent) ?? {}

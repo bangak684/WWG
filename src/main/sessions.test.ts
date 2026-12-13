@@ -1,11 +1,12 @@
 import { expect, test, vi } from 'vitest'
 import type { Entry, GitInfo, WwgEvent } from '../shared/types'
 import { CANCEL_MESSAGE } from './permissions'
-import { isRecentExternal, NEW_SESSION_TITLE, NOT_LOGGED_IN_HINT, PROVIDER_HINT, SessionManager, type Sdk } from './sessions'
+import { isRecentExternal, NEW_SESSION_TITLE, NO_CHECKPOINT, NOT_LOGGED_IN_HINT, NOT_SAVED_YET, PROVIDER_HINT, REWIND_BUSY, SessionManager, type Sdk } from './sessions'
 
 const DIR = '/tmp/wwg-프로젝트'
 const NOW = 1_800_000_000_000
 const NO_GIT: GitInfo = { isRepo: false, branch: null, changes: [] }
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 type Item = { msg?: unknown; error?: Error; done?: true }
@@ -24,6 +25,7 @@ function fakeQuery(params: { prompt: AsyncIterable<{ message: { content: unknown
     setPermissionMode: vi.fn(async () => undefined),
     supportedModels: vi.fn(async () => [{ value: 'claude-opus-5-5', displayName: 'Opus 5.5', description: '', supportsAutoMode: true }]),
     getContextUsage: vi.fn(async () => ({ percentage: 12 })),
+    rewindFiles: vi.fn(async (_id: string, _options?: { dryRun?: boolean }): Promise<Record<string, unknown>> => ({ canRewind: true, filesChanged: ['a.ts', 'b.ts'], insertions: 3, deletions: 1 })),
     close: vi.fn(() => put({ done: true })),
     async *[Symbol.asyncIterator]() {
       for (;;) {
@@ -42,7 +44,8 @@ function setup(over: { sessions?: unknown[]; messages?: unknown[]; providers?: u
   const sdk = {
     query: vi.fn((params: Parameters<typeof fakeQuery>[0]) => { const q = fakeQuery(params); runs.push(q); return q }),
     listSessions: vi.fn(async () => over.sessions ?? []),
-    getSessionMessages: vi.fn(async () => over.messages ?? []),
+    getSessionMessages: vi.fn(async (_id: string, _options?: unknown): Promise<unknown[]> => over.messages ?? []),
+    forkSession: vi.fn(async (_id: string, _options?: unknown) => ({ sessionId: 'f1' })),
   }
   const events: WwgEvent[] = []
   const manager = new SessionManager({
@@ -105,7 +108,7 @@ test('어시스턴트 메시지가 대화 항목과 요약으로 나온다', asy
   const todos = [{ content: 'A', status: 'completed', activeForm: 'A 중' }, { content: 'B', status: 'pending', activeForm: 'B 중' }]
   runs[0].emit({ ...assistant('a1', [{ type: 'text', text: '세웠습니다' }, { type: 'tool_use', id: 't1', name: 'TodoWrite', input: { todos } }]), context_usage: { percentage: 41 } })
   await flush()
-  expect(added(view.key).map((e) => e.id)).toEqual(['local:0', 'a1:0', 't1'])
+  expect(added(view.key).map((e) => e.id)).toEqual([expect.stringMatching(UUID), 'a1:0', 't1'])
   expect(patches(view.key).some((p) => p.summary?.todoTotal === 2 && p.streamingText === '' && p.contextPercent === 41)).toBe(true)
   expect(view.summary.todoDone).toBe(1)
 })
@@ -411,4 +414,89 @@ test('글 없이 이미지만 보낼 수 있고, 둘 다 없으면 보내지 않
   await manager.send(view.key, '', [{ mediaType: 'image/jpeg', data: 'aGk=' }])
   for await (const m of runs[0].params.prompt) { expect(m.message.content).toEqual([{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'aGk=' } }]); break }
   expect(added(view.key)[0]).toMatchObject({ kind: 'user', text: '', images: 1 })
+})
+
+// 되돌리기와 갈래 나누기
+const second = { type: 'user', uuid: 'u2', session_id: 's1', parent_tool_use_id: null, message: { role: 'user', content: '색을 바꿔줘' } }
+
+test('보낸 글의 uuid가 대화 항목의 id가 되고 파일 체크포인트를 켠다', async () => {
+  const { manager, runs, added } = setup()
+  const { key } = await manager.open(DIR, null)
+  await manager.send(key, '안녕')
+  expect(runs[0].params.options.enableFileCheckpointing).toBe(true)
+  const first = await (runs[0].params.prompt as AsyncIterable<{ uuid?: string }>)[Symbol.asyncIterator]().next()
+  expect(first.value.uuid).toMatch(UUID)
+  expect(added(key)[0].id).toBe(first.value.uuid)
+})
+
+test('파일 되돌리기는 바뀔 파일을 미리 보고 물은 뒤 되돌린다', async () => {
+  const { manager, runs } = setup({ messages: history })
+  await manager.open(DIR, 's1')
+  const ask = vi.fn(async (_message: string) => true)
+  expect(await manager.rewind('s1', 'u1', ask)).toBe('파일 2개를 되돌렸습니다.')
+  expect(runs[0].params.options.resume).toBe('s1')
+  expect(runs[0].rewindFiles.mock.calls).toEqual([['u1', { dryRun: true }], ['u1']])
+  expect(ask.mock.calls[0][0]).toBe('파일 2개를 이 글을 보내기 전 상태로 되돌릴까요? (+3 −1)\na.ts\nb.ts')
+})
+
+test('파일 되돌리기를 취소하면 미리 보기만 하고 끝낸다', async () => {
+  const { manager, runs } = setup({ messages: history })
+  await manager.open(DIR, 's1')
+  expect(await manager.rewind('s1', 'u1', async () => false)).toBeNull()
+  expect(runs[0].rewindFiles).toHaveBeenCalledTimes(1)
+})
+
+test('체크포인트가 없거나 바뀐 파일이 없으면 묻지 않고 알린다', async () => {
+  const { manager, runs } = setup({ messages: history })
+  await manager.open(DIR, 's1')
+  const ask = vi.fn(async () => true)
+  await manager.send('s1', '이어서') // 실행을 띄운다
+  runs[0].emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+  await flush()
+  runs[0].rewindFiles.mockResolvedValueOnce({ canRewind: false })
+  await expect(manager.rewind('s1', 'u1', ask)).rejects.toThrow(NO_CHECKPOINT)
+  runs[0].rewindFiles.mockResolvedValueOnce({ canRewind: false, error: 'No file checkpoint found for this message.' })
+  await expect(manager.rewind('s1', 'u1', ask)).rejects.toThrow(`${NO_CHECKPOINT} (No file checkpoint found for this message.)`)
+  runs[0].rewindFiles.mockResolvedValueOnce({ canRewind: true, filesChanged: [] })
+  expect(await manager.rewind('s1', 'u1', ask)).toBe('그 뒤로 바뀐 파일이 없습니다.')
+  expect(ask).not.toHaveBeenCalled()
+})
+
+test('실행 중이거나 사용자 글이 아니면 되돌리지 않는다', async () => {
+  const { manager, runs } = setup({ messages: history })
+  await manager.open(DIR, 's1')
+  await expect(manager.rewind('s1', 'a1:0', async () => true)).rejects.toThrow('잘못된 요청')
+  await manager.send('s1', '이어서')
+  await expect(manager.rewind('s1', 'u1', async () => true)).rejects.toThrow(REWIND_BUSY)
+  expect(runs[0].rewindFiles).not.toHaveBeenCalled()
+})
+
+test('갈라내기는 그 글 앞까지의 대화로 새 세션을 열고 글을 돌려준다', async () => {
+  const { manager, sdk } = setup({ messages: [...history, second], sessions: [{ sessionId: 'f1', summary: '갈래', lastModified: NOW }] })
+  await manager.open(DIR, 's1')
+  sdk.getSessionMessages.mockImplementation(async (id: string) => (id === 'f1' ? history : [...history, second]))
+  const { view, text } = await manager.fork('s1', 'u2')
+  expect(sdk.forkSession).toHaveBeenCalledWith('s1', { dir: DIR, upToMessageId: 'a1', title: '로그인 화면을 만들어줘 (갈래)' })
+  expect(text).toBe('색을 바꿔줘')
+  expect(view).toMatchObject({ key: 'f1', sessionId: 'f1', dir: DIR, title: '로그인 화면을 만들어줘 (갈래)' })
+  expect(view.entries.map((e) => e.id)).toEqual(['u1', 'a1:0'])
+  await manager.list(DIR) // 방금 만든 기록이라 목록에는 최근 것으로 나온다
+  expect(manager.needsConfirm('f1')).toBe(false)
+})
+
+test('첫 글에서 갈라내면 빈 새 세션을 연다', async () => {
+  const { manager, sdk } = setup({ messages: history })
+  await manager.open(DIR, 's1')
+  const { view, text } = await manager.fork('s1', 'u1')
+  expect(sdk.forkSession).not.toHaveBeenCalled()
+  expect(text).toBe('로그인 화면을 만들어줘')
+  expect(view.key).toMatch(/^new:/)
+  expect(view).toMatchObject({ sessionId: null, dir: DIR, entries: [] })
+})
+
+test('아직 기록에 없는 글에서는 갈라내지 않는다', async () => {
+  const { manager, added } = setup({ messages: history })
+  await manager.open(DIR, 's1')
+  await manager.send('s1', '이어서')
+  await expect(manager.fork('s1', added('s1')[0].id)).rejects.toThrow(NOT_SAVED_YET)
 })

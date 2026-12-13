@@ -11,19 +11,19 @@ const input = { workspace: '/a', agent: 'claude', prompt: '정리해줘', repeat
 
 function setup(over: { busy?: boolean; dirty?: boolean; confirm?: boolean } = {}) {
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
-  const manager = { worktreeOf: vi.fn((key: string) => (key === 'k' ? { path: REC.path, branch: REC.branch } : key === 'foreign' ? { path: '/elsewhere', branch: 'x' } : null)), busyIn: vi.fn(() => over.busy ?? false), dropWorktree: vi.fn(async () => {}) }
+  const manager = { worktreeOf: vi.fn((key: string) => (key === 'k' ? { path: REC.path, branch: REC.branch } : key === 'foreign' ? { path: '/elsewhere', branch: 'x' } : null)), busyIn: vi.fn(() => over.busy ?? false), dropWorktree: vi.fn(async () => {}), rewind: vi.fn(async (_key: string, _id: string, ask: (m: string) => Promise<boolean>) => ((await ask('되돌릴까요?')) ? '되돌렸습니다' : null)), fork: vi.fn(async () => ({ view: { key: 'f1' }, text: '글' })) }
   const worktrees = { find: vi.fn((p: string) => (p === REC.path ? REC : undefined)), remove: vi.fn() }
   const scheduler = { all: vi.fn(() => []), add: vi.fn(() => []), remove: vi.fn(() => []), setEnabled: vi.fn(() => []), runNow: vi.fn(async () => []) }
   const git = vi.fn(async (_dir: string, args: string[]): Promise<string> => (args[0] === 'status' ? (over.dirty ? '?? x\n' : '') : ''))
   const confirm = vi.fn(async () => over.confirm ?? true)
   const ask = vi.fn(async (_message: string, _yes: string) => over.confirm ?? true)
-  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager, worktrees, scheduler: scheduler as never, agents: ['claude'], getWorkspaces: () => ['/a'], git, confirm, ask })
+  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: manager as never, worktrees, scheduler: scheduler as never, agents: ['claude'], getWorkspaces: () => ['/a'], git, confirm, ask })
   const call = (channel: string, ...args: unknown[]) => handlers.get(`wwg:${channel}`)!(...args)
   return { call, handlers, manager, worktrees, scheduler, git, confirm, ask }
 }
 
 test('채널 목록', () => {
-  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'mergeWorktree', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'runScheduleNow', 'schedules', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
+  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'fork', 'mergeWorktree', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'rewindFiles', 'runScheduleNow', 'schedules', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
 })
 
 test('WWG가 만든 워크트리만, 도는 세션이 없을 때만 지운다', async () => {
@@ -81,4 +81,18 @@ test('푸시는 확인 창에서 고른 대로 한다', async () => {
   expect(await yes.call('pushWorktree', 'k')).toMatch(/푸시했습니다/)
   expect(yes.ask).toHaveBeenCalledWith(expect.stringContaining('푸시할까요'), '푸시')
   expect(yes.git).toHaveBeenCalledWith(REC.workspace, ['push', '-u', 'origin', REC.branch])
+})
+
+test('되돌리기와 갈라내기는 글자 값만 받고, 되돌리기는 확인 창의 답을 따른다', async () => {
+  for (const channel of ['rewindFiles', 'fork']) {
+    await expect(setup().call(channel, 'k', 7)).rejects.toThrow('잘못된 요청')
+    await expect(setup().call(channel, null, 'u1')).rejects.toThrow('잘못된 요청')
+  }
+  const yes = setup()
+  expect(await yes.call('rewindFiles', 'k', 'u1')).toBe('되돌렸습니다')
+  expect(yes.ask).toHaveBeenCalledWith('되돌릴까요?', '되돌리기')
+  expect(await setup({ confirm: false }).call('rewindFiles', 'k', 'u1')).toBeNull()
+  const f = setup()
+  expect(await f.call('fork', 'k', 'u1')).toEqual({ view: { key: 'f1' }, text: '글' })
+  expect(f.manager.fork).toHaveBeenCalledWith('k', 'u1')
 })
