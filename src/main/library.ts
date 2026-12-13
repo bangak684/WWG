@@ -312,7 +312,7 @@ export function createLibrary(root: string, now: () => number = Date.now): Libra
       const text = isPluginIndex ? indexText(item) : parseFrontmatter(readText(file)).body.trim()
       const dir = isPluginIndex ? base : dirname(file)
       const others = isPluginIndex ? [] : filesUnder(dir, file)
-      const extra = others.length ? `\n\n---\nOther files (read with mcp__wwg__read_skill_file, skill "${item.name}" and one of these paths):\n${others.map((f) => `- ${join(relative(base, dir), f)}`).join('\n')}` : ''
+      const extra = others.length ? `\n\n---\nOther files (read with mcp__wwg__read_skill_file, skill "${item.name}" and one of these paths):\n${others.map((f) => `- ${join(relative(realpathSync(base), dir), f)}`).join('\n')}` : '' // dir은 심볼릭 링크를 푼 경로라 base도 풀어서 잰다
       return capped(text + extra)
     },
     readFile(name, path) {
