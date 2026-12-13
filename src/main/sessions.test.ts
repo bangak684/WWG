@@ -37,7 +37,7 @@ function fakeQuery(params: { prompt: AsyncIterable<{ message: { content: unknown
   }
 }
 
-function setup(over: { sessions?: unknown[]; messages?: unknown[] } = {}) {
+function setup(over: { sessions?: unknown[]; messages?: unknown[]; library?: (agent: string) => Record<string, unknown> } = {}) {
   const runs: ReturnType<typeof fakeQuery>[] = []
   const sdk = {
     query: vi.fn((params: Parameters<typeof fakeQuery>[0]) => { const q = fakeQuery(params); runs.push(q); return q }),
@@ -51,6 +51,7 @@ function setup(over: { sessions?: unknown[]; messages?: unknown[] } = {}) {
     emit: (e) => events.push(e),
     readGit: vi.fn(async () => NO_GIT),
     now: () => NOW,
+    ...(over.library ? { library: over.library } : {}),
   })
   const patches = (key: string) => events.flatMap((e) => (e.type === 'patch' && e.key === key ? [e.patch] : []))
   const added = (key: string): Entry[] => events.flatMap((e) => (e.type === 'ops' && e.key === key ? e.ops.flatMap((o) => (o.op === 'add' ? [o.entry] : [])) : []))
@@ -250,4 +251,35 @@ test('중단하면 SDK에 알리고 대기 요청을 푼다', async () => {
   await manager.interrupt(key)
   expect(runs[0].interrupt).toHaveBeenCalled()
   expect(await waiting).toEqual({ behavior: 'deny', message: CANCEL_MESSAGE })
+})
+
+test('라이브러리가 있으면 요약을 시스템 프롬프트 뒤에 붙이고 도구를 함께 넘긴다', async () => {
+  const library = vi.fn(() => ({ append: '# WWG library\n- pdf (skill): PDF를 읽는다', mcpServers: { wwg: { type: 'sdk', name: 'wwg' } }, allowedTools: ['mcp__wwg__load_skill'] }))
+  const { manager, runs } = setup({ library })
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '안녕')
+  const { options } = runs[0].params
+  expect(library).toHaveBeenCalledWith('claude')
+  expect(options.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code', append: '# WWG library\n- pdf (skill): PDF를 읽는다' })
+  expect(options.mcpServers).toEqual({ wwg: { type: 'sdk', name: 'wwg' } })
+  expect(options.allowedTools).toEqual(['mcp__wwg__load_skill'])
+})
+
+test('라이브러리가 비어 있으면 옵션을 바꾸지 않는다', async () => {
+  const { manager, runs } = setup({ library: () => ({}) })
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '안녕')
+  const { options } = runs[0].params
+  expect(options.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code' })
+  expect(options).not.toHaveProperty('mcpServers')
+  expect(options).not.toHaveProperty('allowedTools')
+})
+
+test('describe는 알림에 쓸 제목과 폴더를 주고, 모르는 세션이면 null', async () => {
+  const { manager } = setup()
+  const { key } = await manager.open(DIR, null)
+  expect(manager.describe(key)).toEqual({ title: NEW_SESSION_TITLE, dir: DIR })
+  await manager.send(key, '화면 정리해줘')
+  expect(manager.describe(key)?.title).toBe('화면 정리해줘')
+  expect(manager.describe('nope')).toBeNull()
 })

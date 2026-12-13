@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
-import type { AgentChoice } from '../../shared/types'
+import type { AgentChoice, LibraryItem } from '../../shared/types'
 import { ActiveSessions } from './ActiveSessions'
 import { Chat } from './Chat'
 import { errorText } from './chatLogic'
+import { Library } from './Library'
 import { Rail } from './Rail'
 import { SessionList } from './SessionList'
 import { initialState, reducer, titleOf } from './store'
@@ -11,6 +12,7 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
   const [notice, setNotice] = useState<string | null>(null)
   const [agents, setAgents] = useState<AgentChoice[]>([])
+  const [library, setLibrary] = useState<LibraryItem[]>([])
   const latest = useRef(state)
   latest.current = state
 
@@ -28,6 +30,7 @@ export function App() {
   useEffect(() => {
     run(window.wwg.workspaces().then(setWorkspaces))
     run(window.wwg.agents().then(setAgents))
+    run(window.wwg.library().then(setLibrary))
     const unsubscribe = window.wwg.onEvent((event) => {
       dispatch({ type: 'event', event })
       // 차례가 끝나면 제목과 최근 순서가 바뀌므로 그 폴더의 목록을 다시 읽는다
@@ -56,6 +59,7 @@ export function App() {
         onSelect={select}
         onAddWorkspace={() => run(window.wwg.addWorkspace().then(setWorkspaces))}
         onRemoveWorkspace={(dir) => run(window.wwg.removeWorkspace(dir).then(setWorkspaces))}
+        library={<Library items={library} onInstall={() => run(window.wwg.installLibrary().then((items) => items && setLibrary(items)))} onRemove={(name) => run(window.wwg.removeLibrary(name).then(setLibrary))} />}
       />
       <Chat view={view} title={view ? titleOf(state, view) : ''} />
       <aside className="rail" aria-label="세션 요약">

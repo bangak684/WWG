@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { CLAUDE, type AgentChoice, type SessionState } from '../../shared/types'
 import { LIST_PAGE, rowsFor, type AppState, type Row } from './store'
 
@@ -58,7 +58,7 @@ function Folder({ dir, rows, selected, agents, onOpen, onSelect, onRemoveWorkspa
   )
 }
 
-export function SessionList({ state, notice, agents, ...handlers }: { state: AppState; notice: string | null; agents: AgentChoice[] } & Handlers) {
+export function SessionList({ state, notice, agents, library, ...handlers }: { state: AppState; notice: string | null; agents: AgentChoice[]; library?: ReactNode } & Handlers) {
   return (
     <nav className="list" aria-label="세션 목록">
       {notice && <p className="notice" role="alert">{notice}</p>}
@@ -68,6 +68,7 @@ export function SessionList({ state, notice, agents, ...handlers }: { state: App
       ))}
       <div className="list-foot">
         <button className="quiet" onClick={handlers.onAddWorkspace}>+ 폴더 추가</button>
+        {library}
       </div>
     </nav>
   )
