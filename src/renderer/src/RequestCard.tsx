@@ -68,11 +68,11 @@ export function RequestCard({ sessionKey, request }: { sessionKey: string; reque
           <p className="card-summary">{toolSummary(request.toolName, request.input)}</p>
           <pre>{clip(JSON.stringify(request.input, null, 2), DETAIL_LIMIT)}</pre>
           <div className="card-actions">
-            <button className="button button-primary" onClick={() => answer({ kind: 'allow' })}>승인</button>
+            <button className="button button-primary" title="⌘Enter" onClick={() => answer({ kind: 'allow' })}>승인<kbd>⌘↵</kbd></button>
             {request.always && request.always.length > 0 && (
               <button className="button" title={request.always.join('\n')} onClick={() => answer({ kind: 'allowAlways' })}>항상 허용</button>
             )}
-            <button className="button" onClick={() => answer({ kind: 'deny' })}>거절</button>
+            <button className="button" title="⌘Shift+Backspace" onClick={() => answer({ kind: 'deny' })}>거절<kbd>⌘⇧⌫</kbd></button>
           </div>
           {request.always && request.always.length > 0 && (
             <p className="card-note">항상 허용하면 이 폴더에서 다음부터 묻지 않습니다: {request.always.join(', ')}</p>

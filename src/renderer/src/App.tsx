@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import type { ProviderState } from '../../shared/providers'
-import type { AgentChoice, LibraryItem } from '../../shared/types'
+import type { AgentChoice, LibraryItem, OpenOptions } from '../../shared/types'
 import { ActiveSessions } from './ActiveSessions'
 import { Chat } from './Chat'
 import { errorText } from './chatLogic'
 import { Library } from './Library'
+import { Palette } from './Palette'
 import { ProviderSettings } from './Providers'
 import { Rail } from './Rail'
 import { SessionList } from './SessionList'
-import { initialState, reducer, titleOf, workspaceOf } from './store'
+import { shortcutOf } from './shortcuts'
+import { activeSessions, initialState, reducer, titleOf, workspaceOf } from './store'
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
@@ -17,6 +19,7 @@ export function App() {
   const [providers, setProviders] = useState<ProviderState>({ providers: [], folders: {}, secretsAvailable: false })
   const [showProviders, setShowProviders] = useState(false)
   const [library, setLibrary] = useState<LibraryItem[]>([])
+  const [showPalette, setShowPalette] = useState(false)
   const latest = useRef(state)
   latest.current = state
 
@@ -54,6 +57,35 @@ export function App() {
     }
   }, [run, refreshList, setWorkspaces])
 
+  const open = useCallback((dir: string, sessionId: string | null, agent?: string, options?: OpenOptions) => {
+    run((options ? window.wwg.open(dir, sessionId, agent, options) : window.wwg.open(dir, sessionId, agent)).then((view) => dispatch({ type: 'opened', view })))
+  }, [run])
+
+  // 단축키. 대화 상자가 떠 있을 때는 받지 않는다
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const shortcut = shortcutOf(e)
+      if (!shortcut || document.querySelector('dialog[open]')) return
+      const s = latest.current
+      const view = s.selected ? s.views[s.selected] : undefined
+      const request = view?.pending.find((p) => p.kind === 'permission')
+      if (shortcut.type === 'find') setShowPalette(true)
+      else if (shortcut.type === 'new') {
+        const dir = view ? workspaceOf(view) : s.workspaces[0]
+        if (dir) open(dir, null)
+      } else if (shortcut.type === 'jump') {
+        const target = activeSessions(s)[shortcut.index]
+        if (target) dispatch({ type: 'select', key: target.key })
+      } else if (shortcut.type === 'interrupt') {
+        if (view && (view.state === 'running' || view.state === 'requires_action')) run(window.wwg.interrupt(view.key))
+      } else if (view && request) run(window.wwg.answer(view.key, request.id, { kind: shortcut.type === 'approve' ? 'allow' : 'deny' }))
+      else return // 승인할 것이 없으면 입력창의 ⌘Enter를 막지 않는다
+      e.preventDefault()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [run, open])
+
   const view = state.selected ? (state.views[state.selected] ?? null) : null
   const select = (key: string) => dispatch({ type: 'select', key })
 
@@ -66,7 +98,8 @@ export function App() {
         providers={providers}
         onFolderProvider={(dir, id) => run(window.wwg.setFolderProvider(dir, id).then(setProviders))}
         onShowProviders={() => setShowProviders(true)}
-        onOpen={(dir, sessionId, agent, options) => run((options ? window.wwg.open(dir, sessionId, agent, options) : window.wwg.open(dir, sessionId, agent)).then((view) => dispatch({ type: 'opened', view })))}
+        onOpen={open}
+        onFind={() => setShowPalette(true)}
         run={run}
         onSelect={select}
         onAddWorkspace={() => run(window.wwg.addWorkspace().then(setWorkspaces))}
@@ -79,6 +112,7 @@ export function App() {
         <Rail key={view?.key ?? ''} view={view} providers={providers.providers} agentName={agents.find((a) => a.id === view?.agent)?.name ?? view?.agent ?? ''} onNotice={setNotice} />
         <ActiveSessions state={state} onSelect={select} />
       </aside>
+      {showPalette && <Palette state={state} onPick={({ dir, row }) => (row.key ? select(row.key) : open(dir, row.sessionId))} onClose={() => setShowPalette(false)} />}
       {showProviders && <ProviderSettings state={providers} onChange={setProviders} onClose={() => setShowProviders(false)} />}
     </div>
   )

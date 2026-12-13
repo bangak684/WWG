@@ -145,8 +145,8 @@ function Composer({ view }: { view: SessionView }) {
           }}
         />
         {active && (
-          <button type="button" className="button" onClick={() => window.wwg.interrupt(view.key).catch((err) => setError(errorText(err)))}>
-            중단
+          <button type="button" className="button" title="⌘." onClick={() => window.wwg.interrupt(view.key).catch((err) => setError(errorText(err)))}>
+            중단<kbd>⌘.</kbd>
           </button>
         )}
         <button type="submit" className="button button-primary" disabled={!text.trim()}>보내기</button>

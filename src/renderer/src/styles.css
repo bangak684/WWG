@@ -287,3 +287,14 @@ progress::-webkit-progress-value { background: var(--run); transition: width 0.3
 .diff-hunk { margin: 6px 0 2px; background: var(--hover); color: var(--muted); }
 .diff-note { color: var(--muted); font-style: italic; }
 .diff-cut { padding: 0 14px 12px; }
+
+/* 단축키 표시와 세션 찾기 */
+kbd { margin-left: 6px; font: 11px var(--sans); opacity: 0.6; }
+.find { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; border: 1px solid var(--line); }
+.palette { width: min(560px, 90vw); margin-top: 12vh; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--ink); overflow: hidden; }
+.palette::backdrop { background: rgb(0 0 0 / 35%); }
+.palette input { width: 100%; height: 44px; padding: 0 14px; border: 0; border-bottom: 1px solid var(--line); background: none; color: inherit; font: inherit; font-size: 15px; outline: none; }
+.palette ul { max-height: 50vh; margin: 0; padding: 6px; overflow-y: auto; list-style: none; }
+.palette li { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 6px; cursor: default; }
+.palette li[aria-selected='true'] { background: var(--selected); }
+.palette .none { padding: 14px; }
