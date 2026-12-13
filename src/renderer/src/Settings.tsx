@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
 import type { Look } from '../../shared/themes'
+import type { LibraryItem } from '../../shared/types'
 import { CompactSettingsForm } from './Compact'
+import { Library } from './Library'
 import { LookPicker } from './Look'
 import { ProviderSettings } from './Providers'
 import { KEYS } from './shortcuts'
+import { UsageReportView } from './Usage'
 
-const SECTIONS = [['look', '모양'], ['providers', '프로바이더'], ['folders', '폴더'], ['compact', '자동 압축'], ['keys', '단축키']] as const
+const SECTIONS = [['look', '모양'], ['providers', '프로바이더'], ['folders', '폴더'], ['library', '스킬·플러그인'], ['compact', '자동 압축'], ['usage', '사용량'], ['keys', '단축키']] as const
 type Section = (typeof SECTIONS)[number][0]
 
 export function Gear() {
@@ -29,12 +32,15 @@ type Props = {
   onAddWorkspace: () => void
   onRemoveWorkspace: (dir: string) => void
   onFolderProvider: (dir: string, id: string) => void
+  library: LibraryItem[]
+  onInstallLibrary: () => void
+  onRemoveLibrary: (name: string) => void
   notice: string | null
   onClose: () => void
 }
 
 // 설정 화면. 창 전체를 덮고, 왼쪽에서 구획을 고른다. 모달 대화 상자라 Esc로 돌아가고 뒤의 화면은 그대로 남는다
-export function Settings({ look, onLook, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, notice, onClose }: Props) {
+export function Settings({ look, onLook, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, library, onInstallLibrary, onRemoveLibrary, notice, onClose }: Props) {
   const box = useRef<HTMLDialogElement>(null)
   const [section, setSection] = useState<Section>('look')
   useEffect(() => {
@@ -78,7 +84,9 @@ export function Settings({ look, onLook, providers, onProviders, workspaces, onA
               <button className="quiet" onClick={onAddWorkspace}>+ 폴더 추가</button>
             </>
           )}
+          {section === 'library' && <Library items={library} onInstall={onInstallLibrary} onRemove={onRemoveLibrary} />}
           {section === 'compact' && <CompactSettingsForm />}
+          {section === 'usage' && <UsageReportView providers={providers.providers} />}
           {section === 'keys' && (
             <dl className="keys">
               {KEYS.map(([keys, does]) => <div key={keys}><dt><kbd>{keys}</kbd></dt><dd>{does}</dd></div>)}

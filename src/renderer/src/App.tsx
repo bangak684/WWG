@@ -4,11 +4,9 @@ import type { AgentChoice, LibraryItem, OpenOptions } from '../../shared/types'
 import { ActiveSessions } from './ActiveSessions'
 import { Chat } from './Chat'
 import { errorText } from './chatLogic'
-import { Library } from './Library'
 import { Palette } from './Palette'
 import { Rail } from './Rail'
 import { SessionList } from './SessionList'
-import { UsageDialog } from './Usage'
 import { Settings } from './Settings'
 import { applyLook, onSystemChange } from './applyLook'
 import type { Look } from '../../shared/themes'
@@ -23,7 +21,6 @@ export function App() {
   const [showSettings, setShowSettings] = useState(false)
   const [library, setLibrary] = useState<LibraryItem[]>([])
   const [showPalette, setShowPalette] = useState(false)
-  const [showUsage, setShowUsage] = useState(false)
   const [look, setLook] = useState<Look>(window.wwg.look)
   const [seed, setSeed] = useState<{ key: string; text: string } | null>(null) // 갈라낸 세션의 입력창에 채울 글
   const latest = useRef(state)
@@ -127,7 +124,6 @@ export function App() {
         agents={agents}
         providers={providers}
         onFolderProvider={folderProvider}
-        onShowUsage={() => setShowUsage(true)}
         onShowSettings={() => setShowSettings(true)}
         onOpen={open}
         onFind={() => setShowPalette(true)}
@@ -135,7 +131,6 @@ export function App() {
         onSelect={select}
         onAddWorkspace={addWorkspace}
         onRemoveWorkspace={removeWorkspace}
-        library={<Library items={library} onInstall={() => run(window.wwg.installLibrary().then((items) => items && setLibrary(items)))} onRemove={(name) => run(window.wwg.removeLibrary(name).then(setLibrary))} />}
       />
       <Chat view={view} title={view ? titleOf(state, view) : ''} seed={view && seed?.key === view.key ? seed.text : ''} onRewind={rewind} onFork={fork} />
       <aside className="rail" aria-label="세션 요약">
@@ -144,7 +139,6 @@ export function App() {
         <ActiveSessions state={state} onSelect={select} />
       </aside>
       {showPalette && <Palette state={state} onPick={({ dir, row }) => (row.key ? select(row.key) : open(dir, row.sessionId))} onClose={() => setShowPalette(false)} />}
-      {showUsage && <UsageDialog providers={providers.providers} onClose={() => setShowUsage(false)} />}
       {showSettings && (
         <Settings
           look={look}
@@ -155,6 +149,9 @@ export function App() {
           onAddWorkspace={addWorkspace}
           onRemoveWorkspace={removeWorkspace}
           onFolderProvider={folderProvider}
+          library={library}
+          onInstallLibrary={() => run(window.wwg.installLibrary().then((items) => items && setLibrary(items)))}
+          onRemoveLibrary={(name) => run(window.wwg.removeLibrary(name).then(setLibrary))}
           notice={notice}
           onClose={() => setShowSettings(false)}
         />
