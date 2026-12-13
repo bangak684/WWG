@@ -9,6 +9,13 @@ import type { Sdk } from './sessions'
 // 세션 관리와 화면은 Claude SDK 메시지 모양만 알고, 여기서 ACP의 JSON-RPC(한 줄에 하나)를 그 모양으로 바꾼다.
 
 type Json = Record<string, unknown>
+
+// 라이브러리 요약은 새 세션의 첫 글 앞에 이 표시로 감싸 붙인다. ACP에는 시스템 프롬프트가 없다.
+// 지난 기록을 다시 받을 때는 떼어 내고 보여 준다
+const LIB_OPEN = '<wwg-library>'
+const LIB_CLOSE = '</wwg-library>'
+export const withLibrary = (intro: string, text: string): string => (intro ? `${LIB_OPEN}\n${intro}\n${LIB_CLOSE}\n\n${text}` : text)
+export const withoutLibrary = (text: string): string => text.replace(new RegExp(`${LIB_OPEN}[\\s\\S]*?${LIB_CLOSE}\\s*`, 'g'), '')
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 // ACP의 도구 종류를 화면이 아는 도구 이름으로 바꾼다. 작업 기록 요약의 편집/명령/읽기/검색 분류가 그대로 맞는다
@@ -43,7 +50,8 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
   const calls = new Map<string, Json>()
   const out = (msg: Json) => emit({ parent_tool_use_id: null, ...msg } as unknown as SDKMessage)
   const flush = () => {
-    if (userText.trim()) out({ type: 'user', message: { role: 'user', content: userText } })
+    const said = withoutLibrary(userText)
+    if (said.trim()) out({ type: 'user', message: { role: 'user', content: said } })
     if (text.trim()) out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } })
     userText = ''
     text = ''
@@ -123,6 +131,8 @@ export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
       let closed = false
       let dead: Error | null = null
       let stderr = ''
+      const sp = options.systemPrompt
+      let intro = !options.resume && typeof sp === 'object' && !Array.isArray(sp) && sp.type === 'preset' ? (sp.append ?? '') : ''
       const tr = createTranslator((m) => out.push(m), () => live)
 
       const proc = spawn(def.command, def.args, { cwd, env: options.env as NodeJS.ProcessEnv, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -232,7 +242,9 @@ export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
           }
           out.push(state('running'))
           try {
-            await request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+            const sent = withLibrary(intro, text)
+            intro = '' // 한 번만 붙인다. 실패해도 에이전트가 이미 받았을 수 있다
+            await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: sent }] })
             tr.flush()
             out.push({ type: 'result', subtype: 'success', is_error: false, result: '' } as unknown as SDKMessage)
           } catch (err) {

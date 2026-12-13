@@ -1,9 +1,9 @@
 import { expect, test, vi } from 'vitest'
-import { CONFIRM_EXTERNAL, registerIpc } from './ipc'
+import { CONFIRM_EXTERNAL, registerIpc, replaceMessage } from './ipc'
 
 const SESSION = '0a1b2c3d-1111-2222-3333-444455556666'
 
-function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: string | null } = {}) {
+function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: string | null; existing?: boolean } = {}) {
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const manager = {
     list: vi.fn(async () => []),
@@ -20,6 +20,13 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
   let dirs = ['/a']
   const setWorkspaces = vi.fn((next: string[]) => { dirs = next })
   const confirm = vi.fn(async () => over.confirm ?? true)
+  const item = { kind: 'skill', name: 'pdf', summary: 'PDF를 읽는다', entry: 'SKILL.md', items: [], installedAt: 1, source: '/src/pdf' }
+  const library = {
+    list: vi.fn(() => [item]),
+    peek: vi.fn(() => ({ item, existing: over.existing ? item : null })),
+    install: vi.fn(() => item),
+    remove: vi.fn(),
+  }
   registerIpc({
     handle: (channel, fn) => handlers.set(channel, fn),
     manager: manager as never,
@@ -28,15 +35,17 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
     setWorkspaces,
     pickFolder: async () => over.picked ?? null,
     confirm,
+    library: library as never,
+    pickLibraryFolder: async () => over.picked ?? null,
   })
   const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!(...args)
-  return { call, handlers, manager, setWorkspaces, confirm }
+  return { call, handlers, manager, setWorkspaces, confirm, library }
 }
 
 test('WwgApi의 모든 메서드에 채널이 있다', () => {
   const { handlers } = setup()
   expect([...handlers.keys()].sort()).toEqual(
-    ['addWorkspace', 'agents', 'answer', 'interrupt', 'models', 'open', 'removeWorkspace', 'send', 'sessions', 'setModel', 'setPermissionMode', 'workspaces'].map((n) => `wwg:${n}`),
+    ['addWorkspace', 'agents', 'answer', 'installLibrary', 'interrupt', 'library', 'models', 'open', 'removeLibrary', 'removeWorkspace', 'send', 'sessions', 'setModel', 'setPermissionMode', 'workspaces'].map((n) => `wwg:${n}`),
   )
 })
 
@@ -109,4 +118,29 @@ test('새 세션의 에이전트는 등록된 것만, UUID가 아닌 세션 id�
   expect(manager.open).toHaveBeenLastCalledWith('/a', null, 'omp')
   await call('wwg:open', '/a', 'omp-session-1')
   expect(manager.open).toHaveBeenLastCalledWith('/a', 'omp-session-1')
+})
+
+test('스킬 설치는 고른 폴더를 설치하고, 같은 이름은 물어보고 바꾸며, 취소하면 null이다', async () => {
+  const fresh = setup({ picked: '/src/pdf' })
+  expect(await fresh.call('wwg:installLibrary')).toHaveLength(1)
+  expect(fresh.library.install).toHaveBeenCalledWith('/src/pdf')
+  expect(fresh.confirm).not.toHaveBeenCalled()
+
+  const declined = setup({ picked: '/src/pdf', existing: true, confirm: false })
+  expect(await declined.call('wwg:installLibrary')).toBeNull()
+  expect(declined.confirm).toHaveBeenCalledWith(replaceMessage('pdf'))
+  expect(declined.library.install).not.toHaveBeenCalled()
+
+  const cancelled = setup({ picked: null })
+  expect(await cancelled.call('wwg:installLibrary')).toBeNull()
+  expect(cancelled.library.peek).not.toHaveBeenCalled()
+})
+
+test('없는 이름은 지우지 않는다', async () => {
+  const { call, library } = setup()
+  await expect(call('wwg:removeLibrary', 'ssh')).rejects.toThrow('잘못된 요청')
+  await expect(call('wwg:removeLibrary', 3)).rejects.toThrow('잘못된 요청')
+  expect(library.remove).not.toHaveBeenCalled()
+  await call('wwg:removeLibrary', 'pdf')
+  expect(library.remove).toHaveBeenCalledWith('pdf')
 })

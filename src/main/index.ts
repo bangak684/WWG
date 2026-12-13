@@ -8,6 +8,8 @@ import { acpSdk } from './acp'
 import { createSessionIndex, loadAgents } from './agents'
 import { readGit } from './git'
 import { registerIpc } from './ipc'
+import { createLibrary } from './library'
+import { LIBRARY_TOOLS, libraryServer } from './library-mcp'
 import { packagedClaudePath } from './paths'
 import { SessionManager } from './sessions'
 import { loginShellEnv } from './shell-env'
@@ -66,8 +68,15 @@ app.whenReady().then(async () => {
   let workspaces = loadWorkspaces(file)
   const agentDefs = loadAgents(join(app.getPath('userData'), 'agents.json'))
   const agentSessions = createSessionIndex(join(app.getPath('userData'), 'agent-sessions.json'))
+  const library = createLibrary(join(app.getPath('userData'), 'library'))
   const manager = new SessionManager({
     sdk: { query, listSessions, getSessionMessages },
+    // 설치한 스킬·플러그인은 요약만 프롬프트에 넣는다. Claude는 WWG 도구로, 다른 에이전트는 파일을 읽어 본문을 불러온다
+    library: (agent) => {
+      if (!library.list().length) return {}
+      if (agent !== CLAUDE) return { append: library.catalog('file') }
+      return { append: library.catalog('tool'), mcpServers: { wwg: libraryServer(library) }, allowedTools: LIBRARY_TOOLS }
+    },
     agents: Object.fromEntries(agentDefs.map((def) => [def.id, acpSdk(def, agentSessions)])),
     env: await loginShellEnv(),
     emit: (e) => {
@@ -97,6 +106,12 @@ app.whenReady().then(async () => {
       return result.canceled ? null : (result.filePaths[0] ?? null)
     },
     confirm: (message) => ask(message, '계속'),
+    library,
+    pickLibraryFolder: async () => {
+      const options = { title: '설치할 스킬이나 플러그인 폴더', properties: ['openDirectory'] as Array<'openDirectory'> }
+      const result = await (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options))
+      return result.canceled ? null : (result.filePaths[0] ?? null)
+    },
   })
 
   app.on('before-quit', (event) => {

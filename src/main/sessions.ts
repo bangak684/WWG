@@ -35,8 +35,12 @@ type Session = {
   sawContext: boolean // 이번 차례에 context_usage를 받았는가
 }
 
+// 새 실행마다 라이브러리 요약과 도구를 받는다. Claude는 시스템 프롬프트 뒤에 붙이고, ACP 에이전트는 첫 글 앞에 붙인다
+export type LibraryOptions = { append?: string; mcpServers?: Options['mcpServers']; allowedTools?: string[] }
+
 type Deps = {
   sdk: Sdk
+  library?: (agent: string) => LibraryOptions
   agents?: Record<string, Sdk> // id별 ACP 에이전트
   env: Record<string, string>
   emit: (e: WwgEvent) => void
@@ -209,6 +213,10 @@ export class SessionManager {
       includePartialMessages: true,
       canUseTool: (name, input, o) => pending.ask(name, input, o),
     }
+    const library = this.deps.library?.(s.view.agent) ?? {}
+    if (library.append) options.systemPrompt = { type: 'preset', preset: 'claude_code', append: library.append }
+    if (library.mcpServers) options.mcpServers = library.mcpServers
+    if (library.allowedTools?.length) options.allowedTools = library.allowedTools
     if (s.startMode) options.permissionMode = s.startMode
     if (this.deps.claudePath) options.pathToClaudeCodeExecutable = this.deps.claudePath
     const run: Run = { query: this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options }), queue, pending }

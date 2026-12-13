@@ -1,8 +1,10 @@
 import type { AgentChoice } from '../shared/types'
+import type { Library } from './library'
 import type { SessionManager } from './sessions'
 import { isAnswer, isMode } from './validate'
 import { addWorkspace, removeWorkspace } from './workspaces'
 
+export const replaceMessage = (name: string): string => `이미 설치된 ${name}을(를) 새 폴더의 것으로 바꿀까요?`
 export const CONFIRM_EXTERNAL = '다른 곳에서 사용 중일 수 있습니다. 계속할까요?'
 
 const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
@@ -21,6 +23,8 @@ export function registerIpc(deps: {
   setWorkspaces: (dirs: string[]) => void
   pickFolder: () => Promise<string | null>
   confirm: (message: string) => Promise<boolean>
+  library: Pick<Library, 'list' | 'peek' | 'install' | 'remove'>
+  pickLibraryFolder: () => Promise<string | null>
 }): void {
   const { manager } = deps
   const on = (name: string, fn: (...args: unknown[]) => Promise<unknown>) => deps.handle(`wwg:${name}`, fn)
@@ -56,5 +60,21 @@ export function registerIpc(deps: {
   on('answer', async (key, requestId, answer) => manager.answer(str(key), str(requestId), isAnswer(answer) ? answer : bad()))
   on('models', async (key) => manager.models(str(key)))
   on('setModel', async (key, model) => manager.setModel(str(key), str(model)))
+  // 스킬·플러그인. 설치는 고른 폴더를 복사하고 요약을 만든다. 실행 중인 세션은 다음 실행부터 반영된다
+  on('library', async () => deps.library.list())
+  on('installLibrary', async () => {
+    const src = await deps.pickLibraryFolder()
+    if (src === null) return null
+    const { existing } = deps.library.peek(src)
+    if (existing && !(await deps.confirm(replaceMessage(existing.name)))) return null
+    deps.library.install(src)
+    return deps.library.list()
+  })
+  on('removeLibrary', async (name) => {
+    const n = str(name)
+    if (!deps.library.list().some((i) => i.name === n)) bad()
+    deps.library.remove(n)
+    return deps.library.list()
+  })
   on('setPermissionMode', async (key, mode) => manager.setPermissionMode(str(key), isMode(mode) ? mode : bad()))
 }
