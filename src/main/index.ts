@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { getSessionMessages, listSessions, query } from '@anthropic-ai/claude-agent-sdk'
-import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification, safeStorage, shell } from 'electron'
 import { isSafeExternalUrl } from '../shared/links'
 import { CLAUDE, type WwgEvent } from '../shared/types'
 import { acpSdk } from './acp'
@@ -16,6 +16,7 @@ import { createLibrary } from './library'
 import { LIBRARY_TOOLS, libraryServer } from './library-mcp'
 import { Notifier, type Notice } from './notify'
 import { packagedClaudePath } from './paths'
+import { createProviderStore, type Vault } from './providers'
 import { SessionManager } from './sessions'
 import { subagentServer } from './subagent'
 import { loginShellEnv } from './shell-env'
@@ -25,6 +26,13 @@ import { loadWorkspaces, saveWorkspaces } from './workspaces'
 
 const indexHtml = join(import.meta.dirname, '../renderer/index.html')
 const appUrl = process.env.ELECTRON_RENDERER_URL ?? pathToFileURL(indexHtml).href
+
+// macOS에서는 키체인의 WWG 전용 키로 암호화한다. 리눅스에서 OS 보관소 없이 평문 키로 떨어지면 쓰지 않는다
+const vault: Vault = {
+  available: async () => (await safeStorage.isAsyncEncryptionAvailable()) && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+  encrypt: (text) => safeStorage.encryptStringAsync(text),
+  decrypt: async (data) => (await safeStorage.decryptStringAsync(data)).result,
+}
 
 let win: BrowserWindow | null = null
 let quitting: 'no' | 'asking' | 'yes' = 'no'
@@ -98,6 +106,7 @@ app.whenReady().then(async () => {
   setApprovalLog(join(app.getPath('userData'), 'auto-approvals.jsonl'))
   const agentDefs = loadAgents(join(app.getPath('userData'), 'agents.json'))
   const agentSessions = createSessionIndex(join(app.getPath('userData'), 'agent-sessions.json'))
+  const providers = await createProviderStore({ file: join(app.getPath('userData'), 'providers.json'), secretsFile: join(app.getPath('userData'), 'provider-secrets.json'), vault })
   const worktrees = createWorktreeStore(join(app.getPath('userData'), 'worktrees.json'))
   const worktreeRoot = join(app.getPath('userData'), 'worktrees')
   const send = (e: WwgEvent) => {
@@ -123,6 +132,7 @@ app.whenReady().then(async () => {
     env: await loginShellEnv(),
     emit: send,
     readGit,
+    providers,
     worktrees: {
       list: (workspace) => worktrees.list(workspace),
       create: async (workspace) => {
@@ -167,6 +177,7 @@ app.whenReady().then(async () => {
   registerIpc({
     handle,
     manager,
+    providers,
     // 자동 허용이 켜진 에이전트는 이름 옆에 보인다
     agents: [{ id: CLAUDE, name: 'Claude' }, ...agentDefs.map(({ id, name, approval }) => ({ id, name: approval === 'auto' ? `${name} · 자동 허용` : name }))],
     getWorkspaces: () => workspaces,

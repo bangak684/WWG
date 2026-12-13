@@ -5,7 +5,7 @@ import { toRepeat } from './Schedules'
 
 const view = (over: Partial<SessionView>): SessionView => ({
   key: 'k', sessionId: null, agent: 'claude', dir: '/a', title: '새 세션', state: 'idle', entries: [], streamingText: '',
-  summary: { goal: null, todos: [], todoDone: 0, todoTotal: 0 }, tasks: [], pending: [], git: null, model: null, permissionMode: null, contextPercent: null, allowRules: [], ...over,
+  summary: { goal: null, todos: [], todoDone: 0, todoTotal: 0 }, tasks: [], pending: [], git: null, provider: null, model: null, permissionMode: null, contextPercent: null, allowRules: [], ...over,
 })
 const WT = { path: '/wt/1', branch: 'wwg/1' }
 

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import type { ProviderState } from '../../shared/providers'
 import type { AgentChoice, LibraryItem } from '../../shared/types'
 import { ActiveSessions } from './ActiveSessions'
 import { Chat } from './Chat'
 import { errorText } from './chatLogic'
 import { Library } from './Library'
+import { ProviderSettings } from './Providers'
 import { Rail } from './Rail'
 import { SessionList } from './SessionList'
 import { initialState, reducer, titleOf, workspaceOf } from './store'
@@ -12,6 +14,8 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
   const [notice, setNotice] = useState<string | null>(null)
   const [agents, setAgents] = useState<AgentChoice[]>([])
+  const [providers, setProviders] = useState<ProviderState>({ providers: [], folders: {}, secretsAvailable: false })
+  const [showProviders, setShowProviders] = useState(false)
   const [library, setLibrary] = useState<LibraryItem[]>([])
   const latest = useRef(state)
   latest.current = state
@@ -30,6 +34,7 @@ export function App() {
   useEffect(() => {
     run(window.wwg.workspaces().then(setWorkspaces))
     run(window.wwg.agents().then(setAgents))
+    run(window.wwg.providers().then(setProviders))
     run(window.wwg.schedules().then((schedules) => dispatch({ type: 'event', event: { type: 'schedules', schedules } })))
     run(window.wwg.library().then(setLibrary))
     const unsubscribe = window.wwg.onEvent((event) => {
@@ -58,6 +63,9 @@ export function App() {
         state={state}
         notice={notice}
         agents={agents}
+        providers={providers}
+        onFolderProvider={(dir, id) => run(window.wwg.setFolderProvider(dir, id).then(setProviders))}
+        onShowProviders={() => setShowProviders(true)}
         onOpen={(dir, sessionId, agent, options) => run((options ? window.wwg.open(dir, sessionId, agent, options) : window.wwg.open(dir, sessionId, agent)).then((view) => dispatch({ type: 'opened', view })))}
         run={run}
         onSelect={select}
@@ -68,9 +76,10 @@ export function App() {
       <Chat view={view} title={view ? titleOf(state, view) : ''} />
       <aside className="rail" aria-label="세션 요약">
         {/* 세션을 바꾸면 모델 목록과 오류 표시를 새로 시작한다 */}
-        <Rail key={view?.key ?? ''} view={view} agentName={agents.find((a) => a.id === view?.agent)?.name ?? view?.agent ?? ''} onNotice={setNotice} />
+        <Rail key={view?.key ?? ''} view={view} providers={providers.providers} agentName={agents.find((a) => a.id === view?.agent)?.name ?? view?.agent ?? ''} onNotice={setNotice} />
         <ActiveSessions state={state} onSelect={select} />
       </aside>
+      {showProviders && <ProviderSettings state={providers} onChange={setProviders} onClose={() => setShowProviders(false)} />}
     </div>
   )
 }

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
 import { CLAUDE, type AgentChoice, type OpenOptions, type Schedule, type SessionState } from '../../shared/types'
 import { FolderSchedules } from './Schedules'
 import { LIST_PAGE, rowsFor, type AppState, type Row } from './store'
@@ -14,10 +15,12 @@ type Handlers = {
   onSelect: (key: string) => void
   onAddWorkspace: () => void
   onRemoveWorkspace: (dir: string) => void
+  onFolderProvider: (dir: string, id: string) => void
+  onShowProviders: () => void
   run: (work: Promise<unknown>) => void
 }
 
-function Folder({ dir, rows, selected, agents, schedules, onOpen, onSelect, onRemoveWorkspace, run }: { dir: string; rows: Row[]; selected: string | null; agents: AgentChoice[]; schedules: Schedule[] } & Handlers) {
+function Folder({ dir, rows, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, run }: { dir: string; rows: Row[]; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
   const [all, setAll] = useState(false)
   const [worktree, setWorktree] = useState(false)
   const options = worktree ? { worktree: true } : undefined
@@ -28,6 +31,12 @@ function Folder({ dir, rows, selected, agents, schedules, onOpen, onSelect, onRe
     <section className="folder">
       <div className="folder-head">
         <span className="folder-name" title={dir}>{name}</span>
+        {providers.providers.length > 1 && (
+          // 이 폴더에서 새로 여는 Claude 세션이 쓸 프로바이더
+          <select className="folder-provider" aria-label={`${name}의 기본 프로바이더`} title="새 Claude 세션의 프로바이더" value={providers.folders[dir] ?? LOGIN_PROVIDER} onChange={(e) => onFolderProvider(dir, e.target.value)}>
+            {providers.providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        )}
         <button className="icon-button" aria-label={`${name} 폴더를 목록에서 빼기`} title="목록에서 빼기 (폴더와 세션 기록은 지우지 않습니다)" onClick={() => onRemoveWorkspace(dir)}>×</button>
       </div>
       <ul className="rows">
@@ -67,16 +76,17 @@ function Folder({ dir, rows, selected, agents, schedules, onOpen, onSelect, onRe
   )
 }
 
-export function SessionList({ state, notice, agents, library, ...handlers }: { state: AppState; notice: string | null; agents: AgentChoice[]; library?: ReactNode } & Handlers) {
+export function SessionList({ state, notice, agents, providers, library, ...handlers }: { state: AppState; notice: string | null; agents: AgentChoice[]; providers: ProviderState; library?: ReactNode } & Handlers) {
   return (
     <nav className="list" aria-label="세션 목록">
       {notice && <p className="notice" role="alert">{notice}</p>}
       {state.workspaces.length === 0 && <p className="hint">폴더를 추가하면 그 폴더의 세션이 여기에 나옵니다.</p>}
       {state.workspaces.map((dir) => (
-        <Folder key={dir} dir={dir} rows={rowsFor(state, dir)} selected={state.selected} agents={agents} schedules={state.schedules ?? []} {...handlers} />
+        <Folder key={dir} dir={dir} rows={rowsFor(state, dir)} selected={state.selected} agents={agents} providers={providers} schedules={state.schedules ?? []} {...handlers} />
       ))}
       <div className="list-foot">
         <button className="quiet" onClick={handlers.onAddWorkspace}>+ 폴더 추가</button>
+        <button className="quiet" onClick={handlers.onShowProviders}>프로바이더</button>
         {library}
       </div>
     </nav>

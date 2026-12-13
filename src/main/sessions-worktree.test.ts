@@ -88,3 +88,15 @@ test('워크트리를 지우기 전에 그 안의 세션만 닫고 화면에서 
   expect(manager.busyIn(REC.path)).toBe(false)
   expect(() => manager.worktreeOf(wt.key)).toThrow()
 })
+
+test('워크트리 세션의 프로바이더는 원래 작업공간의 기본값을 따른다', async () => {
+  const providers = { forSession: vi.fn(() => 'bedrock'), remember: vi.fn(), has: vi.fn(() => true), kind: vi.fn(() => 'bedrock'), env: vi.fn((_id: string, base: Record<string, string>) => base), redact: vi.fn((t: string) => t) }
+  const manager = new SessionManager({
+    sdk: { query: vi.fn(), listSessions: vi.fn(async () => []), getSessionMessages: vi.fn(async () => []) } as unknown as Sdk,
+    env: {}, emit: () => {}, readGit: async () => NO_GIT, providers: providers as never,
+    worktrees: { list: () => [], create: async () => REC },
+  })
+  const view = await manager.open(WS, null, undefined, { worktree: true })
+  expect(providers.forSession).toHaveBeenCalledWith(null, WS)
+  expect(view.provider).toBe('bedrock')
+})

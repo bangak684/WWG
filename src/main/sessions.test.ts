@@ -1,7 +1,7 @@
 import { expect, test, vi } from 'vitest'
 import type { Entry, GitInfo, WwgEvent } from '../shared/types'
 import { CANCEL_MESSAGE } from './permissions'
-import { isRecentExternal, NEW_SESSION_TITLE, NOT_LOGGED_IN_HINT, SessionManager, type Sdk } from './sessions'
+import { isRecentExternal, NEW_SESSION_TITLE, NOT_LOGGED_IN_HINT, PROVIDER_HINT, SessionManager, type Sdk } from './sessions'
 
 const DIR = '/tmp/wwg-프로젝트'
 const NOW = 1_800_000_000_000
@@ -37,7 +37,7 @@ function fakeQuery(params: { prompt: AsyncIterable<{ message: { content: unknown
   }
 }
 
-function setup(over: { sessions?: unknown[]; messages?: unknown[]; library?: (agent: string) => Record<string, unknown> } = {}) {
+function setup(over: { sessions?: unknown[]; messages?: unknown[]; providers?: unknown; library?: (agent: string) => Record<string, unknown> } = {}) {
   const runs: ReturnType<typeof fakeQuery>[] = []
   const sdk = {
     query: vi.fn((params: Parameters<typeof fakeQuery>[0]) => { const q = fakeQuery(params); runs.push(q); return q }),
@@ -51,6 +51,7 @@ function setup(over: { sessions?: unknown[]; messages?: unknown[]; library?: (ag
     emit: (e) => events.push(e),
     readGit: vi.fn(async () => NO_GIT),
     now: () => NOW,
+    ...(over.providers ? { providers: over.providers as never } : {}),
     ...(over.library ? { library: over.library } : {}),
   })
   const patches = (key: string) => events.flatMap((e) => (e.type === 'patch' && e.key === key ? [e.patch] : []))
@@ -251,6 +252,86 @@ test('중단하면 SDK에 알리고 대기 요청을 푼다', async () => {
   await manager.interrupt(key)
   expect(runs[0].interrupt).toHaveBeenCalled()
   expect(await waiting).toEqual({ behavior: 'deny', message: CANCEL_MESSAGE })
+})
+
+// 폴더 /tmp/wwg-프로젝트의 기본값이 bedrock이고, 'or'는 키가 빠진 프로바이더인 가짜 저장소
+function fakeProviders() {
+  const kinds: Record<string, string> = { login: 'login', bedrock: 'bedrock', or: 'custom' }
+  return {
+    forSession: vi.fn((sessionId: string | null) => (sessionId === 'old' ? 'login' : 'bedrock')),
+    remember: vi.fn(),
+    has: vi.fn((id: string) => id in kinds),
+    kind: vi.fn((id: string) => kinds[id]),
+    env: vi.fn((id: string, base: Record<string, string>) => {
+      if (id === 'or') throw new Error('OR: 키가 없습니다')
+      return id === 'login' ? base : { ...base, CLAUDE_CODE_USE_BEDROCK: '1', AWS_REGION: 'us-east-1' }
+    }),
+    redact: vi.fn((text: string) => text.replaceAll('sk-secret-123456', '••••')),
+  }
+}
+
+test('새 Claude 세션은 폴더의 프로바이더로 뜨고 세션 id를 기억한다', async () => {
+  const providers = fakeProviders()
+  const { manager, runs } = setup({ providers })
+  const view = await manager.open(DIR, null)
+  expect(view.provider).toBe('bedrock')
+  expect(providers.forSession).toHaveBeenCalledWith(null, DIR)
+  await manager.send(view.key, '안녕')
+  expect(runs[0].params.options.env).toMatchObject({ PATH: '/opt/homebrew/bin:/usr/bin', CLAUDE_CODE_USE_BEDROCK: '1', AWS_REGION: 'us-east-1', CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' })
+  runs[0].emit(init)
+  await flush()
+  expect(providers.remember).toHaveBeenCalledWith('s1', 'bedrock')
+})
+
+test('쉬는 세션의 프로바이더를 바꾸면 다음 전송에서 새 환경으로 이어 한다', async () => {
+  const providers = fakeProviders()
+  const { manager, runs, sdk } = setup({ providers })
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '안녕')
+  runs[0].emit(init)
+  await flush()
+  expect(() => manager.setProvider(view.key, 'login')).toThrow('실행 중에는')
+  runs[0].emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+  await flush()
+  expect(() => manager.setProvider(view.key, 'nope')).toThrow('모르는 프로바이더')
+  manager.setProvider(view.key, 'login')
+  expect(runs[0].close).toHaveBeenCalled()
+  expect(view.provider).toBe('login')
+  expect(view.model).toBeNull()
+  expect(providers.remember).toHaveBeenLastCalledWith('s1', 'login')
+  await manager.send(view.key, '이어서')
+  expect(sdk.query).toHaveBeenCalledTimes(2)
+  expect(runs[1].params.options.resume).toBe('s1')
+  expect(runs[1].params.options.env.CLAUDE_CODE_USE_BEDROCK).toBeUndefined()
+})
+
+test('지난 세션은 그 세션을 시작한 프로바이더로 연다', async () => {
+  const { manager } = setup({ providers: fakeProviders(), sessions: [{ sessionId: 'old', summary: '예전', lastModified: NOW - 600_000 }] })
+  await manager.list(DIR)
+  const view = await manager.open(DIR, 'old')
+  expect(view.provider).toBe('login')
+})
+
+test('프로바이더를 띄울 수 없으면 오류만 보이고 query를 부르지 않는다', async () => {
+  const { manager, sdk, added } = setup({ providers: fakeProviders() })
+  const view = await manager.open(DIR, null)
+  manager.setProvider(view.key, 'or')
+  await manager.send(view.key, '안녕')
+  expect(sdk.query).not.toHaveBeenCalled()
+  expect(view.state).toBe('error')
+  expect(added(view.key).at(-1)).toMatchObject({ kind: 'error', text: 'OR: 키가 없습니다' })
+  manager.setProvider(view.key, 'bedrock')
+  await manager.send(view.key, '다시')
+  expect(sdk.query).toHaveBeenCalledTimes(1)
+})
+
+test('로그인이 아닌 프로바이더의 인증 오류는 프로바이더 안내를 붙이고 키를 가린다', async () => {
+  const { manager, runs, added } = setup({ providers: fakeProviders() })
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '안녕')
+  runs[0].fail(new Error('Invalid API key: sk-secret-123456'))
+  await flush()
+  expect(added(view.key).at(-1)).toMatchObject({ kind: 'error', text: `Invalid API key: ••••\n${PROVIDER_HINT}` })
 })
 
 test('라이브러리가 있으면 요약을 시스템 프롬프트 뒤에 붙이고 도구를 함께 넘긴다', async () => {

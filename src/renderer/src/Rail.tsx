@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import type { ProviderView } from '../../shared/providers'
 import { ruleLabel } from '../../shared/allowRules'
 import { CLAUDE, type BgTask, type ModelChoice, type PermissionModeChoice, type SessionView } from '../../shared/types'
 import { errorText } from './chatLogic'
@@ -12,7 +13,7 @@ const FILE_LIMIT = 50
 // SDK의 모델 목록은 별칭('opus', 'claude-…[1m]')이고 세션이 알려 주는 모델은 풀린 이름이라 느슨하게 맞춘다
 const findModel = (models: ModelChoice[], model: string | null) => models.find((m) => m.value === model || m.value.replace(/\[.*\]$/, '') === model)
 
-function Info({ view, agentName, onNotice }: { view: SessionView; agentName: string; onNotice: (text: string) => void }) {
+function Info({ view, agentName, providers, onNotice }: { view: SessionView; agentName: string; providers: ProviderView[]; onNotice: (text: string) => void }) {
   const [models, setModels] = useState<ModelChoice[]>([])
   const [error, setError] = useState<string | null>(null)
   // 모델 목록은 SDK가 뜬 뒤에만 읽을 수 있다. 세션이 모델을 알려 올 때와 묶음을 열 때 읽는다
@@ -28,6 +29,7 @@ function Info({ view, agentName, onNotice }: { view: SessionView; agentName: str
   const current = findModel(models, view.model)
   const modes = (Object.keys(MODE_LABEL) as PermissionModeChoice[]).filter((m) => m !== 'auto' || (current ?? findModel(models, 'default'))?.supportsAutoMode)
   const knownMode = modes.some((m) => m === view.permissionMode)
+  const busy = view.state === 'running' || view.state === 'requires_action'
 
   return (
     <details open onToggle={(e) => e.currentTarget.open && loadModels()}>
@@ -55,6 +57,14 @@ function Info({ view, agentName, onNotice }: { view: SessionView; agentName: str
           </>
         ) : (
           <>
+        <dt><label htmlFor="rail-provider">프로바이더</label></dt>
+        <dd>
+          {/* 바꾸면 쉬고 있는 프로세스를 닫고 다음 전송에서 같은 대화를 새 프로바이더로 잇는다 */}
+          <select id="rail-provider" value={view.provider ?? ''} disabled={busy} title={busy ? '실행이 끝난 뒤에 바꿀 수 있습니다' : undefined} onChange={(e) => change(window.wwg.setProvider(view.key, e.target.value))}>
+            {!providers.some((p) => p.id === view.provider) && <option value={view.provider ?? ''} disabled>{view.provider ?? '—'}</option>}
+            {providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </dd>
         <dt><label htmlFor="rail-model">모델</label></dt>
         <dd>
           {models.length === 0 ? (
@@ -115,7 +125,7 @@ function AllowRules({ view }: { view: SessionView }) {
   )
 }
 
-export function Rail({ view, agentName, onNotice }: { view: SessionView | null; agentName: string; onNotice: (text: string) => void }) {
+export function Rail({ view, agentName, providers, onNotice }: { view: SessionView | null; agentName: string; providers: ProviderView[]; onNotice: (text: string) => void }) {
   const [diffPath, setDiffPath] = useState<string | null>(null) // diff를 띄운 파일. 세션을 바꾸면 App이 Rail을 새로 만들어 닫힌다
   if (!view) return <div className="rail-summary" />
   const { goal, todos, todoDone, todoTotal } = view.summary
@@ -168,7 +178,7 @@ export function Rail({ view, agentName, onNotice }: { view: SessionView | null; 
 
       {diffPath !== null && <DiffView sessionKey={view.key} path={diffPath} git={view.git} onClose={() => setDiffPath(null)} />}
 
-      <Info view={view} agentName={agentName} onNotice={onNotice} />
+      <Info view={view} agentName={agentName} providers={providers} onNotice={onNotice} />
 
       <AllowRules view={view} />
 
