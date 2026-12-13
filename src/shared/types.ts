@@ -54,6 +54,7 @@ export type WwgEvent =
   | { type: 'patch'; key: string; patch: Partial<Omit<SessionView, 'key' | 'entries'>> }
   | { type: 'ops'; key: string; ops: EntryOp[] }
   | { type: 'delta'; key: string; text: string }
+  | { type: 'select'; key: string } // 알림을 눌렀을 때 그 세션을 화면에 연다
 
 export interface WwgApi {
   workspaces(): Promise<string[]>

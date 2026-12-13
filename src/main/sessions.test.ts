@@ -251,3 +251,12 @@ test('중단하면 SDK에 알리고 대기 요청을 푼다', async () => {
   expect(runs[0].interrupt).toHaveBeenCalled()
   expect(await waiting).toEqual({ behavior: 'deny', message: CANCEL_MESSAGE })
 })
+
+test('describe는 알림에 쓸 제목과 폴더를 주고, 모르는 세션이면 null', async () => {
+  const { manager } = setup()
+  const { key } = await manager.open(DIR, null)
+  expect(manager.describe(key)).toEqual({ title: NEW_SESSION_TITLE, dir: DIR })
+  await manager.send(key, '화면 정리해줘')
+  expect(manager.describe(key)?.title).toBe('화면 정리해줘')
+  expect(manager.describe('nope')).toBeNull()
+})

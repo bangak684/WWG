@@ -1,13 +1,14 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { getSessionMessages, listSessions, query } from '@anthropic-ai/claude-agent-sdk'
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
 import { isSafeExternalUrl } from '../shared/links'
 import { CLAUDE } from '../shared/types'
 import { acpSdk } from './acp'
 import { createSessionIndex, loadAgents } from './agents'
 import { readGit } from './git'
 import { registerIpc } from './ipc'
+import { Notifier, type Notice } from './notify'
 import { packagedClaudePath } from './paths'
 import { SessionManager } from './sessions'
 import { loginShellEnv } from './shell-env'
@@ -61,16 +62,43 @@ async function ask(message: string, yes: string): Promise<boolean> {
   return response === 0
 }
 
+// 알림마다 하나씩, 세션별로 가장 최근 것만 남긴다. 참조를 놓치면 눌러도 click이 오지 않는다
+const shown = new Map<string, Notification>()
+
+function showNotice(notice: Notice): void {
+  if (!Notification.isSupported()) return
+  shown.get(notice.key)?.close()
+  const n = new Notification({ title: notice.title, body: notice.body })
+  n.on('click', () => {
+    if (!win || win.isDestroyed()) return
+    win.show()
+    win.focus()
+    win.webContents.send('wwg:event', { type: 'select', key: notice.key })
+  })
+  n.on('close', () => {
+    if (shown.get(notice.key) === n) shown.delete(notice.key)
+  })
+  shown.set(notice.key, n)
+  n.show()
+}
+
 app.whenReady().then(async () => {
   const file = join(app.getPath('userData'), 'workspaces.json')
   let workspaces = loadWorkspaces(file)
   const agentDefs = loadAgents(join(app.getPath('userData'), 'agents.json'))
   const agentSessions = createSessionIndex(join(app.getPath('userData'), 'agent-sessions.json'))
+  // manager보다 먼저 만들고, describe는 알릴 때에야 부르므로 나중에 채워도 된다
+  const notifier: Notifier = new Notifier({
+    isFocused: () => win !== null && !win.isDestroyed() && win.isVisible() && win.isFocused(),
+    show: showNotice,
+    describe: (key) => manager.describe(key),
+  })
   const manager = new SessionManager({
     sdk: { query, listSessions, getSessionMessages },
     agents: Object.fromEntries(agentDefs.map((def) => [def.id, acpSdk(def, agentSessions)])),
     env: await loginShellEnv(),
     emit: (e) => {
+      notifier.observe(e)
       if (win && !win.isDestroyed()) win.webContents.send('wwg:event', e)
     },
     readGit,
@@ -103,6 +131,7 @@ app.whenReady().then(async () => {
     const active = manager.activeCount()
     if (quitting === 'yes' || active === 0) {
       quitting = 'yes'
+      notifier.stop()
       void manager.closeAll() // 대기 중인 요청을 풀고 SDK 프로세스를 닫는다
       return
     }
@@ -112,6 +141,7 @@ app.whenReady().then(async () => {
     void ask(`실행 중인 세션이 ${active}개 있습니다. 종료하면 중단됩니다.`, '종료').then(async (yes) => {
       quitting = yes ? 'yes' : 'no'
       if (!yes) return
+      notifier.stop()
       await manager.closeAll()
       app.quit()
     })

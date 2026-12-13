@@ -150,6 +150,12 @@ export class SessionManager {
     this.patch(s, { permissionMode: mode })
   }
 
+  // 알림에 쓸 세션 이름과 폴더. 모르는 세션이면 null
+  describe(key: string): { title: string; dir: string } | null {
+    const view = this.sessions.get(key)?.view
+    return view ? { title: view.title, dir: view.dir } : null
+  }
+
   activeCount(): number {
     return [...this.sessions.values()].filter((s) => s.view.state === 'running' || s.view.state === 'requires_action').length
   }
