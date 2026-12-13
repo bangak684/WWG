@@ -27,6 +27,8 @@ const api: WwgApi = {
   removeWorktree: call('removeWorktree'),
   mergeWorktree: call('mergeWorktree'),
   pushWorktree: call('pushWorktree'),
+  rewindFiles: call('rewindFiles'),
+  fork: call('fork'),
   schedules: call('schedules'),
   addSchedule: call('addSchedule'),
   removeSchedule: call('removeSchedule'),

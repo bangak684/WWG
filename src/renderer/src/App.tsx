@@ -22,6 +22,7 @@ export function App() {
   const [library, setLibrary] = useState<LibraryItem[]>([])
   const [showPalette, setShowPalette] = useState(false)
   const [showUsage, setShowUsage] = useState(false)
+  const [seed, setSeed] = useState<{ key: string; text: string } | null>(null) // 갈라낸 세션의 입력창에 채울 글
   const latest = useRef(state)
   latest.current = state
 
@@ -62,6 +63,15 @@ export function App() {
   const open = useCallback((dir: string, sessionId: string | null, agent?: string, options?: OpenOptions) => {
     run((options ? window.wwg.open(dir, sessionId, agent, options) : window.wwg.open(dir, sessionId, agent)).then((view) => dispatch({ type: 'opened', view })))
   }, [run])
+
+  const rewind = useCallback((key: string, entryId: string) => run(window.wwg.rewindFiles(key, entryId).then((text) => { if (text) setNotice(text) })), [run])
+  const fork = useCallback((key: string, entryId: string) => {
+    run(window.wwg.fork(key, entryId).then(({ view, text }) => {
+      setSeed({ key: view.key, text })
+      dispatch({ type: 'opened', view })
+      refreshList(workspaceOf(view))
+    }))
+  }, [run, refreshList])
 
   // 단축키. 대화 상자가 떠 있을 때는 받지 않는다
   useEffect(() => {
@@ -109,7 +119,7 @@ export function App() {
         onRemoveWorkspace={(dir) => run(window.wwg.removeWorkspace(dir).then(setWorkspaces))}
         library={<Library items={library} onInstall={() => run(window.wwg.installLibrary().then((items) => items && setLibrary(items)))} onRemove={(name) => run(window.wwg.removeLibrary(name).then(setLibrary))} />}
       />
-      <Chat view={view} title={view ? titleOf(state, view) : ''} />
+      <Chat view={view} title={view ? titleOf(state, view) : ''} seed={view && seed?.key === view.key ? seed.text : ''} onRewind={rewind} onFork={fork} />
       <aside className="rail" aria-label="세션 요약">
         {/* 세션을 바꾸면 모델 목록과 오류 표시를 새로 시작한다 */}
         <Rail key={view?.key ?? ''} view={view} providers={providers.providers} agentName={agents.find((a) => a.id === view?.agent)?.name ?? view?.agent ?? ''} onNotice={setNotice} />

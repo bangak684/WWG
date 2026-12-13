@@ -9,10 +9,10 @@ function bad(): never {
 }
 const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 
-// 워크트리 정리와 예약 실행의 채널. 화면에서 온 값은 믿지 않는다
+// 워크트리 정리·합치기, 되돌리기·갈라내기, 예약 실행의 채널. 화면에서 온 값은 믿지 않는다
 export function registerLaterIpc(deps: {
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void
-  manager: Pick<SessionManager, 'worktreeOf' | 'busyIn' | 'dropWorktree'>
+  manager: Pick<SessionManager, 'worktreeOf' | 'busyIn' | 'dropWorktree' | 'rewind' | 'fork'>
   worktrees: Pick<WorktreeStore, 'find' | 'remove'>
   scheduler: Pick<Scheduler, 'all' | 'add' | 'remove' | 'setEnabled' | 'runNow'>
   agents: string[]
@@ -39,6 +39,10 @@ export function registerLaterIpc(deps: {
   })
   on('mergeWorktree', async (key) => mergeWorktree(idle(key), { git: deps.git, ask: deps.ask }))
   on('pushWorktree', async (key) => pushWorktree(idle(key), { git: deps.git, ask: deps.ask }))
+
+  // 글이 그 세션의 사용자 글인지는 manager가 확인한다
+  on('rewindFiles', async (key, entryId) => deps.manager.rewind(str(key), str(entryId), (message) => deps.ask(message, '되돌리기')))
+  on('fork', async (key, entryId) => deps.manager.fork(str(key), str(entryId)))
 
   on('schedules', async () => deps.scheduler.all())
   on('addSchedule', async (input) => {

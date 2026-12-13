@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { getSessionMessages, listSessions, query } from '@anthropic-ai/claude-agent-sdk'
+import { forkSession, getSessionMessages, listSessions, query } from '@anthropic-ai/claude-agent-sdk'
 import { app, BrowserWindow, dialog, ipcMain, Notification, safeStorage, shell } from 'electron'
 import { isSafeExternalUrl } from '../shared/links'
 import { CLAUDE, type WwgEvent } from '../shared/types'
@@ -123,7 +123,7 @@ app.whenReady().then(async () => {
     describe: (key) => manager.describe(key),
   })
   const manager = new SessionManager({
-    sdk: { query, listSessions, getSessionMessages },
+    sdk: { query, listSessions, getSessionMessages, forkSession },
     // 설치한 스킬·플러그인은 요약만 프롬프트에 넣는다. Claude는 WWG 도구로, 다른 에이전트는 파일을 읽어 본문을 불러온다
     library: (agent) => {
       if (!library.list().length) return {}

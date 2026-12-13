@@ -41,13 +41,22 @@ function ToolEntry({ entry }: { entry: Extract<Entry, { kind: 'tool' }> }) {
   )
 }
 
-const EntryView = memo(function EntryView({ entry }: { entry: Entry }) {
+// 사용자 글에서 할 수 있는 일. 없으면 단추를 그리지 않는다(다른 에이전트의 세션, 아직 기록이 없는 세션)
+type Rewinds = { files: (entryId: string) => void; fork: (entryId: string) => void }
+
+const EntryView = memo(function EntryView({ entry, rewinds }: { entry: Entry; rewinds?: Rewinds }) {
   switch (entry.kind) {
     case 'user':
       return (
         <div className="msg msg-user">
           {entry.text}
           {entry.images ? <span className="msg-images">이미지 {entry.images}장</span> : null}
+          {rewinds && (
+            <span className="msg-actions">
+              <button className="quiet" title="이 글을 보내기 전의 파일 상태로 되돌린다. 대화는 그대로 둔다" onClick={() => rewinds.files(entry.id)}>파일 되돌리기</button>
+              <button className="quiet" title="이 글 앞까지의 대화로 새 세션을 열고, 이 글을 입력창에 채운다" onClick={() => rewinds.fork(entry.id)}>여기서 갈라내기</button>
+            </span>
+          )}
         </div>
       )
     case 'assistant':
@@ -75,7 +84,7 @@ function Work({ entries, live }: { entries: Entry[]; live: boolean }) {
   )
 }
 
-function Thread({ view }: { view: SessionView }) {
+function Thread({ view, rewinds }: { view: SessionView; rewinds?: Rewinds }) {
   const box = useRef<HTMLDivElement>(null)
   const atBottom = useRef(true)
   const [shown, setShown] = useState(PAGE)
@@ -98,7 +107,7 @@ function Thread({ view }: { view: SessionView }) {
       <div className="thread-inner">
         {hidden > 0 && <button className="quiet" onClick={() => setShown(shown + PAGE)}>이전 대화 더 보기 ({hidden})</button>}
         {items.map((item) => {
-          if (item.kind === 'entry') return <EntryView key={item.entry.id} entry={item.entry} />
+          if (item.kind === 'entry') return <EntryView key={item.entry.id} entry={item.entry} rewinds={rewinds} />
           const live = active && item.current
           return <Work key={`${item.id}:${live}`} entries={item.entries} live={live} />
         })}
@@ -120,8 +129,8 @@ const readBase64 = (file: File) =>
     reader.readAsDataURL(file)
   })
 
-function Composer({ view }: { view: SessionView }) {
-  const [text, setText] = useState('')
+function Composer({ view, seed }: { view: SessionView; seed: string }) {
+  const [text, setText] = useState(seed)
   const [images, setImages] = useState<Attached[]>([])
   const [error, setError] = useState<string | null>(null)
   const busy = useRef(false)
@@ -230,7 +239,11 @@ function Composer({ view }: { view: SessionView }) {
   )
 }
 
-export function Chat({ view, title }: { view: SessionView | null; title: string }) {
+// seed: 갈라낸 세션의 입력창에 처음 채울 글. onRewind, onFork는 App이 만들어 둔 것이라 바뀌지 않는다
+export function Chat({ view, title, seed, onRewind, onFork }: { view: SessionView | null; title: string; seed: string; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
+  const key = view?.key
+  const can = view?.agent === CLAUDE && view.sessionId !== null
+  const rewinds = useMemo(() => (key && can ? { files: (id: string) => onRewind(key, id), fork: (id: string) => onFork(key, id) } : undefined), [key, can, onRewind, onFork])
   if (!view) {
     return (
       <main className="chat">
@@ -251,8 +264,8 @@ export function Chat({ view, title }: { view: SessionView | null; title: string 
         </span>
       </header>
       {/* 세션을 바꾸면 스크롤 위치와 쓰던 글을 새로 시작한다 */}
-      <Thread key={`thread:${view.key}`} view={view} />
-      <Composer key={`composer:${view.key}`} view={view} />
+      <Thread key={`thread:${view.key}`} view={view} rewinds={rewinds} />
+      <Composer key={`composer:${view.key}`} view={view} seed={seed} />
     </main>
   )
 }

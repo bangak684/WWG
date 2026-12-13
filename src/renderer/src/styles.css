@@ -75,8 +75,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .row-agent { flex: none; color: var(--muted); font-size: 11px; }
 /* 새 세션: 단추는 Claude, 옆의 선택 상자는 다른 에이전트 */
 .new-session { display: flex; gap: 2px; }
-.new-session button { white-space: nowrap; flex: 1; width: auto; }
-.new-session select { flex: none; width: auto; max-width: 50%; border: 0; background: none; font: inherit; font-size: 12px; }
+.new-session button { white-space: nowrap; flex: 1 0 auto; width: auto; }
+.new-session select { flex: 0 1 auto; min-width: 0; width: auto; max-width: 50%; border: 0; background: none; font: inherit; font-size: 12px; }
 .list-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
 .hint { margin: 8px; color: var(--muted); }
 /* 스킬·플러그인: 목록 아래. 요약은 줄에 올리면 보인다 */
@@ -312,4 +312,9 @@ kbd { margin-left: 6px; font: 11px var(--sans); opacity: 0.6; }
 .attached li { position: relative; }
 .attached img { display: block; width: 64px; height: 64px; border: 1px solid var(--line); border-radius: 6px; object-fit: cover; }
 .attached .icon-button { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); font-size: 12px; line-height: 15px; }
+.msg-user { position: relative; }
+/* 글 위에 올렸을 때와 키보드로 들어왔을 때만 보인다 */
+.msg-actions { position: absolute; right: 8px; bottom: -14px; display: flex; gap: 2px; padding: 1px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); opacity: 0; }
+.msg-user:hover .msg-actions, .msg-actions:focus-within { opacity: 1; }
+.msg-actions .quiet { width: auto; height: 22px; padding: 0 7px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .msg-images { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
