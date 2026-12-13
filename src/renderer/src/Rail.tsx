@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { CLAUDE, type BgTask, type ModelChoice, type PermissionModeChoice, type SessionView } from '../../shared/types'
 import { errorText } from './chatLogic'
+import { DiffView } from './DiffView'
 import { progressLabel } from './store'
 
 const MODE_LABEL: Record<PermissionModeChoice, string> = { default: '수동 승인', acceptEdits: '편집 자동 승인', plan: '계획', auto: '자동 판단' }
@@ -80,6 +81,7 @@ function Info({ view, agentName }: { view: SessionView; agentName: string }) {
 }
 
 export function Rail({ view, agentName }: { view: SessionView | null; agentName: string }) {
+  const [diffPath, setDiffPath] = useState<string | null>(null) // diff를 띄운 파일. 세션을 바꾸면 App이 Rail을 새로 만들어 닫힌다
   if (!view) return <div className="rail-summary" />
   const { goal, todos, todoDone, todoTotal } = view.summary
   const changes = view.git?.changes ?? []
@@ -115,10 +117,12 @@ export function Rail({ view, agentName }: { view: SessionView | null; agentName:
             {changes.slice(0, FILE_LIMIT).map((c) => {
               const cut = c.path.replace(/\/$/, '').lastIndexOf('/') + 1
               return (
-                <li key={c.path} title={c.path}>
-                  <span className="file-dir">{c.path.slice(0, cut)}</span>
-                  <span className="file-name">{c.path.slice(cut)}</span>
-                  {c.added === null ? <span className="file-new">새 파일</span> : <span className="file-stat"><span className="plus">+{c.added}</span> <span className="minus">−{c.deleted}</span></span>}
+                <li key={c.path}>
+                  <button className="file" title={`${c.path} 변경 내용 보기`} onClick={() => setDiffPath(c.path)}>
+                    <span className="file-dir">{c.path.slice(0, cut)}</span>
+                    <span className="file-name">{c.path.slice(cut)}</span>
+                    {c.added === null ? <span className="file-new">새 파일</span> : <span className="file-stat"><span className="plus">+{c.added}</span> <span className="minus">−{c.deleted}</span></span>}
+                  </button>
                 </li>
               )
             })}
@@ -126,6 +130,8 @@ export function Rail({ view, agentName }: { view: SessionView | null; agentName:
           </ul>
         )}
       </details>
+
+      {diffPath !== null && <DiffView sessionKey={view.key} path={diffPath} git={view.git} onClose={() => setDiffPath(null)} />}
 
       <Info view={view} agentName={agentName} />
 

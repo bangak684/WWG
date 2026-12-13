@@ -17,6 +17,9 @@ export type BgTask = { id: string; description: string; kind: string; status: 'r
 
 export type FileChange = { path: string; added: number | null; deleted: number | null }
 export type GitInfo = { isRepo: boolean; branch: string | null; changes: FileChange[] }
+export type DiffLine = { kind: 'hunk' | 'add' | 'del' | 'ctx' | 'note'; text: string; oldNo: number | null; newNo: number | null }
+// gone: 지금은 변경 목록에 없는 경로. folder: 추적되지 않은 폴더(안의 파일을 따로 보여 주지 않는다)
+export type FileDiff = { path: string; status: 'text' | 'binary' | 'folder' | 'gone'; lines: DiffLine[]; truncated: boolean }
 
 export type Question = { question: string; header: string; options: { label: string; description: string }[]; multiSelect: boolean }
 export type PendingRequest =
@@ -65,6 +68,7 @@ export type WwgEvent =
   | { type: 'patch'; key: string; patch: Partial<Omit<SessionView, 'key' | 'entries'>> }
   | { type: 'ops'; key: string; ops: EntryOp[] }
   | { type: 'delta'; key: string; text: string }
+  | { type: 'select'; key: string } // 알림을 눌렀을 때 그 세션을 화면에 연다
 
 export interface WwgApi {
   workspaces(): Promise<string[]>
@@ -82,5 +86,6 @@ export interface WwgApi {
   library(): Promise<LibraryItem[]>
   installLibrary(): Promise<LibraryItem[] | null> // 폴더 선택 창. 취소하면 null
   removeLibrary(name: string): Promise<LibraryItem[]>
+  diff(key: string, path: string): Promise<FileDiff> // 세션 폴더에서 변경된 파일 하나의 diff
   onEvent(cb: (e: WwgEvent) => void): () => void // 구독 해제 함수를 돌려준다
 }

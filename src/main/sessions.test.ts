@@ -274,3 +274,12 @@ test('라이브러리가 비어 있으면 옵션을 바꾸지 않는다', async 
   expect(options).not.toHaveProperty('mcpServers')
   expect(options).not.toHaveProperty('allowedTools')
 })
+
+test('describe는 알림에 쓸 제목과 폴더를 주고, 모르는 세션이면 null', async () => {
+  const { manager } = setup()
+  const { key } = await manager.open(DIR, null)
+  expect(manager.describe(key)).toEqual({ title: NEW_SESSION_TITLE, dir: DIR })
+  await manager.send(key, '화면 정리해줘')
+  expect(manager.describe(key)?.title).toBe('화면 정리해줘')
+  expect(manager.describe('nope')).toBeNull()
+})

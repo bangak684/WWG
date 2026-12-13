@@ -73,6 +73,8 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
           return
         }
         case 'user_message_chunk':
+          // 실시간으로 보낸 글은 화면이 이미 보여 준다. 에이전트가 되울려 보내도 지난 기록을 다시 받을 때만 항목으로 만든다
+          if (live()) return
           if (text) flush()
           userText += textOf(u.content)
           return
@@ -129,7 +131,9 @@ export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
       let sessionId = ''
       let live = false
       let closed = false
+      let finished = false // 입력이 끝나 스스로 프로세스를 닫는 중
       let dead: Error | null = null
+      let fatal: Error | null = null // 이 실행을 끝낸 오류. 다 읽은 뒤 던져서 세션을 '오류' 상태로 만든다
       let stderr = ''
       const sp = options.systemPrompt
       let intro = !options.resume && typeof sp === 'object' && !Array.isArray(sp) && sp.type === 'preset' ? (sp.append ?? '') : ''
@@ -155,14 +159,18 @@ export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
         for (const w of waiting.values()) w.reject(err)
         waiting.clear()
       }
+      // 이 실행을 오류로 끝낸다. 남은 응답 글을 먼저 내보낸다
+      const fail = (err: Error) => {
+        if (closed || finished || fatal) return
+        tr.flush()
+        fatal = err
+        out.end()
+      }
       // 프로세스가 죽으면 오류를 한 번 알리고 이 실행을 끝낸다. 다음 전송은 새 프로세스로 이어 한다
       const die = (err: Error) => {
         if (dead) return
         dead = err
-        if (!closed) {
-          tr.flush()
-          out.push(errorResult(err.message))
-        }
+        fail(err)
         out.end()
         failAll(err)
       }
@@ -255,14 +263,21 @@ export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
         }
       }
       void run()
-        .catch((err) => out.push(errorResult(`${err instanceof Error ? err.message : String(err)}\n터미널에서 \`${def.command}\`를 실행해 로그인과 설정을 확인하세요.`)))
+        .catch((err) => {
+          // 프로세스가 죽어서 난 오류면 die가 이미 알렸다
+          if (!dead) fail(new Error(`${err instanceof Error ? err.message : String(err)}\n터미널에서 \`${def.command}\`를 실행해 로그인과 설정을 확인하세요.`))
+        })
         .finally(() => {
+          finished = true
           out.end()
           proc.kill()
         })
 
       return {
-        [Symbol.asyncIterator]: () => out.iterable[Symbol.asyncIterator](),
+        async *[Symbol.asyncIterator]() {
+          yield* out.iterable
+          if (fatal && !closed) throw fatal
+        },
         interrupt: async () => {
           write({ method: 'session/cancel', params: { sessionId } })
           return undefined

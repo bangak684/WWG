@@ -89,3 +89,10 @@ test('titleOf는 목록에 있는 세션이면 목록의 제목을 쓴다', () =
 test('workspaces는 폴더 목록을 바꾼다', () => {
   expect(reducer(initialState, { type: 'workspaces', dirs: ['/a', '/b'] }).workspaces).toEqual(['/a', '/b'])
 })
+
+test('select 이벤트는 그 세션을 고르고, 모르는 세션이면 그대로 둔다', () => {
+  const s = withViews(view({ key: 'k1' }), view({ key: 'k2' }))
+  expect(s.selected).toBe('k2')
+  expect(reducer(s, { type: 'event', event: { type: 'select', key: 'k1' } }).selected).toBe('k1')
+  expect(reducer(s, { type: 'event', event: { type: 'select', key: 'nope' } })).toBe(s)
+})
