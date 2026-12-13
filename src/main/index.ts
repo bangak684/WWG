@@ -3,14 +3,17 @@ import { pathToFileURL } from 'node:url'
 import { getSessionMessages, listSessions, query } from '@anthropic-ai/claude-agent-sdk'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { isSafeExternalUrl } from '../shared/links'
-import { CLAUDE } from '../shared/types'
+import { CLAUDE, type WwgEvent } from '../shared/types'
 import { acpSdk } from './acp'
 import { createSessionIndex, loadAgents } from './agents'
 import { readGit } from './git'
 import { registerIpc } from './ipc'
+import { registerLaterIpc } from './ipc-later'
 import { packagedClaudePath } from './paths'
 import { SessionManager } from './sessions'
 import { loginShellEnv } from './shell-env'
+import { Scheduler } from './schedules'
+import { createWorktree, createWorktreeStore, git } from './worktrees'
 import { loadWorkspaces, saveWorkspaces } from './workspaces'
 
 const indexHtml = join(import.meta.dirname, '../renderer/index.html')
@@ -66,24 +69,54 @@ app.whenReady().then(async () => {
   let workspaces = loadWorkspaces(file)
   const agentDefs = loadAgents(join(app.getPath('userData'), 'agents.json'))
   const agentSessions = createSessionIndex(join(app.getPath('userData'), 'agent-sessions.json'))
+  const worktrees = createWorktreeStore(join(app.getPath('userData'), 'worktrees.json'))
+  const worktreeRoot = join(app.getPath('userData'), 'worktrees')
+  const send = (e: WwgEvent) => {
+    if (win && !win.isDestroyed()) win.webContents.send('wwg:event', e)
+  }
   const manager = new SessionManager({
     sdk: { query, listSessions, getSessionMessages },
     agents: Object.fromEntries(agentDefs.map((def) => [def.id, acpSdk(def, agentSessions)])),
     env: await loginShellEnv(),
-    emit: (e) => {
-      if (win && !win.isDestroyed()) win.webContents.send('wwg:event', e)
-    },
+    emit: send,
     readGit,
+    worktrees: {
+      list: (workspace) => worktrees.list(workspace),
+      create: async (workspace) => {
+        const rec = await createWorktree(workspace, { root: worktreeRoot, git, now: Date.now() })
+        worktrees.add(rec)
+        return rec
+      },
+    },
     ...(app.isPackaged ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}),
   })
 
+  const agentIds = [CLAUDE, ...agentDefs.map((def) => def.id)]
+  const scheduler = new Scheduler({
+    file: join(app.getPath('userData'), 'schedules.json'),
+    agents: agentIds,
+    workspaces: () => workspaces,
+    // 예약 실행도 권한은 평소처럼 묻는다. 묻는 동안 세션은 "승인" 뱃지를 달고 기다린다
+    fire: async (s) => {
+      const view = await manager.open(s.workspace, null, s.agent, { worktree: s.worktree })
+      send({ type: 'opened', view })
+      await manager.send(view.key, s.prompt)
+      return view.key
+    },
+    isActive: (key) => manager.isActive(key),
+    emit: (schedules) => send({ type: 'schedules', schedules }),
+  })
+  scheduler.load()
+  scheduler.start()
+
+  const handle = (channel: string, fn: (...args: unknown[]) => unknown) =>
+    ipcMain.handle(channel, (event, ...args) => {
+      // 우리 화면의 최상위 프레임에서 온 요청만 받는다
+      if (event.senderFrame !== win?.webContents.mainFrame || !event.senderFrame.url.startsWith(appUrl)) throw new Error('잘못된 요청')
+      return fn(...args)
+    })
   registerIpc({
-    handle: (channel, fn) =>
-      ipcMain.handle(channel, (event, ...args) => {
-        // 우리 화면의 최상위 프레임에서 온 요청만 받는다
-        if (event.senderFrame !== win?.webContents.mainFrame || !event.senderFrame.url.startsWith(appUrl)) throw new Error('잘못된 요청')
-        return fn(...args)
-      }),
+    handle,
     manager,
     agents: [{ id: CLAUDE, name: 'Claude' }, ...agentDefs.map(({ id, name }) => ({ id, name }))],
     getWorkspaces: () => workspaces,
@@ -98,11 +131,13 @@ app.whenReady().then(async () => {
     },
     confirm: (message) => ask(message, '계속'),
   })
+  registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, git, confirm: (message) => ask(message, '지우기') })
 
   app.on('before-quit', (event) => {
     const active = manager.activeCount()
     if (quitting === 'yes' || active === 0) {
       quitting = 'yes'
+      scheduler.stop()
       void manager.closeAll() // 대기 중인 요청을 풀고 SDK 프로세스를 닫는다
       return
     }

@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { CLAUDE, type AgentChoice, type SessionState } from '../../shared/types'
+import { CLAUDE, type AgentChoice, type OpenOptions, type Schedule, type SessionState } from '../../shared/types'
+import { FolderSchedules } from './Schedules'
 import { LIST_PAGE, rowsFor, type AppState, type Row } from './store'
 
 export const STATE_LABEL: Record<SessionState, string> = { running: '실행 중', requires_action: '응답 대기', idle: '대기', error: '오류' }
@@ -9,14 +10,17 @@ export function StateDot({ state }: { state: SessionState }) {
 }
 
 type Handlers = {
-  onOpen: (dir: string, sessionId: string | null, agent?: string) => void
+  onOpen: (dir: string, sessionId: string | null, agent?: string, options?: OpenOptions) => void
   onSelect: (key: string) => void
   onAddWorkspace: () => void
   onRemoveWorkspace: (dir: string) => void
+  run: (work: Promise<unknown>) => void
 }
 
-function Folder({ dir, rows, selected, agents, onOpen, onSelect, onRemoveWorkspace }: { dir: string; rows: Row[]; selected: string | null; agents: AgentChoice[] } & Handlers) {
+function Folder({ dir, rows, selected, agents, schedules, onOpen, onSelect, onRemoveWorkspace, run }: { dir: string; rows: Row[]; selected: string | null; agents: AgentChoice[]; schedules: Schedule[] } & Handlers) {
   const [all, setAll] = useState(false)
+  const [worktree, setWorktree] = useState(false)
+  const options = worktree ? { worktree: true } : undefined
   const shown = all ? rows : rows.slice(0, LIST_PAGE)
   const name = dir.split('/').filter(Boolean).at(-1) ?? dir
   const others = agents.filter((a) => a.id !== CLAUDE)
@@ -38,6 +42,7 @@ function Folder({ dir, rows, selected, agents, onOpen, onSelect, onRemoveWorkspa
               <StateDot state={row.state} />
               <span className="row-title">{row.title}</span>
               {row.agent !== CLAUDE && <span className="row-agent">{agents.find((a) => a.id === row.agent)?.name ?? row.agent}</span>}
+              {row.worktree && <span className="row-agent" title={`워크트리 ${row.worktree}`}>⑂</span>}
               {row.needsAnswer && <span className="badge">승인</span>}
             </button>
           </li>
@@ -45,15 +50,19 @@ function Folder({ dir, rows, selected, agents, onOpen, onSelect, onRemoveWorkspa
       </ul>
       {rows.length > shown.length && <button className="quiet" onClick={() => setAll(true)}>더 보기 ({rows.length - shown.length})</button>}
       <div className="new-session">
-        <button className="quiet" onClick={() => onOpen(dir, null)}>+ 새 세션</button>
+        <button className="quiet" onClick={() => onOpen(dir, null, undefined, options)}>+ 새 세션</button>
         {others.length > 0 && (
           // 고르면 바로 그 에이전트로 새 세션을 연다. 값은 늘 빈 칸으로 돌아온다
-          <select className="quiet" aria-label={`${name}에서 다른 에이전트로 새 세션`} value="" onChange={(e) => e.target.value && onOpen(dir, null, e.target.value)}>
+          <select className="quiet" aria-label={`${name}에서 다른 에이전트로 새 세션`} value="" onChange={(e) => e.target.value && onOpen(dir, null, e.target.value, options)}>
             <option value="">다른 에이전트</option>
             {others.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
           </select>
         )}
+        <label className="worktree-toggle" title="새 세션을 새 브랜치의 git 워크트리에서 연다. 같은 폴더의 다른 세션과 파일이 겹치지 않는다">
+          <input type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />워크트리
+        </label>
       </div>
+      <FolderSchedules dir={dir} schedules={schedules} agents={agents} run={run} />
     </section>
   )
 }
@@ -64,7 +73,7 @@ export function SessionList({ state, notice, agents, ...handlers }: { state: App
       {notice && <p className="notice" role="alert">{notice}</p>}
       {state.workspaces.length === 0 && <p className="hint">폴더를 추가하면 그 폴더의 세션이 여기에 나옵니다.</p>}
       {state.workspaces.map((dir) => (
-        <Folder key={dir} dir={dir} rows={rowsFor(state, dir)} selected={state.selected} agents={agents} {...handlers} />
+        <Folder key={dir} dir={dir} rows={rowsFor(state, dir)} selected={state.selected} agents={agents} schedules={state.schedules ?? []} {...handlers} />
       ))}
       <div className="list-foot">
         <button className="quiet" onClick={handlers.onAddWorkspace}>+ 폴더 추가</button>

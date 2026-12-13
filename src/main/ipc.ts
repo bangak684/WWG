@@ -1,6 +1,6 @@
 import type { AgentChoice } from '../shared/types'
 import type { SessionManager } from './sessions'
-import { isAnswer, isMode } from './validate'
+import { isAnswer, isMode, isOpenOptions } from './validate'
 import { addWorkspace, removeWorkspace } from './workspaces'
 
 export const CONFIRM_EXTERNAL = '다른 곳에서 사용 중일 수 있습니다. 계속할까요?'
@@ -38,9 +38,13 @@ export function registerIpc(deps: {
   })
   on('sessions', async (dir) => manager.list(workspace(dir)))
   on('agents', async () => deps.agents)
-  on('open', async (dir, sessionId, agent) => {
+  on('open', async (dir, sessionId, agent, options) => {
     const d = workspace(dir)
-    if (sessionId === null) return manager.open(d, null, agent === undefined ? undefined : deps.agents.some((a) => a.id === agent) ? (agent as string) : bad())
+    if (sessionId === null) {
+      const ag = agent === undefined ? undefined : deps.agents.some((a) => a.id === agent) ? (agent as string) : bad()
+      if (!isOpenOptions(options)) bad()
+      return options === undefined ? manager.open(d, null, ag) : manager.open(d, null, ag, options)
+    }
     // Claude의 세션 id는 UUID다. 다른 에이전트의 id는 모양이 제각각이라 목록에 나온 것만 받는다
     const id = str(sessionId)
     return manager.open(d, SESSION_ID.test(id) || manager.knows(id) ? id : bad())

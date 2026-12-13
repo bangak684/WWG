@@ -3,9 +3,10 @@ import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/c
 import { applyOps, toOps, type RawMessage } from '../shared/entries'
 import { deriveState, summarize } from '../shared/summarize'
 import { applyTaskMessage } from '../shared/tasks'
-import { CLAUDE, type Entry, type EntryOp, type GitInfo, type ModelChoice, type PermissionModeChoice, type RequestAnswer, type SessionMeta, type SessionView, type WwgEvent } from '../shared/types'
+import { CLAUDE, type Entry, type EntryOp, type GitInfo, type ModelChoice, type OpenOptions, type PermissionModeChoice, type RequestAnswer, type SessionMeta, type SessionView, type WorktreeRef, type WwgEvent } from '../shared/types'
 import { PendingRequests } from './permissions'
 import { createQueue } from './queue'
+import type { WorktreeRecord } from './worktrees'
 
 // 세션 관리가 실제로 쓰는 만큼만 적는다. Claude SDK가 그대로 맞고, ACP 에이전트는 acp.ts의 어댑터가 이 모양을 만든다
 export type AgentRun = AsyncIterable<SDKMessage> & Pick<Query, 'interrupt' | 'supportedModels' | 'setModel' | 'setPermissionMode' | 'getContextUsage' | 'close'>
@@ -42,6 +43,7 @@ type Deps = {
   emit: (e: WwgEvent) => void
   readGit: (dir: string) => Promise<GitInfo>
   claudePath?: string // 패키징된 앱에서만 넘긴다
+  worktrees?: { list: (workspace: string) => WorktreeRecord[]; create: (workspace: string) => Promise<WorktreeRecord> }
   now?: () => number
 }
 
@@ -59,16 +61,19 @@ export class SessionManager {
   }
 
   async list(dir: string): Promise<SessionMeta[]> {
+    // WWG가 만든 워크트리의 세션은 그 워크트리 폴더를 cwd로 이어 하므로 따로 읽어 이 작업공간 아래에 묶는다
+    const places: Array<{ cwd: string; worktree?: WorktreeRef }> = [{ cwd: dir }, ...(this.deps.worktrees?.list(dir) ?? []).map((r) => ({ cwd: r.cwd, worktree: { path: r.path, branch: r.branch } }))]
+    const agents = [CLAUDE, ...Object.keys(this.deps.agents ?? {})]
     const lists = await Promise.all(
-      [CLAUDE, ...Object.keys(this.deps.agents ?? {})].map(async (agent): Promise<SessionMeta[]> => {
+      places.flatMap(({ cwd, worktree }) => agents.map(async (agent): Promise<SessionMeta[]> => {
         try {
-          // 워크트리의 세션은 이 폴더를 cwd로 이어 할 수 없어서 뺀다
-          const infos = await this.sdkOf(agent).listSessions({ dir, limit: 200, includeWorktrees: false })
-          return infos.map((info) => ({ sessionId: info.sessionId, dir, title: info.summary || info.firstPrompt || '(제목 없음)', lastModified: info.lastModified, agent }))
+          // 다른 도구가 만든 워크트리의 세션은 이 폴더를 cwd로 이어 할 수 없어서 뺀다
+          const infos = await this.sdkOf(agent).listSessions({ dir: cwd, limit: 200, includeWorktrees: false })
+          return infos.map((info) => ({ sessionId: info.sessionId, dir: cwd, title: info.summary || info.firstPrompt || '(제목 없음)', lastModified: info.lastModified, agent, ...(worktree ? { worktree } : {}) }))
         } catch {
           return []
         }
-      }),
+      })),
     )
     // 에이전트가 하나뿐이면 SDK가 준 순서 그대로다
     const metas = lists.length === 1 ? lists[0] : lists.flat().sort((a, b) => b.lastModified - a.lastModified)
@@ -82,17 +87,21 @@ export class SessionManager {
   }
 
   // agent는 새 세션에만 쓴다. 지난 세션의 에이전트는 목록이 안다
-  async open(dir: string, sessionId: string | null, agent: string = CLAUDE): Promise<SessionView> {
+  async open(dir: string, sessionId: string | null, agent: string = CLAUDE, options: OpenOptions = {}): Promise<SessionView> {
     if (sessionId === null) {
       this.sdkOf(agent)
-      return this.create(`new:${randomUUID()}`, dir, null, NEW_SESSION_TITLE, [], await this.deps.readGit(dir), 0, agent).view
+      if (!options.worktree) return this.create(`new:${randomUUID()}`, dir, null, NEW_SESSION_TITLE, [], await this.deps.readGit(dir), 0, agent).view
+      if (!this.deps.worktrees) throw new Error('워크트리를 쓸 수 없습니다')
+      const rec = await this.deps.worktrees.create(dir)
+      const worktree = { path: rec.path, branch: rec.branch }
+      return this.create(`new:${randomUUID()}`, rec.cwd, null, NEW_SESSION_TITLE, [], await this.deps.readGit(rec.cwd), 0, agent, { workspace: dir, worktree }).view
     }
     // 세션 하나에 화면 상태 하나, 실행 하나
     const existing = [...this.sessions.values()].find((s) => s.view.sessionId === sessionId)
     if (existing) return existing.view
     let loading = this.loading.get(sessionId)
     if (!loading) {
-      loading = this.load(dir, sessionId, this.metas.get(sessionId)?.agent ?? CLAUDE).finally(() => this.loading.delete(sessionId))
+      loading = this.load(dir, sessionId, this.metas.get(sessionId)).finally(() => this.loading.delete(sessionId))
       this.loading.set(sessionId, loading)
     }
     return loading
@@ -150,6 +159,37 @@ export class SessionManager {
     this.patch(s, { permissionMode: mode })
   }
 
+  isActive(key: string): boolean {
+    const state = this.sessions.get(key)?.view.state
+    return state === 'running' || state === 'requires_action'
+  }
+
+  worktreeOf(key: string): WorktreeRef | null {
+    return this.get(key).view.worktree ?? null
+  }
+
+  // 그 워크트리에서 응답을 기다리거나 실행 중인 세션이 있는가
+  busyIn(path: string): boolean {
+    return [...this.sessions.values()].some((s) => s.view.worktree?.path === path && this.isActive(s.view.key))
+  }
+
+  // 워크트리를 지우기 전에 그 안의 세션을 닫고 화면에서도 뺀다
+  async dropWorktree(path: string): Promise<void> {
+    for (const s of [...this.sessions.values()]) {
+      if (s.view.worktree?.path !== path) continue
+      const run = s.run
+      s.run = null
+      if (run) {
+        run.pending.cancelAll()
+        run.queue.end()
+        run.query.close()
+      }
+      this.sessions.delete(s.view.key)
+      if (s.view.sessionId) this.metas.delete(s.view.sessionId)
+      this.deps.emit({ type: 'gone', key: s.view.key })
+    }
+  }
+
   activeCount(): number {
     return [...this.sessions.values()].filter((s) => s.view.state === 'running' || s.view.state === 'requires_action').length
   }
@@ -181,18 +221,20 @@ export class SessionManager {
     return s
   }
 
-  private create(key: string, dir: string, sessionId: string | null, title: string, entries: Entry[], git: GitInfo, seq: number, agent: string): Session {
-    const view: SessionView = { key, sessionId, agent, dir, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null }
+  private create(key: string, dir: string, sessionId: string | null, title: string, entries: Entry[], git: GitInfo, seq: number, agent: string, place?: { workspace: string; worktree: WorktreeRef }): Session {
+    const view: SessionView = { key, sessionId, agent, dir, ...place, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null }
     const s: Session = { view, run: null, sdkState: null, errored: false, started: false, startMode: null, seq, sawContext: false }
     this.sessions.set(key, s)
     return s
   }
 
-  private async load(dir: string, sessionId: string, agent: string): Promise<SessionView> {
+  private async load(workspace: string, sessionId: string, meta: SessionMeta | undefined): Promise<SessionView> {
+    const agent = meta?.agent ?? CLAUDE
+    const dir = meta?.dir ?? workspace // 워크트리 세션은 워크트리 안에서 이어 한다
     const [messages, git] = await Promise.all([this.sdkOf(agent).getSessionMessages(sessionId, { dir }).catch(() => []), this.deps.readGit(dir)])
     const entries = applyOps([], messages.flatMap((m, i) => toOps(m, i)))
-    const title = this.metas.get(sessionId)?.title ?? summarize(entries).goal?.slice(0, 60) ?? NEW_SESSION_TITLE
-    const s = this.create(sessionId, dir, sessionId, title, entries, git, messages.length, agent)
+    const title = meta?.title ?? summarize(entries).goal?.slice(0, 60) ?? NEW_SESSION_TITLE
+    const s = this.create(sessionId, dir, sessionId, title, entries, git, messages.length, agent, meta?.worktree ? { workspace, worktree: meta.worktree } : undefined)
     if (agent !== CLAUDE) this.start(s) // ACP 에이전트는 기록을 파일로 읽을 수 없고, 띄우면 지난 대화를 다시 보내 준다
     return s.view
   }

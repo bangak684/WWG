@@ -17,6 +17,12 @@ const api: WwgApi = {
   models: call('models'),
   setModel: call('setModel'),
   setPermissionMode: call('setPermissionMode'),
+  removeWorktree: call('removeWorktree'),
+  schedules: call('schedules'),
+  addSchedule: call('addSchedule'),
+  removeSchedule: call('removeSchedule'),
+  setScheduleEnabled: call('setScheduleEnabled'),
+  runScheduleNow: call('runScheduleNow'),
   onEvent: (cb) => {
     const listener = (_event: unknown, e: WwgEvent) => cb(e)
     ipcRenderer.on('wwg:event', listener)
