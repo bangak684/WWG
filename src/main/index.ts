@@ -13,6 +13,7 @@ const indexHtml = join(import.meta.dirname, '../renderer/index.html')
 const appUrl = process.env.ELECTRON_RENDERER_URL ?? pathToFileURL(indexHtml).href
 
 let win: BrowserWindow | null = null
+let quitting: 'no' | 'asking' | 'yes' = 'no'
 
 function createWindow(): void {
   win = new BrowserWindow({
@@ -35,11 +36,25 @@ function createWindow(): void {
   win.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith(appUrl)) event.preventDefault()
   })
+  // 창을 닫아도 세션은 계속 돈다. 화면 상태를 잃지 않게 닫지 않고 숨긴다
+  win.on('close', (event) => {
+    if (quitting === 'yes') return
+    event.preventDefault()
+    win?.hide()
+  })
   win.on('closed', () => {
     win = null
   })
   if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void win.loadFile(indexHtml)
+}
+
+// 창에 붙인 시트로 묻는다. 창 없이 띄우면 macOS에서는 답할 때까지 메인 스레드가 멈춰 모든 세션이 선다
+async function ask(message: string, yes: string): Promise<boolean> {
+  const options = { type: 'warning' as const, message, buttons: [yes, '취소'], defaultId: 1, cancelId: 1 }
+  win?.show()
+  const { response } = await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options))
+  return response === 0
 }
 
 app.whenReady().then(async () => {
@@ -68,25 +83,26 @@ app.whenReady().then(async () => {
       saveWorkspaces(file, dirs)
     },
     pickFolder: async () => {
-      const result = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
+      const options = { properties: ['openDirectory', 'createDirectory'] as Array<'openDirectory' | 'createDirectory'> }
+      const result = await (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options))
       return result.canceled ? null : (result.filePaths[0] ?? null)
     },
-    confirm: async (message) => (await dialog.showMessageBox({ type: 'warning', message, buttons: ['계속', '취소'], defaultId: 1, cancelId: 1 })).response === 0,
+    confirm: (message) => ask(message, '계속'),
   })
 
-  let quitting: 'no' | 'asking' | 'yes' = 'no'
   app.on('before-quit', (event) => {
     const active = manager.activeCount()
     if (quitting === 'yes' || active === 0) {
+      quitting = 'yes'
       void manager.closeAll() // 대기 중인 요청을 풀고 SDK 프로세스를 닫는다
       return
     }
     event.preventDefault()
     if (quitting === 'asking') return
     quitting = 'asking'
-    void dialog.showMessageBox({ type: 'warning', message: `실행 중인 세션이 ${active}개 있습니다. 종료하면 중단됩니다.`, buttons: ['종료', '취소'], defaultId: 1, cancelId: 1 }).then(async ({ response }) => {
-      quitting = response === 0 ? 'yes' : 'no'
-      if (quitting !== 'yes') return
+    void ask(`실행 중인 세션이 ${active}개 있습니다. 종료하면 중단됩니다.`, '종료').then(async (yes) => {
+      quitting = yes ? 'yes' : 'no'
+      if (!yes) return
       await manager.closeAll()
       app.quit()
     })
@@ -94,7 +110,8 @@ app.whenReady().then(async () => {
 
   createWindow()
   app.on('activate', () => {
-    if (!win) createWindow()
+    if (win) win.show()
+    else createWindow()
   })
 })
 
