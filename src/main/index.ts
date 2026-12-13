@@ -5,6 +5,7 @@ import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electr
 import { isSafeExternalUrl } from '../shared/links'
 import { CLAUDE } from '../shared/types'
 import { acpSdk } from './acp'
+import { createClaudeReviewer, setApprovalLog } from './approval'
 import { createSessionIndex, loadAgents } from './agents'
 import { readDiff } from './diff'
 import { readGit } from './git'
@@ -14,6 +15,7 @@ import { LIBRARY_TOOLS, libraryServer } from './library-mcp'
 import { Notifier, type Notice } from './notify'
 import { packagedClaudePath } from './paths'
 import { SessionManager } from './sessions'
+import { subagentServer } from './subagent'
 import { loginShellEnv } from './shell-env'
 import { loadWorkspaces, saveWorkspaces } from './workspaces'
 
@@ -88,6 +90,8 @@ function showNotice(notice: Notice): void {
 app.whenReady().then(async () => {
   const file = join(app.getPath('userData'), 'workspaces.json')
   let workspaces = loadWorkspaces(file)
+  // WWG가 대신 답한 권한 요청을 한 줄씩 남긴다. 대화의 도구 결과 앞에도 [자동 허용: …]으로 보인다
+  setApprovalLog(join(app.getPath('userData'), 'auto-approvals.jsonl'))
   const agentDefs = loadAgents(join(app.getPath('userData'), 'agents.json'))
   const agentSessions = createSessionIndex(join(app.getPath('userData'), 'agent-sessions.json'))
   const library = createLibrary(join(app.getPath('userData'), 'library'))
@@ -112,6 +116,11 @@ app.whenReady().then(async () => {
       if (win && !win.isDestroyed()) win.webContents.send('wwg:event', e)
     },
     readGit,
+    // subagent가 켜진 에이전트를 Claude 세션의 하위 에이전트 도구(mcp__<id>__delegate)로 붙인다. 권한 요청은 AI가 검토한다
+    subagents: ({ dir, ask, env }) => {
+      const review = createClaudeReviewer(query, { env, ...(app.isPackaged ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}) })
+      return Object.fromEntries(agentDefs.filter((def) => def.subagent).map((def) => [def.id, subagentServer({ def, index: agentSessions, cwd: dir, env, review, ask })]))
+    },
     ...(app.isPackaged ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}),
   })
 
@@ -123,7 +132,8 @@ app.whenReady().then(async () => {
         return fn(...args)
       }),
     manager,
-    agents: [{ id: CLAUDE, name: 'Claude' }, ...agentDefs.map(({ id, name }) => ({ id, name }))],
+    // 자동 허용이 켜진 에이전트는 이름 옆에 보인다
+    agents: [{ id: CLAUDE, name: 'Claude' }, ...agentDefs.map(({ id, name, approval }) => ({ id, name: approval === 'auto' ? `${name} · 자동 허용` : name }))],
     getWorkspaces: () => workspaces,
     setWorkspaces: (dirs) => {
       workspaces = dirs

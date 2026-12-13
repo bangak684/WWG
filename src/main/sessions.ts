@@ -47,6 +47,8 @@ type Deps = {
   emit: (e: WwgEvent) => void
   readGit: (dir: string) => Promise<GitInfo>
   claudePath?: string // 패키징된 앱에서만 넘긴다
+  // Claude 세션에 붙이는 하위 에이전트 도구. ask는 이 세션의 권한 카드로 묻는다
+  subagents?: (ctx: { dir: string; env: Record<string, string>; ask: PendingRequests['ask'] }) => Options['mcpServers']
   now?: () => number
 }
 
@@ -230,6 +232,8 @@ export class SessionManager {
     if (library.mcpServers) options.mcpServers = library.mcpServers
     if (library.allowedTools?.length) options.allowedTools = library.allowedTools
     if (s.startMode) options.permissionMode = s.startMode
+    const subagents = s.view.agent === CLAUDE ? this.deps.subagents?.({ dir: s.view.dir, env: options.env as Record<string, string>, ask: (n, i, o) => pending.ask(n, i, o) }) : undefined
+    if (subagents && Object.keys(subagents).length) options.mcpServers = { ...options.mcpServers, ...subagents }
     if (this.deps.claudePath) options.pathToClaudeCodeExecutable = this.deps.claudePath
     // 프로세스가 죽은 뒤 다시 띄우는 경우다. 처음 열 때(load)는 대화가 비어 있어서 다시 받은 기록을 그대로 쓴다
     const replaying = s.view.agent !== CLAUDE && options.resume !== undefined && s.view.entries.length > 0
