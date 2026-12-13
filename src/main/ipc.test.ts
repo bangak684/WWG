@@ -195,3 +195,13 @@ test('diff는 세션의 폴더에서 읽고, 문자열이 아니거나 모르는
   await call('wwg:diff', 'k', 'a.txt')
   expect(readDiff).toHaveBeenCalledWith('/a', 'a.txt')
 })
+
+test('이미지 목록은 모양이 맞을 때만 넘긴다', async () => {
+  const { call, manager } = setup()
+  await expect(call('wwg:send', 'k', '봐줘', [{ mediaType: 'text/html', data: 'aGk=' }])).rejects.toThrow('잘못된 요청')
+  await expect(call('wwg:send', 'k', '봐줘', 'x')).rejects.toThrow('잘못된 요청')
+  expect(manager.send).not.toHaveBeenCalled()
+  const images = [{ mediaType: 'image/png', data: 'aGk=' }]
+  expect(await call('wwg:send', 'k', '봐줘', images)).toBe(true)
+  expect(manager.send).toHaveBeenLastCalledWith('k', '봐줘', images)
+})

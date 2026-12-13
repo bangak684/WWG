@@ -1,7 +1,8 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { Entry, SessionView } from '../../shared/types'
+import { imageProblem, type ImageInput } from '../../shared/attachments'
+import { CLAUDE, type Entry, type SessionView } from '../../shared/types'
 import { clip, errorText, groupTurns, shouldSend, toolSummary, workSummary } from './chatLogic'
 import { RequestCard } from './RequestCard'
 import { STATE_LABEL, StateDot } from './SessionList'
@@ -43,7 +44,12 @@ function ToolEntry({ entry }: { entry: Extract<Entry, { kind: 'tool' }> }) {
 const EntryView = memo(function EntryView({ entry }: { entry: Entry }) {
   switch (entry.kind) {
     case 'user':
-      return <div className="msg msg-user">{entry.text}</div>
+      return (
+        <div className="msg msg-user">
+          {entry.text}
+          {entry.images ? <span className="msg-images">이미지 {entry.images}장</span> : null}
+        </div>
+      )
     case 'assistant':
       return <Prose text={entry.text} />
     case 'tool':
@@ -103,18 +109,63 @@ function Thread({ view }: { view: SessionView }) {
   )
 }
 
+type Attached = ImageInput & { id: number; name: string }
+
+// 파일을 base64로 읽는다. data URL의 머리말은 뗀다
+const readBase64 = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ''))
+    reader.onerror = () => reject(new Error('파일을 읽지 못했습니다.'))
+    reader.readAsDataURL(file)
+  })
+
 function Composer({ view }: { view: SessionView }) {
   const [text, setText] = useState('')
+  const [images, setImages] = useState<Attached[]>([])
   const [error, setError] = useState<string | null>(null)
   const busy = useRef(false)
+  const nextId = useRef(0)
   const active = view.state === 'running' || view.state === 'requires_action'
 
+  // 이미지는 메시지에 붙이고, 그 밖의 파일은 경로를 글에 넣는다(에이전트가 그 경로를 읽는다)
+  const attach = async (files: File[]) => {
+    setError(null)
+    let count = images.length
+    const paths: string[] = []
+    for (const file of files) {
+      if (!file.type.startsWith('image/')) {
+        const path = window.wwg.pathForFile(file)
+        if (path) paths.push(path)
+        continue
+      }
+      const problem = view.agent !== CLAUDE ? '이미지는 Claude 세션에서만 보낼 수 있습니다.' : imageProblem(file, count)
+      if (problem) {
+        setError(problem)
+        continue
+      }
+      count++
+      try {
+        const data = await readBase64(file)
+        setImages((list) => [...list, { id: nextId.current++, name: file.name || '이미지', mediaType: file.type, data }])
+      } catch (err) {
+        setError(errorText(err))
+      }
+    }
+    if (paths.length) setText((t) => [t.trimEnd(), ...paths].filter(Boolean).join(' ') + ' ')
+  }
+
   const submit = async () => {
-    if (!text.trim() || busy.current) return
+    if ((!text.trim() && !images.length) || busy.current) return
     busy.current = true
     setError(null)
     try {
-      if (await window.wwg.send(view.key, text)) setText('') // 확인 창에서 취소하면 쓴 글을 남긴다
+      const sent = images.length ? await window.wwg.send(view.key, text, images.map(({ mediaType, data }) => ({ mediaType, data }))) : await window.wwg.send(view.key, text)
+      // 확인 창에서 취소하면 쓴 글과 붙인 이미지를 남긴다
+      if (sent) {
+        setText('')
+        setImages([])
+      }
     } catch (err) {
       setError(errorText(err))
     } finally {
@@ -129,15 +180,39 @@ function Composer({ view }: { view: SessionView }) {
         e.preventDefault()
         void submit()
       }}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) e.preventDefault()
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files.length) return
+        e.preventDefault()
+        void attach([...e.dataTransfer.files])
+      }}
     >
       {error && <p className="notice" role="alert">{error}</p>}
+      {images.length > 0 && (
+        <ul className="attached" aria-label="붙인 이미지">
+          {images.map((img) => (
+            <li key={img.id}>
+              <img src={`data:${img.mediaType};base64,${img.data}`} alt={img.name} />
+              <button type="button" className="icon-button" aria-label={`${img.name} 빼기`} onClick={() => setImages((list) => list.filter((i) => i !== img))}>×</button>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="composer-row">
         <textarea
           aria-label="메시지"
-          placeholder="메시지 입력 (Enter 전송, Shift+Enter 줄바꿈)"
+          placeholder="메시지 입력 (Enter 전송, Shift+Enter 줄바꿈, 이미지 붙여넣기)"
           rows={1}
           value={text}
           onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => {
+            // 글 붙여넣기는 그대로 두고, 클립보드에 파일(스크린샷)이 있을 때만 가로챈다
+            if (!e.clipboardData.files.length) return
+            e.preventDefault()
+            void attach([...e.clipboardData.files])
+          }}
           onKeyDown={(e) => {
             if (!shouldSend(e.nativeEvent)) return
             e.preventDefault()
@@ -149,7 +224,7 @@ function Composer({ view }: { view: SessionView }) {
             중단<kbd>⌘.</kbd>
           </button>
         )}
-        <button type="submit" className="button button-primary" disabled={!text.trim()}>보내기</button>
+        <button type="submit" className="button button-primary" disabled={!text.trim() && !images.length}>보내기</button>
       </div>
     </form>
   )

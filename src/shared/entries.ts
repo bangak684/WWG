@@ -43,7 +43,8 @@ export function toOps(raw: RawMessage, seq: number): EntryOp[] {
     if (!Array.isArray(content)) return []
     const ops: EntryOp[] = []
     const text = joinText(content)
-    if (!hidden && text.trim()) ops.push({ op: 'add', entry: { kind: 'user', id, text } })
+    const images = content.filter((b) => isBlock(b) && b.type === 'image').length
+    if (!hidden && (text.trim() || images)) ops.push({ op: 'add', entry: { kind: 'user', id, text, ...(images ? { images } : {}) } })
     for (const b of content) {
       if (!isBlock(b) || b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') continue
       const result = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? joinText(b.content) : ''

@@ -1,3 +1,4 @@
+import type { ImageInput } from './attachments'
 import type { ProviderInput, ProviderState } from './providers'
 import type { Usage, UsageReport } from './usage'
 
@@ -5,7 +6,7 @@ export type SessionState = 'running' | 'requires_action' | 'idle' | 'error'
 export type PermissionModeChoice = 'default' | 'acceptEdits' | 'plan' | 'auto'
 
 export type Entry =
-  | { kind: 'user'; id: string; text: string }
+  | { kind: 'user'; id: string; text: string; images?: number } // images: 함께 보낸 이미지 장수
   | { kind: 'assistant'; id: string; text: string }
   | { kind: 'tool'; id: string; name: string; input: unknown; result?: string; isError?: boolean }
   | { kind: 'error'; id: string; text: string }
@@ -100,7 +101,8 @@ export interface WwgApi {
   sessions(dir: string): Promise<SessionMeta[]>
   agents(): Promise<AgentChoice[]> // 첫 항목이 Claude
   open(dir: string, sessionId: string | null, agent?: string, options?: OpenOptions): Promise<SessionView> // agent와 options는 새 세션에만 쓴다
-  send(key: string, text: string): Promise<boolean> // 확인 창에서 취소하면 false
+  send(key: string, text: string, images?: ImageInput[]): Promise<boolean> // 확인 창에서 취소하면 false. 이미지는 Claude 세션만 받는다
+  pathForFile(file: File): string // 끌어 놓은 파일의 경로. 메인 프로세스를 거치지 않는다
   interrupt(key: string): Promise<void>
   answer(key: string, requestId: string, answer: RequestAnswer): Promise<void>
   removeAllowRule(key: string, ruleId: string): Promise<void> // 그 세션의 폴더와 에이전트에 있는 규칙만 지운다

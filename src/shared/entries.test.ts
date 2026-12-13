@@ -60,3 +60,9 @@ test('applyOps는 같은 id를 교체하고 입력을 바꾸지 않는다', () =
   expect(after).toEqual([{ kind: 'user', id: 'u1', text: '새' }])
   expect(before[0].text).toBe('옛')
 })
+
+test('사용자 글의 이미지는 장수로 남긴다. 글 없이 이미지만 보낸 것도 항목이 된다', () => {
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGk=' } }
+  expect(toOps({ type: 'user', uuid: 'u1', message: { role: 'user', content: [image, image, { type: 'text', text: '이 화면 봐줘' }] } }, 0)).toEqual([{ op: 'add', entry: { kind: 'user', id: 'u1', text: '이 화면 봐줘', images: 2 } }])
+  expect(toOps({ type: 'user', uuid: 'u2', message: { role: 'user', content: [image] } }, 0)).toEqual([{ op: 'add', entry: { kind: 'user', id: 'u2', text: '', images: 1 } }])
+})
