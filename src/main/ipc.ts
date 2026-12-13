@@ -1,4 +1,4 @@
-import type { AgentChoice } from '../shared/types'
+import type { AgentChoice, FileDiff } from '../shared/types'
 import type { SessionManager } from './sessions'
 import { isAnswer, isMode } from './validate'
 import { addWorkspace, removeWorkspace } from './workspaces'
@@ -15,12 +15,13 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 // 화면에서 온 값은 믿지 않는다. 모든 핸들러가 자료형을 먼저 검사한다.
 export function registerIpc(deps: {
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void // ipcMain.handle에서 event 인자를 뗀 것
-  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'models' | 'setModel' | 'setPermissionMode'>
+  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'models' | 'setModel' | 'setPermissionMode' | 'dirOf'>
   agents: AgentChoice[] // 새 세션에 고를 수 있는 에이전트. 첫 항목이 Claude
   getWorkspaces: () => string[]
   setWorkspaces: (dirs: string[]) => void
   pickFolder: () => Promise<string | null>
   confirm: (message: string) => Promise<boolean>
+  readDiff: (dir: string, path: string) => Promise<FileDiff> // 경로가 변경 목록에 있는지는 readDiff가 확인한다
 }): void {
   const { manager } = deps
   const on = (name: string, fn: (...args: unknown[]) => Promise<unknown>) => deps.handle(`wwg:${name}`, fn)
@@ -57,4 +58,5 @@ export function registerIpc(deps: {
   on('models', async (key) => manager.models(str(key)))
   on('setModel', async (key, model) => manager.setModel(str(key), str(model)))
   on('setPermissionMode', async (key, mode) => manager.setPermissionMode(str(key), isMode(mode) ? mode : bad()))
+  on('diff', async (key, path) => deps.readDiff(manager.dirOf(str(key)), str(path)))
 }

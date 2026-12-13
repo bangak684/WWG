@@ -6,6 +6,7 @@ import { isSafeExternalUrl } from '../shared/links'
 import { CLAUDE } from '../shared/types'
 import { acpSdk } from './acp'
 import { createSessionIndex, loadAgents } from './agents'
+import { readDiff } from './diff'
 import { readGit } from './git'
 import { registerIpc } from './ipc'
 import { packagedClaudePath } from './paths'
@@ -97,6 +98,7 @@ app.whenReady().then(async () => {
       return result.canceled ? null : (result.filePaths[0] ?? null)
     },
     confirm: (message) => ask(message, '계속'),
+    readDiff,
   })
 
   app.on('before-quit', (event) => {
