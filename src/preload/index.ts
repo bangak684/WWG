@@ -1,1 +1,28 @@
-export {}
+import { contextBridge, ipcRenderer } from 'electron'
+import type { WwgApi, WwgEvent } from '../shared/types'
+
+const call = (name: string) => (...args: unknown[]) => ipcRenderer.invoke(`wwg:${name}`, ...args)
+
+// 화면에는 이 메서드들만 내준다. ipcRenderer 자체는 내주지 않는다.
+const api: WwgApi = {
+  workspaces: call('workspaces'),
+  addWorkspace: call('addWorkspace'),
+  removeWorkspace: call('removeWorkspace'),
+  sessions: call('sessions'),
+  open: call('open'),
+  send: call('send'),
+  interrupt: call('interrupt'),
+  answer: call('answer'),
+  models: call('models'),
+  setModel: call('setModel'),
+  setPermissionMode: call('setPermissionMode'),
+  onEvent: (cb) => {
+    const listener = (_event: unknown, e: WwgEvent) => cb(e)
+    ipcRenderer.on('wwg:event', listener)
+    return () => {
+      ipcRenderer.removeListener('wwg:event', listener)
+    }
+  },
+}
+
+contextBridge.exposeInMainWorld('wwg', api)

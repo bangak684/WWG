@@ -1,0 +1,51 @@
+import type { SessionManager } from './sessions'
+import { isAnswer, isMode } from './validate'
+import { addWorkspace, removeWorkspace } from './workspaces'
+
+export const CONFIRM_EXTERNAL = '다른 곳에서 사용 중일 수 있습니다. 계속할까요?'
+
+const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
+function bad(): never {
+  throw new Error('잘못된 요청')
+}
+const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
+
+// 화면에서 온 값은 믿지 않는다. 모든 핸들러가 자료형을 먼저 검사한다.
+export function registerIpc(deps: {
+  handle: (channel: string, fn: (...args: unknown[]) => unknown) => void // ipcMain.handle에서 event 인자를 뗀 것
+  manager: Pick<SessionManager, 'list' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'models' | 'setModel' | 'setPermissionMode'>
+  getWorkspaces: () => string[]
+  setWorkspaces: (dirs: string[]) => void
+  pickFolder: () => Promise<string | null>
+  confirm: (message: string) => Promise<boolean>
+}): void {
+  const { manager } = deps
+  const on = (name: string, fn: (...args: unknown[]) => Promise<unknown>) => deps.handle(`wwg:${name}`, fn)
+  const workspace = (v: unknown): string => (deps.getWorkspaces().includes(str(v)) ? (v as string) : bad())
+
+  on('workspaces', async () => deps.getWorkspaces())
+  on('addWorkspace', async () => {
+    const dir = await deps.pickFolder()
+    if (dir !== null) deps.setWorkspaces(addWorkspace(deps.getWorkspaces(), dir))
+    return deps.getWorkspaces()
+  })
+  on('removeWorkspace', async (dir) => {
+    deps.setWorkspaces(removeWorkspace(deps.getWorkspaces(), str(dir)))
+    return deps.getWorkspaces()
+  })
+  on('sessions', async (dir) => manager.list(workspace(dir)))
+  on('open', async (dir, sessionId) => manager.open(workspace(dir), sessionId === null ? null : SESSION_ID.test(str(sessionId)) ? (sessionId as string) : bad()))
+  on('send', async (key, text) => {
+    const k = str(key)
+    const t = str(text)
+    if (manager.needsConfirm(k) && !(await deps.confirm(CONFIRM_EXTERNAL))) return false
+    await manager.send(k, t)
+    return true
+  })
+  on('interrupt', async (key) => manager.interrupt(str(key)))
+  on('answer', async (key, requestId, answer) => manager.answer(str(key), str(requestId), isAnswer(answer) ? answer : bad()))
+  on('models', async (key) => manager.models(str(key)))
+  on('setModel', async (key, model) => manager.setModel(str(key), str(model)))
+  on('setPermissionMode', async (key, mode) => manager.setPermissionMode(str(key), isMode(mode) ? mode : bad()))
+}
