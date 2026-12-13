@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest'
+import type { FileDiff } from '../shared/types'
 import { CONFIRM_EXTERNAL, registerIpc } from './ipc'
 
 const SESSION = '0a1b2c3d-1111-2222-3333-444455556666'
@@ -16,10 +17,12 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
     models: vi.fn(async () => []),
     setModel: vi.fn(async () => {}),
     setPermissionMode: vi.fn(async () => {}),
+    dirOf: vi.fn((key: string) => (key === 'k' ? '/a' : (() => { throw new Error('모르는 세션입니다') })())),
   }
   let dirs = ['/a']
   const setWorkspaces = vi.fn((next: string[]) => { dirs = next })
   const confirm = vi.fn(async () => over.confirm ?? true)
+  const readDiff = vi.fn(async (_dir: string, path: string): Promise<FileDiff> => ({ path, status: 'gone', lines: [], truncated: false }))
   registerIpc({
     handle: (channel, fn) => handlers.set(channel, fn),
     manager: manager as never,
@@ -28,15 +31,16 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
     setWorkspaces,
     pickFolder: async () => over.picked ?? null,
     confirm,
+    readDiff,
   })
   const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!(...args)
-  return { call, handlers, manager, setWorkspaces, confirm }
+  return { call, handlers, manager, setWorkspaces, confirm, readDiff }
 }
 
 test('WwgApi의 모든 메서드에 채널이 있다', () => {
   const { handlers } = setup()
   expect([...handlers.keys()].sort()).toEqual(
-    ['addWorkspace', 'agents', 'answer', 'interrupt', 'models', 'open', 'removeWorkspace', 'send', 'sessions', 'setModel', 'setPermissionMode', 'workspaces'].map((n) => `wwg:${n}`),
+    ['addWorkspace', 'agents', 'answer', 'diff', 'interrupt', 'models', 'open', 'removeWorkspace', 'send', 'sessions', 'setModel', 'setPermissionMode', 'workspaces'].map((n) => `wwg:${n}`),
   )
 })
 
@@ -109,4 +113,14 @@ test('새 세션의 에이전트는 등록된 것만, UUID가 아닌 세션 id�
   expect(manager.open).toHaveBeenLastCalledWith('/a', null, 'omp')
   await call('wwg:open', '/a', 'omp-session-1')
   expect(manager.open).toHaveBeenLastCalledWith('/a', 'omp-session-1')
+})
+
+test('diff는 세션의 폴더에서 읽고, 문자열이 아니거나 모르는 세션이면 거부한다', async () => {
+  const { call, readDiff } = setup()
+  await expect(call('wwg:diff', 'k', 7)).rejects.toThrow('잘못된 요청')
+  await expect(call('wwg:diff', ['k'], 'a.txt')).rejects.toThrow('잘못된 요청')
+  await expect(call('wwg:diff', 'x', 'a.txt')).rejects.toThrow('모르는 세션입니다')
+  expect(readDiff).not.toHaveBeenCalled()
+  await call('wwg:diff', 'k', 'a.txt')
+  expect(readDiff).toHaveBeenCalledWith('/a', 'a.txt')
 })

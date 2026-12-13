@@ -99,6 +99,11 @@ export class SessionManager {
     return loading
   }
 
+  // 세션의 폴더. diff처럼 화면이 세션 키로 묻는 조회가 쓴다
+  dirOf(key: string): string {
+    return this.get(key).view.dir
+  }
+
   needsConfirm(key: string): boolean {
     const s = this.get(key)
     const meta = s.view.sessionId ? this.metas.get(s.view.sessionId) : undefined
