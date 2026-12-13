@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
+import { ruleLabel } from '../../shared/allowRules'
 import { CLAUDE, type BgTask, type ModelChoice, type PermissionModeChoice, type SessionView } from '../../shared/types'
 import { errorText } from './chatLogic'
+import { DiffView } from './DiffView'
 import { progressLabel } from './store'
 
 const MODE_LABEL: Record<PermissionModeChoice, string> = { default: '수동 승인', acceptEdits: '편집 자동 승인', plan: '계획', auto: '자동 판단' }
@@ -89,7 +91,32 @@ function Info({ view, agentName, onNotice }: { view: SessionView; agentName: str
   )
 }
 
+// 이 폴더와 에이전트에 저장된 "항상 허용" 규칙. 규칙이 있을 때만 보인다
+function AllowRules({ view }: { view: SessionView }) {
+  const [error, setError] = useState<string | null>(null)
+  if (view.allowRules.length === 0) return null
+  const remove = (id: string) => {
+    setError(null)
+    window.wwg.removeAllowRule(view.key, id).catch((err) => setError(errorText(err)))
+  }
+  return (
+    <details open>
+      <summary>항상 허용<span className="count">{view.allowRules.length}</span></summary>
+      <ul className="rules">
+        {view.allowRules.map((r) => (
+          <li key={r.id}>
+            <span className="rule-text" title={ruleLabel(r)}>{ruleLabel(r)}</span>
+            <button className="button button-small" aria-label={`${ruleLabel(r)} 규칙 지우기`} onClick={() => remove(r.id)}>지우기</button>
+          </li>
+        ))}
+      </ul>
+      {error && <p className="notice" role="alert">{error}</p>}
+    </details>
+  )
+}
+
 export function Rail({ view, agentName, onNotice }: { view: SessionView | null; agentName: string; onNotice: (text: string) => void }) {
+  const [diffPath, setDiffPath] = useState<string | null>(null) // diff를 띄운 파일. 세션을 바꾸면 App이 Rail을 새로 만들어 닫힌다
   if (!view) return <div className="rail-summary" />
   const { goal, todos, todoDone, todoTotal } = view.summary
   const changes = view.git?.changes ?? []
@@ -125,10 +152,12 @@ export function Rail({ view, agentName, onNotice }: { view: SessionView | null; 
             {changes.slice(0, FILE_LIMIT).map((c) => {
               const cut = c.path.replace(/\/$/, '').lastIndexOf('/') + 1
               return (
-                <li key={c.path} title={c.path}>
-                  <span className="file-dir">{c.path.slice(0, cut)}</span>
-                  <span className="file-name">{c.path.slice(cut)}</span>
-                  {c.added === null ? <span className="file-new">새 파일</span> : <span className="file-stat"><span className="plus">+{c.added}</span> <span className="minus">−{c.deleted}</span></span>}
+                <li key={c.path}>
+                  <button className="file" title={`${c.path} 변경 내용 보기`} onClick={() => setDiffPath(c.path)}>
+                    <span className="file-dir">{c.path.slice(0, cut)}</span>
+                    <span className="file-name">{c.path.slice(cut)}</span>
+                    {c.added === null ? <span className="file-new">새 파일</span> : <span className="file-stat"><span className="plus">+{c.added}</span> <span className="minus">−{c.deleted}</span></span>}
+                  </button>
                 </li>
               )
             })}
@@ -137,7 +166,11 @@ export function Rail({ view, agentName, onNotice }: { view: SessionView | null; 
         )}
       </details>
 
+      {diffPath !== null && <DiffView sessionKey={view.key} path={diffPath} git={view.git} onClose={() => setDiffPath(null)} />}
+
       <Info view={view} agentName={agentName} onNotice={onNotice} />
+
+      <AllowRules view={view} />
 
       <details open>
         <summary>하위 에이전트·작업</summary>

@@ -79,6 +79,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .new-session select { flex: none; width: auto; max-width: 50%; border: 0; background: none; font: inherit; font-size: 12px; }
 .list-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
 .hint { margin: 8px; color: var(--muted); }
+/* 스킬·플러그인: 목록 아래. 요약은 줄에 올리면 보인다 */
+.library { margin: 10px 0 0; }
+.library-row { gap: 8px; height: 28px; padding-right: 4px; }
+.library-row:hover .icon-button, .library-row .icon-button:focus-visible { opacity: 1; }
 .notice { margin: 0 2px 8px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--err) 14%, transparent); overflow-wrap: anywhere; }
 
 /* 단추와 입력 */
@@ -159,6 +163,7 @@ input[type='checkbox'], input[type='radio'] { flex: none; margin: 4px 0 0; accen
 .option-free { display: flex; align-items: center; gap: 8px; padding: 4px 6px; color: var(--muted); }
 .option-free input { flex: 1; min-width: 0; }
 .card-actions { display: flex; gap: 8px; }
+.card-note { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 
 /* 입력창 */
 .composer { padding: 10px 20px 14px; border-top: 1px solid var(--line); }
@@ -189,7 +194,8 @@ progress::-webkit-progress-value { background: var(--run); transition: width 0.3
 .todos li { display: flex; gap: 6px; padding: 2px 0; overflow-wrap: anywhere; }
 .todo-completed { color: var(--muted); }
 .todo-in_progress { font-weight: 600; }
-.files li { display: flex; align-items: baseline; gap: 6px; padding: 2px 0; font: 12px/1.5 var(--mono); }
+.file { display: flex; align-items: baseline; gap: 6px; width: calc(100% + 8px); margin-inline: -4px; padding: 2px 4px; border-radius: 4px; font: 12px/1.5 var(--mono); }
+.file:hover { background: var(--hover); }
 .file-dir { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); margin-right: -6px; }
 .file-name { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-stat, .file-new { flex: none; margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -207,6 +213,9 @@ progress::-webkit-progress-value { background: var(--run); transition: width 0.3
 .task-status { grid-column: 2; grid-row: 1; color: var(--muted); font-size: 12px; }
 .task-running .task-status { color: var(--run); font-weight: 600; }
 .task-failed .task-status { color: var(--err); }
+.rules li { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.rule-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px/1.5 var(--mono); }
+.button-small { height: 22px; padding: 0 8px; font-size: 12px; }
 .rail .notice { margin: 8px 0 0; }
 
 /* 오른쪽 아래: 실행 중인 세션들의 진행도 */
@@ -241,3 +250,24 @@ progress::-webkit-progress-value { background: var(--run); transition: width 0.3
 .schedule-when label { display: flex; align-items: center; gap: 3px; }
 .schedule-when input[type='number'] { width: 64px; }
 .schedule-when input, .schedule-when select { font: inherit; color: inherit; }
+/* 변경된 파일 하나의 diff: 창 위에 뜨는 대화 상자 */
+.diff { width: min(1100px, 92vw); height: 86vh; max-width: none; max-height: none; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--ink); }
+.diff[open] { display: flex; flex-direction: column; }
+.diff::backdrop { background: rgb(0 0 0 / 0.35); }
+.diff-head { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.diff-head h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px var(--mono); }
+.diff-head .file-stat { margin-left: 0; font: 12px var(--mono); }
+.diff-body { flex: 1; min-height: 0; overflow: auto; }
+.diff-body > .none, .diff-body > .notice { margin: 16px; }
+.diff-lines { display: inline-block; min-width: 100%; padding: 4px 0; font: 12px/1.55 var(--mono); }
+.diff-line { display: flex; }
+.diff-line .ln { flex: none; width: 5ch; padding-right: 8px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; user-select: none; }
+.diff-text { flex: 1; padding-right: 16px; white-space: pre; tab-size: 4; }
+.diff-sign { display: inline-block; width: 2ch; color: var(--muted); user-select: none; }
+.diff-add { background: color-mix(in srgb, var(--run) 14%, transparent); }
+.diff-add .diff-sign { color: var(--run); }
+.diff-del { background: color-mix(in srgb, var(--err) 14%, transparent); }
+.diff-del .diff-sign { color: var(--err); }
+.diff-hunk { margin: 6px 0 2px; background: var(--hover); color: var(--muted); }
+.diff-note { color: var(--muted); font-style: italic; }
+.diff-cut { padding: 0 14px 12px; }

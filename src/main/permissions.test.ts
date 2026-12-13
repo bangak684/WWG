@@ -63,3 +63,42 @@ test('모양이 틀린 질문은 화면이 그릴 수 있는 모양으로 고쳐
   p.ask('AskUserQuestion', { questions: '목록 아님' }, opts('q2'))
   expect(p.list()[1]).toEqual({ id: 'q2', kind: 'permission', toolName: 'AskUserQuestion', input: { questions: '목록 아님' } })
 })
+
+test('항상 허용은 규칙을 저장하고 이번 호출을 허용한다', async () => {
+  const save = vi.fn()
+  const always = vi.fn(() => ({ labels: ['Bash(npm test:*)'], save }))
+  const p = new PendingRequests(() => {}, { always })
+  const result = p.ask('Bash', { command: 'npm test' }, { ...opts('r1'), suggestions: [] })
+  expect(always).toHaveBeenCalledWith('Bash', { command: 'npm test' }, expect.objectContaining({ suggestions: [] }))
+  expect(p.list()).toEqual([{ id: 'r1', kind: 'permission', toolName: 'Bash', input: { command: 'npm test' }, always: ['Bash(npm test:*)'] }])
+  p.answer('r1', { kind: 'allowAlways' })
+  expect(await result).toEqual({ behavior: 'allow', updatedInput: { command: 'npm test' } })
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+test('저장할 규칙이 없는 요청에 항상 허용이 오면 거부한다', async () => {
+  const p = new PendingRequests(() => {}, { always: () => null })
+  const result = p.ask('Bash', { command: 'rm -rf /' }, opts('r1'))
+  expect(p.list()[0]).not.toHaveProperty('always')
+  p.answer('r1', { kind: 'allowAlways' })
+  expect(await result).toEqual({ behavior: 'deny', message: DENY_MESSAGE })
+})
+
+test('저장이 실패해도 사용자가 허용한 호출은 허용한다', async () => {
+  const p = new PendingRequests(() => {}, { always: () => ({ labels: ['Edit (모든 호출)'], save: () => { throw new Error('디스크') } }) })
+  const result = p.ask('Edit', {}, opts('r1'))
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  expect(p.answer('r1', { kind: 'allowAlways' })).toBe(true)
+  expect(await result).toEqual({ behavior: 'allow', updatedInput: {} })
+})
+
+test('저장된 규칙에 맞는 호출은 카드 없이 허용하고 질문은 늘 묻는다', async () => {
+  const onChange = vi.fn()
+  const always = vi.fn(() => ({ labels: ['x'], save: () => {} }))
+  const p = new PendingRequests(onChange, { autoAllow: (name) => name === 'Bash' || name === 'AskUserQuestion', always })
+  expect(await p.ask('Bash', { command: 'npm test' }, opts('r1'))).toEqual({ behavior: 'allow', updatedInput: { command: 'npm test' } })
+  expect(onChange).not.toHaveBeenCalled()
+  p.ask('AskUserQuestion', { questions: [{ question: '계속?' }] }, opts('q1'))
+  expect(p.list()).toHaveLength(1)
+  expect(always).not.toHaveBeenCalled()
+})

@@ -4,7 +4,7 @@ import { activeSessions, initialState, progressLabel, reducer, rowsFor, showActi
 
 const view = (over: Partial<SessionView> = {}): SessionView => ({
   key: 'k1', sessionId: null, agent: 'claude', dir: '/a', title: '제목', state: 'idle', entries: [], streamingText: '',
-  summary: { goal: null, todos: [], todoDone: 0, todoTotal: 0 }, tasks: [], pending: [], git: null, model: null, permissionMode: null, contextPercent: null,
+  summary: { goal: null, todos: [], todoDone: 0, todoTotal: 0 }, tasks: [], pending: [], git: null, model: null, permissionMode: null, contextPercent: null, allowRules: [],
   ...over,
 })
 const meta = (sessionId: string): SessionMeta => ({ sessionId, dir: '/a', title: `목록 ${sessionId}`, lastModified: 0, agent: 'claude' })
@@ -88,4 +88,11 @@ test('titleOf는 목록에 있는 세션이면 목록의 제목을 쓴다', () =
 
 test('workspaces는 폴더 목록을 바꾼다', () => {
   expect(reducer(initialState, { type: 'workspaces', dirs: ['/a', '/b'] }).workspaces).toEqual(['/a', '/b'])
+})
+
+test('select 이벤트는 그 세션을 고르고, 모르는 세션이면 그대로 둔다', () => {
+  const s = withViews(view({ key: 'k1' }), view({ key: 'k2' }))
+  expect(s.selected).toBe('k2')
+  expect(reducer(s, { type: 'event', event: { type: 'select', key: 'k1' } }).selected).toBe('k1')
+  expect(reducer(s, { type: 'event', event: { type: 'select', key: 'nope' } })).toBe(s)
 })

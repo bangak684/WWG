@@ -31,6 +31,7 @@ export function reducer(state: AppState, action: Action): AppState {
       }
       const view = state.views[e.key]
       if (!view) return state
+      if (e.type === 'select') return { ...state, selected: e.key }
       const next: SessionView =
         e.type === 'patch' ? { ...view, ...e.patch } : e.type === 'ops' ? { ...view, entries: applyOps(view.entries, e.ops) } : { ...view, streamingText: view.streamingText + e.text }
       return { ...state, views: { ...state.views, [e.key]: next } }

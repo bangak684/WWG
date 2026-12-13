@@ -1,3 +1,4 @@
+import type { AskOptions } from '../shared/allowRules'
 import type { PendingRequest, Question, RequestAnswer } from '../shared/types'
 
 export const DENY_MESSAGE = '사용자가 거절했습니다'
@@ -6,7 +7,14 @@ export type AskResult =
   | { behavior: 'allow'; updatedInput: Record<string, unknown> }
   | { behavior: 'deny'; message: string }
 
-type Waiting = { request: PendingRequest; input: Record<string, unknown>; resolve: (r: AskResult) => void }
+// "항상 허용". always는 이 요청에 저장할 규칙이 있으면 그 이름과 저장 함수를 준다
+export type Always = { labels: string[]; save: () => void }
+export type AlwaysPolicy = {
+  autoAllow?: (toolName: string, input: Record<string, unknown>) => boolean // 저장된 규칙에 맞아 묻지 않고 허용할 호출인가
+  always?: (toolName: string, input: Record<string, unknown>, opts: AskOptions) => Always | null
+}
+
+type Waiting = { request: PendingRequest; input: Record<string, unknown>; always: Always | null; resolve: (r: AskResult) => void }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
 const text = (v: unknown): string => (typeof v === 'string' ? v : '')
@@ -25,19 +33,25 @@ function toQuestions(raw: unknown): Question[] {
 export class PendingRequests {
   private waiting = new Map<string, Waiting>()
   private onChange: (pending: PendingRequest[]) => void
+  private policy: AlwaysPolicy
 
-  constructor(onChange: (pending: PendingRequest[]) => void) {
+  constructor(onChange: (pending: PendingRequest[]) => void, policy: AlwaysPolicy = {}) {
     this.onChange = onChange
+    this.policy = policy
   }
 
   // SDK의 canUseTool에 그대로 넘길 수 있는 모양
-  ask(toolName: string, input: Record<string, unknown>, opts: { signal: AbortSignal; toolUseID: string }): Promise<AskResult> {
+  ask(toolName: string, input: Record<string, unknown>, opts: { signal: AbortSignal; toolUseID: string } & AskOptions): Promise<AskResult> {
     const id = opts.toolUseID
     const questions = toolName === 'AskUserQuestion' ? toQuestions(input.questions) : []
-    const request: PendingRequest = questions.length ? { id, kind: 'question', questions } : { id, kind: 'permission', toolName, input }
+    if (opts.signal.aborted) return Promise.resolve({ behavior: 'deny', message: CANCEL_MESSAGE })
+    if (toolName !== 'AskUserQuestion' && this.policy.autoAllow?.(toolName, input)) return Promise.resolve({ behavior: 'allow', updatedInput: input })
+    const always = questions.length || toolName === 'AskUserQuestion' ? null : (this.policy.always?.(toolName, input, opts) ?? null)
+    const request: PendingRequest = questions.length
+      ? { id, kind: 'question', questions }
+      : { id, kind: 'permission', toolName, input, ...(always ? { always: always.labels } : {}) }
     return new Promise((resolve) => {
-      if (opts.signal.aborted) return resolve({ behavior: 'deny', message: CANCEL_MESSAGE })
-      this.waiting.set(id, { request, input, resolve })
+      this.waiting.set(id, { request, input, always, resolve })
       opts.signal.addEventListener('abort', () => this.settle(id, { behavior: 'deny', message: CANCEL_MESSAGE }), { once: true })
       this.onChange(this.list())
     })
@@ -49,6 +63,16 @@ export class PendingRequests {
     // 요청 종류와 맞는 답만 허용으로 친다. 나머지는 모두 거부다.
     if (w.request.kind === 'question' && answer.kind === 'answers') return this.settle(id, { behavior: 'allow', updatedInput: { ...w.input, answers: answer.answers } })
     if (w.request.kind === 'permission' && answer.kind === 'allow') return this.settle(id, { behavior: 'allow', updatedInput: w.input })
+    if (w.request.kind === 'permission' && answer.kind === 'allowAlways' && w.always) {
+      // 이 호출은 먼저 허용한다. 저장이 실패해도 사용자가 허용한 호출이다
+      const done = this.settle(id, { behavior: 'allow', updatedInput: w.input })
+      try {
+        w.always.save()
+      } catch (err) {
+        console.error('WWG: 항상 허용 규칙 저장 실패', err)
+      }
+      return done
+    }
     return this.settle(id, { behavior: 'deny', message: DENY_MESSAGE })
   }
 

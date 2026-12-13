@@ -2,7 +2,7 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import { expect, test } from 'vitest'
 import { applyOps, toOps } from '../shared/entries'
 import { summarize } from '../shared/summarize'
-import { createTranslator, pickOption } from './acp'
+import { createTranslator, pickOption, withLibrary, withoutLibrary } from './acp'
 
 // ACP 알림을 넣고, 세션 관리가 하는 것처럼 대화 항목으로 바꿔 본다
 function run(updates: unknown[], live = true) {
@@ -53,4 +53,13 @@ test('승인은 이번 한 번만 고르고, 없으면 항상 허용으로 넓�
   expect(pickOption(options, false)).toBe('no')
   expect(pickOption([{ optionId: 'always', kind: 'allow_always' }], true)).toBeUndefined()
   expect(pickOption('틀린 모양', true)).toBeUndefined()
+})
+
+test('라이브러리 요약은 첫 글 앞에 붙고, 지난 기록을 다시 받을 때는 떼고 보여 준다', () => {
+  const sent = withLibrary('# WWG library\n- pdf (skill): PDF를 읽는다', '보고서 PDF 정리해줘')
+  expect(sent).toContain('<wwg-library>')
+  expect(withLibrary('', '안녕')).toBe('안녕')
+  expect(withoutLibrary(sent)).toBe('보고서 PDF 정리해줘')
+  const { entries } = run([{ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: sent } }, chunk('정리했습니다.')], false)
+  expect(entries.map((e) => (e.kind === 'user' || e.kind === 'assistant' ? `${e.kind}: ${e.text}` : e.kind))).toEqual(['user: 보고서 PDF 정리해줘', 'assistant: 정리했습니다.'])
 })
