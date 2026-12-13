@@ -6,6 +6,7 @@ import { CLAUDE, type Entry, type SessionView } from '../../shared/types'
 import { clip, errorText, groupTurns, shouldSend, toolSummary, workSummary } from './chatLogic'
 import { RequestCard } from './RequestCard'
 import { STATE_LABEL, StateDot } from './SessionList'
+import { KEYS } from './shortcuts'
 
 const PAGE = 200 // 한 번에 그리는 대화 항목 수. 아주 긴 세션을 열어도 화면이 멈추지 않게 한다
 const DETAIL_LIMIT = 20_000
@@ -114,6 +115,13 @@ function Thread({ view, rewinds }: { view: SessionView; rewinds?: Rewinds }) {
           return <Work key={`${item.id}:${live}`} entries={item.entries} live={live} />
         })}
         {view.streamingText && <Prose text={view.streamingText} />}
+        {/* 보내고 첫 글이 오기 전, 도구가 도는 동안에도 살아 있음을 보인다 */}
+        {view.state === 'running' && !view.streamingText && (
+          <p className="thinking" role="status">
+            <i /><i /><i />
+            <span className={view.compacting ? undefined : 'sr-only'}>{view.compacting ? '대화를 압축하는 중' : '응답을 기다리는 중'}</span>
+          </p>
+        )}
         {view.pending.map((request) => <RequestCard key={request.id} sessionKey={view.key} request={request} />)}
       </div>
     </div>
@@ -249,7 +257,12 @@ export function Chat({ view, title, seed, onRewind, onFork }: { view: SessionVie
   if (!view) {
     return (
       <main className="chat">
-        <p className="empty">왼쪽에서 세션을 고르거나 새 세션을 시작하세요.</p>
+        <div className="empty">
+          <h1>세션을 고르거나 새로 시작하세요</h1>
+          <dl className="keys">
+            {KEYS.slice(0, 4).map(([keys, does]) => <div key={keys}><dt><kbd>{keys}</kbd></dt><dd>{does}</dd></div>)}
+          </dl>
+        </div>
       </main>
     )
   }
@@ -262,7 +275,7 @@ export function Chat({ view, title, seed, onRewind, onFork }: { view: SessionVie
         </div>
         <span className="chat-state">
           <StateDot state={view.state} />
-          <span aria-hidden="true">{STATE_LABEL[view.state]}</span>
+          <span aria-hidden="true">{view.compacting ? '압축 중' : STATE_LABEL[view.state]}</span>
         </span>
       </header>
       {/* 세션을 바꾸면 스크롤 위치와 쓰던 글을 새로 시작한다 */}

@@ -1,7 +1,18 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import { DEFAULT_LOOK, isLook } from '../shared/themes'
 import type { WwgApi, WwgEvent } from '../shared/types'
 
 const call = (name: string) => (...args: unknown[]) => ipcRenderer.invoke(`wwg:${name}`, ...args)
+
+// 메인 프로세스가 창을 만들 때 인자로 넘긴 모양 설정
+function initialLook() {
+  try {
+    const v: unknown = JSON.parse(process.argv.find((a) => a.startsWith('--wwg-look='))?.slice('--wwg-look='.length) ?? '')
+    return isLook(v) ? v : DEFAULT_LOOK
+  } catch {
+    return DEFAULT_LOOK
+  }
+}
 
 // 화면에는 이 메서드들만 내준다. ipcRenderer 자체는 내주지 않는다.
 const api: WwgApi = {
@@ -29,6 +40,8 @@ const api: WwgApi = {
   pushWorktree: call('pushWorktree'),
   rewindFiles: call('rewindFiles'),
   fork: call('fork'),
+  look: initialLook(),
+  setLook: call('setLook'),
   compactSettings: call('compactSettings'),
   setCompactSettings: call('setCompactSettings'),
   schedules: call('schedules'),

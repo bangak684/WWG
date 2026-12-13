@@ -1,4 +1,5 @@
 import type { CompactSettings } from './compaction'
+import type { Look } from './themes'
 import type { ImageInput } from './attachments'
 import type { ProviderInput, ProviderState } from './providers'
 import type { Usage, UsageReport } from './usage'
@@ -83,6 +84,7 @@ export type SessionView = {
   model: string | null
   permissionMode: string | null // null이면 설정의 기본 모드
   contextPercent: number | null
+  compacting?: boolean // 지금 대화를 압축하는 중
   usage: Usage | null // 이 세션이 지금까지 쓴 비용과 토큰(추정). 알려 주지 않는 에이전트는 null
   allowRules: AllowRule[] // 이 세션의 폴더와 에이전트에 저장된 "항상 허용" 규칙
 }
@@ -120,6 +122,8 @@ export interface WwgApi {
   mergeWorktree(key: string): Promise<string | null> // 원래 폴더의 브랜치에 합친다. 취소하면 null
   pushWorktree(key: string): Promise<string | null> // 브랜치를 원격에 보낸다. 취소하면 null
   rewindFiles(key: string, entryId: string): Promise<string | null> // 그 사용자 글을 보내기 전의 파일 상태로 되돌린다. 취소하면 null
+  look: Look // 창을 띄울 때의 테마와 밝기. 첫 화면부터 그 색으로 그리려고 미리 받는다
+  setLook(look: Look): Promise<Look>
   compactSettings(): Promise<CompactSettings>
   setCompactSettings(settings: CompactSettings): Promise<CompactSettings> // 범위를 벗어나면 거절한다
   fork(key: string, entryId: string): Promise<{ view: SessionView; text: string }> // 그 글 앞까지의 대화로 새 세션을 연다. text는 입력창에 채울 글

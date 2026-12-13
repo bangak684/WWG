@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
 import { CLAUDE, type AgentChoice, type OpenOptions, type Schedule, type SessionState } from '../../shared/types'
 import { FolderSchedules } from './Schedules'
+import { Gear } from './Settings'
 import { LIST_PAGE, rowsFor, type AppState, type Row } from './store'
 
 export const STATE_LABEL: Record<SessionState, string> = { running: '실행 중', requires_action: '응답 대기', idle: '대기', error: '오류' }
@@ -16,9 +17,8 @@ type Handlers = {
   onAddWorkspace: () => void
   onRemoveWorkspace: (dir: string) => void
   onFolderProvider: (dir: string, id: string) => void
-  onShowProviders: () => void
   onShowUsage: () => void
-  onShowCompact: () => void
+  onShowSettings: () => void
   onFind: () => void
   run: (work: Promise<unknown>) => void
 }
@@ -82,18 +82,22 @@ function Folder({ dir, rows, selected, agents, providers, schedules, onOpen, onS
 export function SessionList({ state, notice, agents, providers, library, ...handlers }: { state: AppState; notice: string | null; agents: AgentChoice[]; providers: ProviderState; library?: ReactNode } & Handlers) {
   return (
     <nav className="list" aria-label="세션 목록">
+      {/* 창의 신호등 단추가 놓이는 자리. 여기를 잡고 창을 옮긴다 */}
+      <div className="drag" />
       <button className="quiet find" onClick={handlers.onFind}>세션 찾기<kbd>⌘K</kbd></button>
-      {notice && <p className="notice" role="alert">{notice}</p>}
-      {state.workspaces.length === 0 && <p className="hint">폴더를 추가하면 그 폴더의 세션이 여기에 나옵니다.</p>}
-      {state.workspaces.map((dir) => (
-        <Folder key={dir} dir={dir} rows={rowsFor(state, dir)} selected={state.selected} agents={agents} providers={providers} schedules={state.schedules ?? []} {...handlers} />
-      ))}
-      <div className="list-foot">
+      {/* 목록만 스크롤한다. 아래 줄은 늘 보인다 */}
+      <div className="list-scroll">
+        {notice && <p className="notice" role="alert">{notice}</p>}
+        {state.workspaces.length === 0 && <p className="hint">폴더를 추가하면 그 폴더의 세션이 여기에 나옵니다.</p>}
+        {state.workspaces.map((dir) => (
+          <Folder key={dir} dir={dir} rows={rowsFor(state, dir)} selected={state.selected} agents={agents} providers={providers} schedules={state.schedules ?? []} {...handlers} />
+        ))}
         <button className="quiet" onClick={handlers.onAddWorkspace}>+ 폴더 추가</button>
-        <button className="quiet" onClick={handlers.onShowProviders}>프로바이더</button>
-        <button className="quiet" onClick={handlers.onShowUsage}>사용량</button>
-        <button className="quiet" onClick={handlers.onShowCompact}>자동 압축</button>
         {library}
+      </div>
+      <div className="list-foot">
+        <button className="quiet" onClick={handlers.onShowUsage}>사용량</button>
+        <button className="icon-button" aria-label="설정" title="설정 (⌘,)" onClick={handlers.onShowSettings}><Gear /></button>
       </div>
     </nav>
   )

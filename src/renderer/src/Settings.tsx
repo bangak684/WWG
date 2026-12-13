@@ -1,0 +1,91 @@
+import { useEffect, useRef, useState } from 'react'
+import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
+import type { Look } from '../../shared/themes'
+import { CompactSettingsForm } from './Compact'
+import { LookPicker } from './Look'
+import { ProviderSettings } from './Providers'
+import { KEYS } from './shortcuts'
+
+const SECTIONS = [['look', '모양'], ['providers', '프로바이더'], ['folders', '폴더'], ['compact', '자동 압축'], ['keys', '단축키']] as const
+type Section = (typeof SECTIONS)[number][0]
+
+export function Gear() {
+  return (
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" aria-hidden="true">
+      {/* 굵은 점선 고리가 톱니가 된다 */}
+      <circle cx="12" cy="12" r="8.6" strokeWidth="3" strokeDasharray="3.38 3.38" />
+      <circle cx="12" cy="12" r="6.6" strokeWidth="1.8" />
+      <circle cx="12" cy="12" r="2.6" strokeWidth="1.8" />
+    </svg>
+  )
+}
+
+type Props = {
+  look: Look
+  onLook: (look: Look) => void
+  providers: ProviderState
+  onProviders: (s: ProviderState) => void
+  workspaces: string[]
+  onAddWorkspace: () => void
+  onRemoveWorkspace: (dir: string) => void
+  onFolderProvider: (dir: string, id: string) => void
+  notice: string | null
+  onClose: () => void
+}
+
+// 설정 화면. 창 전체를 덮고, 왼쪽에서 구획을 고른다. 모달 대화 상자라 Esc로 돌아가고 뒤의 화면은 그대로 남는다
+export function Settings({ look, onLook, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, notice, onClose }: Props) {
+  const box = useRef<HTMLDialogElement>(null)
+  const [section, setSection] = useState<Section>('look')
+  useEffect(() => {
+    box.current?.showModal()
+  }, [])
+  return (
+    <dialog ref={box} className="settings" aria-label="설정" onClose={onClose}>
+      <nav className="settings-nav" aria-label="설정 구획">
+        <div className="drag" />
+        <button className="quiet settings-back" onClick={() => box.current?.close()}>돌아가기<kbd>esc</kbd></button>
+        {SECTIONS.map(([id, name]) => (
+          <button key={id} className="row" aria-current={section === id ? 'true' : undefined} onClick={() => setSection(id)}>{name}</button>
+        ))}
+      </nav>
+      <div className="settings-body">
+        <div className="settings-page">
+          <h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1>
+          {notice && <p className="notice" role="alert">{notice}</p>}
+          {section === 'look' && <LookPicker look={look} onChange={onLook} />}
+          {section === 'providers' && <ProviderSettings state={providers} onChange={onProviders} />}
+          {section === 'folders' && (
+            <>
+              <p className="none">세션을 여는 폴더입니다. 목록에서 빼도 폴더와 세션 기록은 지우지 않습니다.</p>
+              <ul className="provider-list">
+                {workspaces.map((dir) => {
+                  const name = dir.split('/').filter(Boolean).at(-1) ?? dir
+                  return (
+                    <li key={dir}>
+                      <span className="provider-name">{name}</span>
+                      <span className="provider-kind" title={dir}>{dir}</span>
+                      {providers.providers.length > 1 && (
+                        <select className="settings-select" aria-label={`${name}의 기본 프로바이더`} title="새 Claude 세션의 프로바이더" value={providers.folders[dir] ?? LOGIN_PROVIDER} onChange={(e) => onFolderProvider(dir, e.target.value)}>
+                          {providers.providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                        </select>
+                      )}
+                      <button className="button" aria-label={`${name} 폴더를 목록에서 빼기`} onClick={() => onRemoveWorkspace(dir)}>빼기</button>
+                    </li>
+                  )
+                })}
+              </ul>
+              <button className="quiet" onClick={onAddWorkspace}>+ 폴더 추가</button>
+            </>
+          )}
+          {section === 'compact' && <CompactSettingsForm />}
+          {section === 'keys' && (
+            <dl className="keys">
+              {KEYS.map(([keys, does]) => <div key={keys}><dt><kbd>{keys}</kbd></dt><dd>{does}</dd></div>)}
+            </dl>
+          )}
+        </div>
+      </div>
+    </dialog>
+  )
+}

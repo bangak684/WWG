@@ -1,6 +1,6 @@
 import { rowsFor, type AppState, type Row } from './store'
 
-export type Shortcut = { type: 'find' } | { type: 'new' } | { type: 'jump'; index: number } | { type: 'interrupt' } | { type: 'approve' } | { type: 'deny' }
+export type Shortcut = { type: 'find' } | { type: 'new' } | { type: 'jump'; index: number } | { type: 'interrupt' } | { type: 'approve' } | { type: 'deny' } | { type: 'settings' }
 
 // 글쇠 자리(code)로 읽는다. 한글 입력 상태에서는 key가 'ㅏ'처럼 나와서 글자로는 맞출 수 없다
 export function shortcutOf(e: { code: string; metaKey: boolean; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }): Shortcut | null {
@@ -17,10 +17,23 @@ export function shortcutOf(e: { code: string; metaKey: boolean; shiftKey: boolea
       return { type: 'interrupt' }
     case 'Enter':
       return { type: 'approve' }
+    case 'Comma':
+      return { type: 'settings' }
     default:
       return null
   }
 }
+
+// 화면에 보여 주는 단축키 안내. 앞의 넷은 빈 화면에도 나온다
+export const KEYS: Array<[keys: string, does: string]> = [
+  ['⌘N', '새 세션'],
+  ['⌘K', '세션 찾기'],
+  ['⌘1–9', '실행 중인 세션으로'],
+  ['⌘.', '중단'],
+  ['⌘↩', '기다리는 요청 승인'],
+  ['⌘⇧⌫', '기다리는 요청 거절'],
+  ['⌘,', '설정'],
+]
 
 export type Found = { dir: string; row: Row }
 

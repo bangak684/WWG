@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { forkSession, getSessionMessages, listSessions, query } from '@anthropic-ai/claude-agent-sdk'
-import { app, BrowserWindow, dialog, ipcMain, Notification, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, safeStorage, shell } from 'electron'
 import { isSafeExternalUrl } from '../shared/links'
 import { CLAUDE, type WwgEvent } from '../shared/types'
 import { acpSdk } from './acp'
@@ -22,7 +22,9 @@ import { subagentServer } from './subagent'
 import { loginShellEnv } from './shell-env'
 import { Scheduler } from './schedules'
 import { createUsageStore } from './usage'
-import { loadCompact, saveCompact } from './compact-settings'
+import { DEFAULT_COMPACT, isCompactSettings } from '../shared/compaction'
+import { DEFAULT_LOOK, isLook, tokensOf, type Look } from '../shared/themes'
+import { loadJson, saveJson } from './json-file'
 import { createWorktree, createWorktreeStore, git } from './worktrees'
 import { loadWorkspaces, saveWorkspaces } from './workspaces'
 
@@ -38,6 +40,8 @@ const vault: Vault = {
 
 let win: BrowserWindow | null = null
 let quitting: 'no' | 'asking' | 'yes' = 'no'
+let look: Look = DEFAULT_LOOK // 테마와 밝기. 준비되면 파일에서 읽는다
+const windowBg = () => tokensOf(look.theme, nativeTheme.shouldUseDarkColors).bg
 
 function createWindow(): void {
   win = new BrowserWindow({
@@ -46,7 +50,11 @@ function createWindow(): void {
     minWidth: 960,
     minHeight: 600,
     title: 'WWG',
+    // 제목 줄 없이 신호등 단추만 왼쪽 목록 위에 둔다. 창은 목록 위쪽과 대화 머리를 잡고 옮긴다
+    titleBarStyle: 'hiddenInset',
+    backgroundColor: windowBg(), // 화면이 그려지기 전에도 테마의 바탕색이 보인다
     webPreferences: {
+      additionalArguments: [`--wwg-look=${JSON.stringify(look)}`],
       preload: join(import.meta.dirname, '../preload/index.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
@@ -118,7 +126,10 @@ app.whenReady().then(async () => {
   const library = createLibrary(join(app.getPath('userData'), 'library'))
   const usage = createUsageStore(join(app.getPath('userData'), 'usage.json'))
   const compactFile = join(app.getPath('userData'), 'compact.json')
-  let compact = loadCompact(compactFile)
+  let compact = loadJson(compactFile, isCompactSettings, DEFAULT_COMPACT)
+  const lookFile = join(app.getPath('userData'), 'look.json')
+  look = loadJson(lookFile, isLook, DEFAULT_LOOK)
+  nativeTheme.themeSource = look.mode // 확인 창 같은 시스템 화면과 prefers-color-scheme이 이 밝기를 따른다
   // manager보다 먼저 만들고, describe는 알릴 때에야 부르므로 나중에 채워도 된다
   const notifier: Notifier = new Notifier({
     isFocused: () => win !== null && !win.isDestroyed() && win.isVisible() && win.isFocused(),
@@ -207,7 +218,14 @@ app.whenReady().then(async () => {
     readDiff,
     usage: () => usage.report(Date.now()),
   })
-  registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, git, confirm: (message) => ask(message, '지우기'), ask, compact: { get: () => compact, set: (next) => { saveCompact(compactFile, next); compact = next } } })
+  registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, git, confirm: (message) => ask(message, '지우기'), ask, compact: { get: () => compact, set: (next) => { saveJson(compactFile, next); compact = next } },
+    setLook: (next) => {
+      saveJson(lookFile, next)
+      look = next
+      nativeTheme.themeSource = next.mode
+      win?.setBackgroundColor(windowBg())
+    },
+  })
 
   app.on('before-quit', (event) => {
     const active = manager.activeCount()

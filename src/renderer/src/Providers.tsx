@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { FIELD_LABEL, KINDS, kindLabel, LOGIN_PROVIDER, type Field, type ProviderInput, type ProviderKind, type ProviderState, type ProviderView } from '../../shared/providers'
 import { errorText } from './chatLogic'
 
@@ -104,13 +104,9 @@ function Form({ draft, secretsAvailable, onSave, onCancel }: { draft: Draft; sec
   )
 }
 
-export function ProviderSettings({ state, onChange, onClose }: { state: ProviderState; onChange: (s: ProviderState) => void; onClose: () => void }) {
-  const box = useRef<HTMLDialogElement>(null)
+export function ProviderSettings({ state, onChange }: { state: ProviderState; onChange: (s: ProviderState) => void }) {
   const [draft, setDraft] = useState<Draft | null>(null)
   const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    box.current?.showModal()
-  }, [])
   const save = async (d: Draft) => {
     onChange(await window.wwg.saveProvider(toInput(d)))
     setDraft(null)
@@ -121,11 +117,7 @@ export function ProviderSettings({ state, onChange, onClose }: { state: Provider
     window.wwg.removeProvider(p.id).then(onChange, (err) => setError(errorText(err)))
   }
   return (
-    <dialog ref={box} className="providers" aria-label="프로바이더" onClose={onClose}>
-      <div className="providers-head">
-        <h2>프로바이더</h2>
-        <button className="icon-button" aria-label="닫기" onClick={() => box.current?.close()}>×</button>
-      </div>
+    <>
       <p className="none">Claude 세션이 모델을 부르는 곳입니다. 키는 키체인으로 암호화해 이 Mac에만 둡니다.</p>
       <ul className="provider-list">
         {state.providers.map((p) => (
@@ -147,6 +139,6 @@ export function ProviderSettings({ state, onChange, onClose }: { state: Provider
       ) : (
         <button className="quiet" onClick={() => setDraft(emptyDraft())}>+ 프로바이더 추가</button>
       )}
-    </dialog>
+    </>
   )
 }
