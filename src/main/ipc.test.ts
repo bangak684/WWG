@@ -16,6 +16,13 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
     models: vi.fn(async () => []),
     setModel: vi.fn(async () => {}),
     setPermissionMode: vi.fn(async () => {}),
+    setProvider: vi.fn(async () => {}),
+  }
+  const providers = {
+    state: vi.fn(() => ({ providers: [], folders: {}, secretsAvailable: true })),
+    save: vi.fn(async () => ({ providers: [], folders: {}, secretsAvailable: true })),
+    remove: vi.fn(() => ({ providers: [], folders: {}, secretsAvailable: true })),
+    setFolder: vi.fn(() => ({ providers: [], folders: {}, secretsAvailable: true })),
   }
   let dirs = ['/a']
   const setWorkspaces = vi.fn((next: string[]) => { dirs = next })
@@ -23,6 +30,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
   registerIpc({
     handle: (channel, fn) => handlers.set(channel, fn),
     manager: manager as never,
+    providers: providers as never,
     agents: [{ id: 'claude', name: 'Claude' }, { id: 'omp', name: 'Oh My Pi' }],
     getWorkspaces: () => dirs,
     setWorkspaces,
@@ -30,13 +38,13 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
     confirm,
   })
   const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!(...args)
-  return { call, handlers, manager, setWorkspaces, confirm }
+  return { call, handlers, manager, providers, setWorkspaces, confirm }
 }
 
 test('WwgApi의 모든 메서드에 채널이 있다', () => {
   const { handlers } = setup()
   expect([...handlers.keys()].sort()).toEqual(
-    ['addWorkspace', 'agents', 'answer', 'interrupt', 'models', 'open', 'removeWorkspace', 'send', 'sessions', 'setModel', 'setPermissionMode', 'workspaces'].map((n) => `wwg:${n}`),
+    ['addWorkspace', 'agents', 'answer', 'interrupt', 'models', 'open', 'providers', 'removeProvider', 'removeWorkspace', 'saveProvider', 'send', 'sessions', 'setFolderProvider', 'setModel', 'setPermissionMode', 'setProvider', 'workspaces'].map((n) => `wwg:${n}`),
   )
 })
 
@@ -109,4 +117,21 @@ test('새 세션의 에이전트는 등록된 것만, UUID가 아닌 세션 id�
   expect(manager.open).toHaveBeenLastCalledWith('/a', null, 'omp')
   await call('wwg:open', '/a', 'omp-session-1')
   expect(manager.open).toHaveBeenLastCalledWith('/a', 'omp-session-1')
+})
+
+test('프로바이더 채널은 문자열과 등록된 폴더만 받는다', async () => {
+  const { call, manager, providers } = setup()
+  await expect(call('wwg:setFolderProvider', '/b', 'p-1')).rejects.toThrow('잘못된 요청')
+  await expect(call('wwg:removeProvider', 1)).rejects.toThrow('잘못된 요청')
+  await expect(call('wwg:setProvider', 'k', {})).rejects.toThrow('잘못된 요청')
+  expect(providers.setFolder).not.toHaveBeenCalled()
+  expect(providers.remove).not.toHaveBeenCalled()
+  expect(manager.setProvider).not.toHaveBeenCalled()
+  await call('wwg:setFolderProvider', '/a', 'p-1')
+  expect(providers.setFolder).toHaveBeenCalledWith('/a', 'p-1')
+  await call('wwg:setProvider', 'k', 'p-1')
+  expect(manager.setProvider).toHaveBeenCalledWith('k', 'p-1')
+  const input = { name: 'OpenRouter', kind: 'custom', baseUrl: 'https://openrouter.ai/api', secret: 'sk-or-1234567890' }
+  await call('wwg:saveProvider', input)
+  expect(providers.save).toHaveBeenCalledWith(input)
 })

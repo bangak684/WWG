@@ -36,7 +36,7 @@ WWG는 폴더별로 Claude 코딩 세션을 여러 개 띄워 관리하는 macOS
 - 터미널 창, 파일 편집기, diff 보기 화면
 - git 워크트리 자동 생성
 - Windows·Linux 지원, 자동 업데이트, 코드 서명, 배포
-- 앱 안의 로그인·API 키 설정 화면
+- 앱 안의 로그인 화면. (API 키 등 프로바이더 설정은 사용자 요청으로 추가했다. 아래 "프로바이더" 참고)
 
 ## 안티 목표 (이렇게 되면 실패다)
 
@@ -47,7 +47,7 @@ WWG는 폴더별로 Claude 코딩 세션을 여러 개 띄워 관리하는 macOS
 ## 제약
 
 - macOS(Apple Silicon)에서 사용자 혼자 쓴다. 배포하지 않는다.
-- 인증은 이 Mac에 이미 로그인된 Claude Code 자격을 그대로 쓴다. 환경에 `ANTHROPIC_API_KEY`가 있으면 SDK가 그것을 쓴다. WWG는 자격 정보를 저장하거나 다루지 않는다.
+- 인증은 기본으로 이 Mac에 이미 로그인된 Claude Code 자격을 그대로 쓴다. 환경에 `ANTHROPIC_API_KEY`가 있으면 SDK가 그것을 쓴다. 사용자가 프로바이더를 더하면 그 키만 WWG가 키체인으로 암호화해 보관한다.
 - 공식 문서는 "사전 승인 없이 제3자 제품에 claude.ai 로그인을 제공할 수 없다"고 적고 있다. WWG를 다른 사람에게 배포하게 되면 API 키 방식으로 바꿔야 한다.
 
 ## 접근 방식
@@ -238,3 +238,15 @@ Claude 말고도 Codex, Muse Code, Oh My Pi(omp), Hermes로 세션을 열 수 �
 - 변경된 파일의 diff 보기
 - "항상 허용" 규칙
 - git 워크트리, 예약 실행
+
+## 프로바이더
+
+Claude 세션이 모델을 부르는 곳을 여러 개 등록해 고른다. ACP 에이전트는 자기 설정을 따르므로 상관없다.
+
+- 종류: Claude Code 로그인(기본, 지울 수 없음), Anthropic API 키, Amazon Bedrock, Google Vertex AI, Anthropic 호환 주소(OpenRouter, LiteLLM, 로컬 게이트웨이 등).
+- 고르기: 폴더마다 기본 프로바이더를 두고, 새 Claude 세션은 그것으로 뜬다. 오른쪽 "정보"에서 쉬고 있는 세션의 프로바이더를 바꾸면 SDK 프로세스를 닫고 다음 전송에서 같은 대화를 `resume`으로 잇는다. 세션을 시작한 프로바이더는 기억해 두고 지난 세션을 열 때 쓴다.
+- 환경 변수: 프로바이더가 쓰는 변수(`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK` 등)를 로그인 셸 환경에서 먼저 지우고 그 프로바이더의 값만 넣는다. 로그인 프로바이더는 지금까지처럼 셸 환경 그대로다. 호환 주소에 키가 없으면 자리 표시 토큰을 넣어 이 Mac의 로그인이 그 주소로 가지 않게 한다.
+- 비밀: 키는 Electron `safeStorage`(macOS 키체인)로 암호화해 `provider-secrets.json`(권한 600)에 두고, 설정 파일 `providers.json`에는 없다. 화면에는 키가 있는지만 알린다. 키체인을 쓸 수 없으면 키를 저장하지 않는다. 오류 글에 키가 섞여 나오면 가린다.
+- 주소는 https만 받고, http는 이 Mac 안(localhost, 127.0.0.1, ::1)만 받는다.
+- 한계: 키는 Claude Code 프로세스의 환경 변수로 넘어가므로 그 세션의 Bash 도구에서도 보인다. 터미널에서 키를 환경 변수로 쓸 때와 같다. 사용자의 Claude Code `settings.json`에 `env`나 `apiKeyHelper`가 있으면 그것이 이길 수 있다.
+

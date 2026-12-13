@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import type { ProviderState } from '../../shared/providers'
 import type { AgentChoice } from '../../shared/types'
 import { ActiveSessions } from './ActiveSessions'
 import { Chat } from './Chat'
 import { errorText } from './chatLogic'
+import { ProviderSettings } from './Providers'
 import { Rail } from './Rail'
 import { SessionList } from './SessionList'
 import { initialState, reducer, titleOf } from './store'
@@ -11,6 +13,8 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
   const [notice, setNotice] = useState<string | null>(null)
   const [agents, setAgents] = useState<AgentChoice[]>([])
+  const [providers, setProviders] = useState<ProviderState>({ providers: [], folders: {}, secretsAvailable: false })
+  const [showProviders, setShowProviders] = useState(false)
   const latest = useRef(state)
   latest.current = state
 
@@ -28,6 +32,7 @@ export function App() {
   useEffect(() => {
     run(window.wwg.workspaces().then(setWorkspaces))
     run(window.wwg.agents().then(setAgents))
+    run(window.wwg.providers().then(setProviders))
     const unsubscribe = window.wwg.onEvent((event) => {
       dispatch({ type: 'event', event })
       // 차례가 끝나면 제목과 최근 순서가 바뀌므로 그 폴더의 목록을 다시 읽는다
@@ -52,6 +57,9 @@ export function App() {
         state={state}
         notice={notice}
         agents={agents}
+        providers={providers}
+        onFolderProvider={(dir, id) => run(window.wwg.setFolderProvider(dir, id).then(setProviders))}
+        onShowProviders={() => setShowProviders(true)}
         onOpen={(dir, sessionId, agent) => run(window.wwg.open(dir, sessionId, agent).then((view) => dispatch({ type: 'opened', view })))}
         onSelect={select}
         onAddWorkspace={() => run(window.wwg.addWorkspace().then(setWorkspaces))}
@@ -60,9 +68,10 @@ export function App() {
       <Chat view={view} title={view ? titleOf(state, view) : ''} />
       <aside className="rail" aria-label="세션 요약">
         {/* 세션을 바꾸면 모델 목록과 오류 표시를 새로 시작한다 */}
-        <Rail key={view?.key ?? ''} view={view} agentName={agents.find((a) => a.id === view?.agent)?.name ?? view?.agent ?? ''} />
+        <Rail key={view?.key ?? ''} view={view} providers={providers.providers} agentName={agents.find((a) => a.id === view?.agent)?.name ?? view?.agent ?? ''} />
         <ActiveSessions state={state} onSelect={select} />
       </aside>
+      {showProviders && <ProviderSettings state={providers} onChange={setProviders} onClose={() => setShowProviders(false)} />}
     </div>
   )
 }

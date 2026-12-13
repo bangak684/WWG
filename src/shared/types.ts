@@ -1,3 +1,5 @@
+import type { ProviderInput, ProviderState } from './providers'
+
 export type SessionState = 'running' | 'requires_action' | 'idle' | 'error'
 export type PermissionModeChoice = 'default' | 'acceptEdits' | 'plan' | 'auto'
 
@@ -36,6 +38,7 @@ export type SessionView = {
   key: string // 이 앱 실행 동안의 식별자. 지난 세션은 sessionId, 새 세션은 `new:<uuid>`
   sessionId: string | null
   agent: string // CLAUDE 또는 ACP 에이전트의 id
+  provider: string | null // Claude 세션이 모델을 부르는 프로바이더의 id. ACP 에이전트는 null
   dir: string
   title: string
   state: SessionState
@@ -68,5 +71,10 @@ export interface WwgApi {
   models(key: string): Promise<ModelChoice[]>
   setModel(key: string, model: string): Promise<void>
   setPermissionMode(key: string, mode: PermissionModeChoice): Promise<void>
+  providers(): Promise<ProviderState>
+  saveProvider(input: ProviderInput): Promise<ProviderState> // 키는 메인 프로세스가 암호화해 두고 다시 내주지 않는다
+  removeProvider(id: string): Promise<ProviderState>
+  setFolderProvider(dir: string, id: string): Promise<ProviderState> // 그 폴더에서 새로 여는 Claude 세션의 기본값
+  setProvider(key: string, id: string): Promise<void> // 쉬고 있는 Claude 세션의 프로바이더를 바꾼다
   onEvent(cb: (e: WwgEvent) => void): () => void // 구독 해제 함수를 돌려준다
 }

@@ -17,6 +17,11 @@ const api: WwgApi = {
   models: call('models'),
   setModel: call('setModel'),
   setPermissionMode: call('setPermissionMode'),
+  providers: call('providers'),
+  saveProvider: call('saveProvider'),
+  removeProvider: call('removeProvider'),
+  setFolderProvider: call('setFolderProvider'),
+  setProvider: call('setProvider'),
   onEvent: (cb) => {
     const listener = (_event: unknown, e: WwgEvent) => cb(e)
     ipcRenderer.on('wwg:event', listener)

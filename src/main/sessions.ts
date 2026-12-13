@@ -3,8 +3,10 @@ import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/c
 import { applyOps, toOps, type RawMessage } from '../shared/entries'
 import { deriveState, summarize } from '../shared/summarize'
 import { applyTaskMessage } from '../shared/tasks'
+import { LOGIN_PROVIDER } from '../shared/providers'
 import { CLAUDE, type Entry, type EntryOp, type GitInfo, type ModelChoice, type PermissionModeChoice, type RequestAnswer, type SessionMeta, type SessionView, type WwgEvent } from '../shared/types'
 import { PendingRequests } from './permissions'
+import type { ProviderStore } from './providers'
 import { createQueue } from './queue'
 
 // 세션 관리가 실제로 쓰는 만큼만 적는다. Claude SDK가 그대로 맞고, ACP 에이전트는 acp.ts의 어댑터가 이 모양을 만든다
@@ -15,6 +17,7 @@ export type Sdk = {
   getSessionMessages: (sessionId: string, options: { dir: string }) => Promise<RawMessage[]>
 }
 export const NOT_LOGGED_IN_HINT = '터미널에서 `claude`를 실행해 로그인한 뒤 다시 시도하세요.'
+export const PROVIDER_HINT = '오른쪽 정보의 프로바이더 설정(키, 주소, 지역)을 확인한 뒤 다시 시도하세요.'
 export const NEW_SESSION_TITLE = '새 세션'
 export const RECENT_EXTERNAL_MS = 120_000
 
@@ -42,10 +45,11 @@ type Deps = {
   emit: (e: WwgEvent) => void
   readGit: (dir: string) => Promise<GitInfo>
   claudePath?: string // 패키징된 앱에서만 넘긴다
+  providers?: Pick<ProviderStore, 'forSession' | 'remember' | 'has' | 'kind' | 'env' | 'redact'> // 없으면 모든 Claude 세션이 셸 환경 그대로 뜬다
   now?: () => number
 }
 
-const withHint = (text: string): string => (/not logged in|invalid api key|authentication/i.test(text) ? `${text}\n${NOT_LOGGED_IN_HINT}` : text)
+const AUTH_ERROR = /not logged in|invalid api key|authentication|unauthorized|credentials/i
 
 export class SessionManager {
   private deps: Deps
@@ -109,7 +113,18 @@ export class SessionManager {
     if (!text.trim()) return
     const entry: Entry = { kind: 'user', id: `local:${s.seq++}`, text }
     this.apply(s, [{ op: 'add', entry }], s.view.title === NEW_SESSION_TITLE ? { title: text.trim().slice(0, 60) } : {})
-    const run = s.run ?? this.start(s)
+    let run = s.run
+    if (!run) {
+      try {
+        run = this.start(s)
+      } catch (err) {
+        // 프로바이더의 키가 없는 경우처럼 띄우기 전에 실패하면 오류만 보이고 다음 전송에서 다시 시도한다
+        s.errored = true
+        this.addError(s, err instanceof Error ? err.message : String(err))
+        this.sync(s)
+        return
+      }
+    }
     run.queue.push({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null })
     s.errored = false
     s.sdkState = 'running'
@@ -150,6 +165,26 @@ export class SessionManager {
     this.patch(s, { permissionMode: mode })
   }
 
+  // 프로바이더는 프로세스를 띄울 때 정해진다. 쉬고 있는 프로세스를 닫고 다음 전송에서 같은 세션을 새 프로바이더로 잇는다
+  setProvider(key: string, provider: string): void {
+    const s = this.get(key)
+    if (s.view.agent !== CLAUDE) throw new Error('Claude 세션에서만 바꿀 수 있습니다')
+    if (!this.deps.providers?.has(provider)) throw new Error('모르는 프로바이더입니다')
+    if (s.view.state === 'running' || s.view.state === 'requires_action') throw new Error('실행 중에는 바꿀 수 없습니다. 끝나거나 멈춘 뒤에 바꿔 주세요')
+    if (s.view.provider === provider) return
+    const run = s.run
+    if (run) {
+      s.run = null
+      s.sdkState = null
+      run.pending.cancelAll()
+      run.queue.end()
+      run.query.close()
+    }
+    if (s.view.sessionId) this.deps.providers.remember(s.view.sessionId, provider)
+    // 모델 이름은 프로바이더마다 달라서 새 프로세스가 알려 줄 때까지 비운다
+    this.sync(s, { provider, model: null })
+  }
+
   activeCount(): number {
     return [...this.sessions.values()].filter((s) => s.view.state === 'running' || s.view.state === 'requires_action').length
   }
@@ -182,7 +217,8 @@ export class SessionManager {
   }
 
   private create(key: string, dir: string, sessionId: string | null, title: string, entries: Entry[], git: GitInfo, seq: number, agent: string): Session {
-    const view: SessionView = { key, sessionId, agent, dir, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null }
+    const provider = agent === CLAUDE ? (this.deps.providers?.forSession(sessionId, dir) ?? LOGIN_PROVIDER) : null
+    const view: SessionView = { key, sessionId, agent, provider, dir, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null }
     const s: Session = { view, run: null, sdkState: null, errored: false, started: false, startMode: null, seq, sawContext: false }
     this.sessions.set(key, s)
     return s
@@ -204,7 +240,7 @@ export class SessionManager {
       cwd: s.view.dir,
       resume: s.view.sessionId ?? undefined,
       // 권한은 사용자의 Claude Code 설정을 그대로 따른다. settingSources를 넘기지 않으면 모든 설정을 읽는다
-      env: { ...this.deps.env, CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', CLAUDE_CODE_ENABLE_TASKS: '0', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' },
+      env: { ...this.providerEnv(s), CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', CLAUDE_CODE_ENABLE_TASKS: '0', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' },
       systemPrompt: { type: 'preset', preset: 'claude_code' },
       includePartialMessages: true,
       canUseTool: (name, input, o) => pending.ask(name, input, o),
@@ -216,6 +252,11 @@ export class SessionManager {
     s.started = true
     void this.pump(s, run)
     return run
+  }
+
+  private providerEnv(s: Session): Record<string, string> {
+    const { providers, env } = this.deps
+    return providers && s.view.provider ? providers.env(s.view.provider, env) : env
   }
 
   private async pump(s: Session, run: Run): Promise<void> {
@@ -249,6 +290,7 @@ export class SessionManager {
       case 'system':
         if (msg.subtype === 'init') {
           this.patch(s, { sessionId: msg.session_id, model: msg.model, permissionMode: msg.permissionMode })
+          if (s.view.provider) this.deps.providers?.remember(msg.session_id, s.view.provider)
         } else if (msg.subtype === 'session_state_changed') {
           s.sdkState = msg.state
           this.sync(s)
@@ -290,8 +332,12 @@ export class SessionManager {
     }
   }
 
-  private addError(s: Session, text: string): void {
-    this.apply(s, [{ op: 'add', entry: { kind: 'error', id: `local:${s.seq++}`, text: withHint(text || '알 수 없는 오류') } }])
+  private addError(s: Session, raw: string): void {
+    const text = this.deps.providers?.redact(raw || '알 수 없는 오류') ?? (raw || '알 수 없는 오류')
+    const { providers } = this.deps
+    const login = !s.view.provider || !providers?.has(s.view.provider) || providers.kind(s.view.provider) === 'login'
+    const hinted = AUTH_ERROR.test(text) ? `${text}\n${login ? NOT_LOGGED_IN_HINT : PROVIDER_HINT}` : text
+    this.apply(s, [{ op: 'add', entry: { kind: 'error', id: `local:${s.seq++}`, text: hinted } }])
   }
 
   // 대화 항목을 반영하고, 요약과 함께 알린다

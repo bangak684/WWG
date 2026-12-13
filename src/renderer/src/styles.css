@@ -219,3 +219,20 @@ progress::-webkit-progress-value { background: var(--run); transition: width 0.3
 .active-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .active-row progress { grid-column: 2 / -1; }
 .empty { margin: auto; padding: 24px; color: var(--muted); text-align: center; }
+
+/* 프로바이더 */
+.folder-provider { flex: 0 1 auto; max-width: 45%; border: 0; background: none; color: var(--muted); font: inherit; font-size: 11px; }
+.providers { width: min(520px, 90vw); max-height: 85vh; padding: 16px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--ink); }
+.providers::backdrop { background: rgb(0 0 0 / 35%); }
+.providers-head { display: flex; align-items: center; justify-content: space-between; }
+.providers h2 { margin: 0; font-size: 15px; }
+.provider-list { margin: 12px 0; padding: 0; list-style: none; }
+.provider-list li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.provider-name { font-weight: 600; }
+.provider-kind { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.provider-form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.provider-form label { display: flex; flex-direction: column; gap: 3px; }
+.provider-form label > span:first-child { color: var(--muted); font-size: 12px; }
+.provider-form .check { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.provider-form input[type='password'], .provider-form select { font: inherit; color: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
+.provider-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }

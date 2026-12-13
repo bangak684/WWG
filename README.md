@@ -12,7 +12,11 @@ npm run package   # release/mac-arm64/WWG.app 생성 (이 Mac용 임시 서명)
 
 ## 로그인
 
-WWG는 자격 정보를 읽거나 저장하지 않고, 이 Mac의 Claude Code 로그인을 그대로 쓴다. 로그인이 안 되어 있으면 터미널에서 `claude`를 실행해 먼저 로그인한다.
+기본으로는 이 Mac의 Claude Code 로그인을 그대로 쓴다. 로그인이 안 되어 있으면 터미널에서 `claude`를 실행해 먼저 로그인한다.
+
+## 프로바이더
+
+왼쪽 아래 "프로바이더"에서 Claude 세션이 모델을 부르는 곳을 더할 수 있다. Anthropic API 키, Amazon Bedrock, Google Vertex AI, Anthropic 호환 주소(OpenRouter, LiteLLM, 로컬 게이트웨이)를 고를 수 있다. 폴더 이름 옆에서 그 폴더의 기본값을 정하고, 오른쪽 "정보"에서 쉬고 있는 세션의 프로바이더를 바꾼다. 키는 키체인으로 암호화해 이 Mac에만 둔다. Bedrock·Vertex는 터미널의 AWS·gcloud 로그인을 그대로 쓴다.
 
 ## 다른 에이전트
 

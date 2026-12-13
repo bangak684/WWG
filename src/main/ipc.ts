@@ -1,4 +1,5 @@
 import type { AgentChoice } from '../shared/types'
+import type { ProviderStore } from './providers'
 import type { SessionManager } from './sessions'
 import { isAnswer, isMode } from './validate'
 import { addWorkspace, removeWorkspace } from './workspaces'
@@ -15,7 +16,8 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 // 화면에서 온 값은 믿지 않는다. 모든 핸들러가 자료형을 먼저 검사한다.
 export function registerIpc(deps: {
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void // ipcMain.handle에서 event 인자를 뗀 것
-  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'models' | 'setModel' | 'setPermissionMode'>
+  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'models' | 'setModel' | 'setPermissionMode' | 'setProvider'>
+  providers: Pick<ProviderStore, 'state' | 'save' | 'remove' | 'setFolder'>
   agents: AgentChoice[] // 새 세션에 고를 수 있는 에이전트. 첫 항목이 Claude
   getWorkspaces: () => string[]
   setWorkspaces: (dirs: string[]) => void
@@ -57,4 +59,10 @@ export function registerIpc(deps: {
   on('models', async (key) => manager.models(str(key)))
   on('setModel', async (key, model) => manager.setModel(str(key), str(model)))
   on('setPermissionMode', async (key, mode) => manager.setPermissionMode(str(key), isMode(mode) ? mode : bad()))
+  // 키는 화면으로 다시 나가지 않는다. 상태에는 키가 있는지만 담긴다
+  on('providers', async () => deps.providers.state())
+  on('saveProvider', async (input) => deps.providers.save(input)) // 모양 검사는 저장소가 한다
+  on('removeProvider', async (id) => deps.providers.remove(str(id)))
+  on('setFolderProvider', async (dir, id) => deps.providers.setFolder(workspace(dir), str(id)))
+  on('setProvider', async (key, id) => manager.setProvider(str(key), str(id)))
 }
