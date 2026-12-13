@@ -14,15 +14,16 @@ function setup(over: { busy?: boolean; dirty?: boolean; confirm?: boolean } = {}
   const manager = { worktreeOf: vi.fn((key: string) => (key === 'k' ? { path: REC.path, branch: REC.branch } : key === 'foreign' ? { path: '/elsewhere', branch: 'x' } : null)), busyIn: vi.fn(() => over.busy ?? false), dropWorktree: vi.fn(async () => {}) }
   const worktrees = { find: vi.fn((p: string) => (p === REC.path ? REC : undefined)), remove: vi.fn() }
   const scheduler = { all: vi.fn(() => []), add: vi.fn(() => []), remove: vi.fn(() => []), setEnabled: vi.fn(() => []), runNow: vi.fn(async () => []) }
-  const git = vi.fn(async (_dir: string, args: string[]) => (args[0] === 'status' ? (over.dirty ? '?? x\n' : '') : ''))
+  const git = vi.fn(async (_dir: string, args: string[]): Promise<string> => (args[0] === 'status' ? (over.dirty ? '?? x\n' : '') : ''))
   const confirm = vi.fn(async () => over.confirm ?? true)
-  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager, worktrees, scheduler: scheduler as never, agents: ['claude'], getWorkspaces: () => ['/a'], git, confirm })
+  const ask = vi.fn(async (_message: string, _yes: string) => over.confirm ?? true)
+  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager, worktrees, scheduler: scheduler as never, agents: ['claude'], getWorkspaces: () => ['/a'], git, confirm, ask })
   const call = (channel: string, ...args: unknown[]) => handlers.get(`wwg:${channel}`)!(...args)
-  return { call, handlers, manager, worktrees, scheduler, git, confirm }
+  return { call, handlers, manager, worktrees, scheduler, git, confirm, ask }
 }
 
 test('채널 목록', () => {
-  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'removeSchedule', 'removeWorktree', 'runScheduleNow', 'schedules', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
+  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'mergeWorktree', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'runScheduleNow', 'schedules', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
 })
 
 test('WWG가 만든 워크트리만, 도는 세션이 없을 때만 지운다', async () => {
@@ -56,4 +57,28 @@ test('예약은 등록된 폴더와 에이전트, 맞는 모양만 받는다', a
   await expect(t.call('removeSchedule', 7)).rejects.toThrow('잘못된 요청')
   await t.call('setScheduleEnabled', 'id', false)
   expect(t.scheduler.setEnabled).toHaveBeenCalledWith('id', false)
+})
+
+test('합치기와 푸시도 WWG가 만든 워크트리에서, 도는 세션이 없을 때만 한다', async () => {
+  for (const channel of ['mergeWorktree', 'pushWorktree']) {
+    await expect(setup().call(channel, 'foreign')).rejects.toThrow('잘못된 요청')
+    await expect(setup().call(channel, 7)).rejects.toThrow('잘못된 요청')
+    const busy = setup({ busy: true })
+    await expect(busy.call(channel, 'k')).rejects.toThrow(BUSY_WORKTREE)
+    expect(busy.git).not.toHaveBeenCalled()
+  }
+})
+
+test('푸시는 확인 창에서 고른 대로 한다', async () => {
+  const remote = (t: ReturnType<typeof setup>) => t.git.mockImplementation(async (_dir, args) => (args[0] === 'remote' ? 'origin\n' : ''))
+  const no = setup({ confirm: false })
+  remote(no)
+  expect(await no.call('pushWorktree', 'k')).toBeNull()
+  expect(no.git).not.toHaveBeenCalledWith(REC.workspace, ['push', '-u', 'origin', REC.branch])
+
+  const yes = setup()
+  remote(yes)
+  expect(await yes.call('pushWorktree', 'k')).toMatch(/푸시했습니다/)
+  expect(yes.ask).toHaveBeenCalledWith(expect.stringContaining('푸시할까요'), '푸시')
+  expect(yes.git).toHaveBeenCalledWith(REC.workspace, ['push', '-u', 'origin', REC.branch])
 })

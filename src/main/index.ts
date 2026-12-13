@@ -203,7 +203,7 @@ app.whenReady().then(async () => {
     readDiff,
     usage: () => usage.report(Date.now()),
   })
-  registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, git, confirm: (message) => ask(message, '지우기') })
+  registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, git, confirm: (message) => ask(message, '지우기'), ask })
 
   app.on('before-quit', (event) => {
     const active = manager.activeCount()

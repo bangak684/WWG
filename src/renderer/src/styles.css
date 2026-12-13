@@ -75,7 +75,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .row-agent { flex: none; color: var(--muted); font-size: 11px; }
 /* 새 세션: 단추는 Claude, 옆의 선택 상자는 다른 에이전트 */
 .new-session { display: flex; gap: 2px; }
-.new-session button { flex: 1; width: auto; }
+.new-session button { white-space: nowrap; flex: 1; width: auto; }
 .new-session select { flex: none; width: auto; max-width: 50%; border: 0; background: none; font: inherit; font-size: 12px; }
 .list-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
 .hint { margin: 8px; color: var(--muted); }
@@ -247,8 +247,8 @@ progress::-webkit-progress-value { background: var(--run); transition: width 0.3
 .provider-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 /* 워크트리와 예약 실행 */
 .worktree-toggle { flex: none; display: flex; align-items: center; gap: 3px; padding: 0 4px; color: var(--muted); font-size: 12px; white-space: nowrap; }
-.info .worktree { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.info .worktree span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.info .worktree { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.info .worktree span { flex: 1 0 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .info .worktree .quiet { flex: none; width: auto; height: 22px; }
 .info .worktree .quiet:disabled { opacity: 0.4; }
 .schedules { margin-top: 2px; }

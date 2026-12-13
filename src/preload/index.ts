@@ -25,6 +25,8 @@ const api: WwgApi = {
   setFolderProvider: call('setFolderProvider'),
   setProvider: call('setProvider'),
   removeWorktree: call('removeWorktree'),
+  mergeWorktree: call('mergeWorktree'),
+  pushWorktree: call('pushWorktree'),
   schedules: call('schedules'),
   addSchedule: call('addSchedule'),
   removeSchedule: call('removeSchedule'),

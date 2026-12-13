@@ -46,7 +46,10 @@ function Info({ view, agentName, providers, onNotice }: { view: SessionView; age
             <dd className="worktree">
               <span title={view.worktree.path}>{view.worktree.path.split('/').at(-1)}</span>
               {/* 지우면 이 세션은 닫힌다. 변경이 남아 있으면 메인 프로세스가 한 번 더 묻는다 */}
-              <button className="quiet" disabled={view.state === 'running' || view.state === 'requires_action'} title="워크트리를 지운다. 병합되지 않은 브랜치는 남긴다" onClick={() => change(window.wwg.removeWorktree(view.key).then((text) => { if (text) onNotice(text) }))}>정리</button>
+              {/* 합치기와 푸시는 메인 프로세스가 확인 창으로 묻고 나서 한다 */}
+              <button className="quiet" disabled={busy} title="이 브랜치를 원래 폴더의 브랜치에 합친다" onClick={() => change(window.wwg.mergeWorktree(view.key).then((text) => { if (text) onNotice(text) }))}>합치기</button>
+              <button className="quiet" disabled={busy} title="이 브랜치를 원격 저장소에 보낸다" onClick={() => change(window.wwg.pushWorktree(view.key).then((text) => { if (text) onNotice(text) }))}>푸시</button>
+              <button className="quiet" disabled={busy} title="워크트리를 지운다. 병합되지 않은 브랜치는 남긴다" onClick={() => change(window.wwg.removeWorktree(view.key).then((text) => { if (text) onNotice(text) }))}>정리</button>
             </dd>
           </>
         )}
