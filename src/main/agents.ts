@@ -3,7 +3,9 @@ import { dirname } from 'node:path'
 import { CLAUDE } from '../shared/types'
 
 // ACP(Agent Client Protocol)를 stdio로 말하는 명령 하나가 에이전트 하나다
-export type AgentDef = { id: string; name: string; command: string; args: string[] }
+// approval: 'ask'(기본, 모든 권한 요청을 묻는다) 또는 'auto'(물어볼 기준에 걸리는 것만 묻는다. approval.ts)
+// subagent: true면 Claude 세션이 이 에이전트를 하위 에이전트로 부를 수 있다. 그때 권한 요청은 AI가 검토한다
+export type AgentDef = { id: string; name: string; command: string; args: string[]; approval?: 'ask' | 'auto'; subagent?: boolean }
 
 // Codex는 ACP를 직접 말하지 않아 어댑터를 거친다. 처음 쓸 때 npx가 그 버전을 내려받는다
 export const AGENT_PRESETS: AgentDef[] = [
@@ -12,7 +14,8 @@ export const AGENT_PRESETS: AgentDef[] = [
   { id: 'omp', name: 'Oh My Pi', command: 'omp', args: ['--mode', 'acp'] },
   { id: 'hermes', name: 'Hermes', command: 'hermes', args: ['acp'] },
   // Antigravity CLI(agy)는 1.5.0부터 ACP를 직접 말한다. 로그인은 터미널에서 `agy` 또는 `agy acp --login`으로 한 번 해 둔다
-  { id: 'antigravity', name: 'Antigravity', command: 'agy', args: ['acp'] },
+  // 묻는 횟수가 많아 자동 허용과 하위 에이전트를 켠다(사용자 요청). 끄려면 agents.json에 같은 id로 approval: "ask", subagent: false
+  { id: 'antigravity', name: 'Antigravity', command: 'agy', args: ['acp'], approval: 'auto', subagent: true },
 ]
 
 function isDef(v: unknown): v is AgentDef {
@@ -22,7 +25,9 @@ function isDef(v: unknown): v is AgentDef {
     typeof d.id === 'string' && /^[a-z0-9-]{1,32}$/.test(d.id) && d.id !== CLAUDE &&
     typeof d.name === 'string' && d.name.trim() !== '' &&
     typeof d.command === 'string' && d.command.trim() !== '' &&
-    Array.isArray(d.args) && d.args.every((a) => typeof a === 'string')
+    Array.isArray(d.args) && d.args.every((a) => typeof a === 'string') &&
+    (d.approval === undefined || d.approval === 'ask' || d.approval === 'auto') &&
+    (d.subagent === undefined || typeof d.subagent === 'boolean')
   )
 }
 

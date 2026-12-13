@@ -42,6 +42,8 @@ type Deps = {
   emit: (e: WwgEvent) => void
   readGit: (dir: string) => Promise<GitInfo>
   claudePath?: string // 패키징된 앱에서만 넘긴다
+  // Claude 세션에 붙이는 하위 에이전트 도구. ask는 이 세션의 권한 카드로 묻는다
+  subagents?: (ctx: { dir: string; env: Record<string, string>; ask: PendingRequests['ask'] }) => Options['mcpServers']
   now?: () => number
 }
 
@@ -211,6 +213,8 @@ export class SessionManager {
     }
     if (s.startMode) options.permissionMode = s.startMode
     if (this.deps.claudePath) options.pathToClaudeCodeExecutable = this.deps.claudePath
+    const subagents = s.view.agent === CLAUDE ? this.deps.subagents?.({ dir: s.view.dir, env: options.env as Record<string, string>, ask: (n, i, o) => pending.ask(n, i, o) }) : undefined
+    if (subagents && Object.keys(subagents).length) options.mcpServers = { ...options.mcpServers, ...subagents }
     const run: Run = { query: this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options }), queue, pending }
     s.run = run
     s.started = true

@@ -23,17 +23,21 @@ const tempDir = () => {
 const antigravity = () => AGENT_PRESETS.find((a) => a.id === 'antigravity') as AgentDef
 
 test('기본 목록에 Antigravity가 agy acp 명령으로 들어 있다', () => {
-  expect(antigravity()).toEqual({ id: 'antigravity', name: 'Antigravity', command: 'agy', args: ['acp'] })
+  expect(antigravity()).toEqual({ id: 'antigravity', name: 'Antigravity', command: 'agy', args: ['acp'], approval: 'auto', subagent: true })
   const dir = tempDir()
   expect(loadAgents(join(dir, '없는 파일.json')).map((a) => a.id)).toContain('antigravity')
 })
 
-test('agents.json으로 Antigravity 명령을 고칠 수 있다 (절대 경로, 추가 플래그)', () => {
+test('agents.json으로 Antigravity 명령을 고치고 자동 허용·하위 에이전트를 끌 수 있다', () => {
   const dir = tempDir()
   const file = join(dir, 'agents.json')
-  writeFileSync(file, JSON.stringify({ agents: [{ id: 'antigravity', name: 'Antigravity', command: '/opt/homebrew/bin/agy', args: ['acp', '--sandbox'] }] }))
+  writeFileSync(file, JSON.stringify({ agents: [
+    { id: 'antigravity', name: 'Antigravity', command: '/opt/homebrew/bin/agy', args: ['acp', '--sandbox'], approval: 'ask', subagent: false },
+    { id: 'bad', name: '틀린 값', command: 'x', args: [], approval: 'always' },
+  ] }))
   const list = loadAgents(file)
-  expect(list.filter((a) => a.id === 'antigravity')).toEqual([{ id: 'antigravity', name: 'Antigravity', command: '/opt/homebrew/bin/agy', args: ['acp', '--sandbox'] }])
+  expect(list.filter((a) => a.id === 'antigravity')).toEqual([{ id: 'antigravity', name: 'Antigravity', command: '/opt/homebrew/bin/agy', args: ['acp', '--sandbox'], approval: 'ask', subagent: false }])
+  expect(list.some((a) => a.id === 'bad')).toBe(false)
 })
 
 test('ACP 오류 -32000은 로그인이 필요하다고 알린다', () => {
@@ -42,13 +46,13 @@ test('ACP 오류 -32000은 로그인이 필요하다고 알린다', () => {
   expect(errorText({})).toBe('에이전트 오류')
 })
 
-type Drive = { resume?: string; env?: Record<string, string>; allow?: boolean; send?: string }
+type Drive = { resume?: string; env?: Record<string, string>; allow?: boolean; send?: string; approval?: 'ask' | 'auto' }
 
 // acpSdk를 세션 관리처럼 돌린다. 결과가 오면 입력을 닫는다. 오류는 결과 메시지로 오거나 끝에 던져진다
-async function drive({ resume, env = {}, allow = true, send }: Drive) {
+async function drive({ resume, env = {}, allow = true, send, approval = 'ask' }: Drive) {
   const dir = tempDir()
   const index = createSessionIndex(join(dir, 'agent-sessions.json'))
-  const def: AgentDef = { ...antigravity(), command: process.execPath, args: [FAKE_AGY] }
+  const def: AgentDef = { ...antigravity(), command: process.execPath, args: [FAKE_AGY], approval }
   const prompt = createQueue<SDKUserMessage>()
   const asked: Array<{ name: string; input: unknown }> = []
   const run = acpSdk(def, index).query({
@@ -128,4 +132,17 @@ test('로그인이 안 되어 있으면 로그인하라고 알린다', async () 
   expect(errors).toHaveLength(1)
   expect(errors[0]).toContain('로그인이 필요합니다 (Authentication required)')
   expect(errors[0]).toContain('터미널에서')
+})
+
+test('자동 허용: 읽기·검사 명령은 묻지 않고 이번 한 번 허용하고, 대화에 [자동 허용]으로 보인다', async () => {
+  const { messages, errors, asked } = await drive({ send: '테스트 돌려줘', approval: 'auto' })
+  expect(errors).toEqual([])
+  expect(asked).toEqual([])
+  expect(lines(messages)).toContain('결과: [자동 허용: 읽기·검사 명령]\n고름: allow')
+})
+
+test('자동 허용이어도 물어볼 기준(git push)은 이유를 붙여 묻는다', async () => {
+  const { messages, asked } = await drive({ send: '올려줘', approval: 'auto', env: { FAKE_AGY_COMMAND: 'git push origin main' } })
+  expect(asked).toEqual([{ name: 'Bash', input: { command: 'git push origin main', 'WWG 검토': '물어볼 기준: git push' } }])
+  expect(lines(messages)).toContain('결과: 고름: allow')
 })

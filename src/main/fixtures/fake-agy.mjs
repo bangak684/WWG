@@ -1,7 +1,7 @@
 // Antigravity CLI의 `agy acp`를 흉내 내는 가짜 ACP 에이전트. 공식 문서(antigravity.google/docs/ide/extensions/acp)에 적힌 동작만 따른다:
 // 프로토콜 버전 1, 이름 'Antigravity ACP Server', 세션 불러오기 지원, 로그인이 없으면 -32000 'Authentication required',
 // 명령·편집 전에 허용(Allow)·거절(Deny)을 묻는다. 허용·거절 선택지의 kind(allow_once/reject_once)는 문서에 없어 가정이다.
-// FAKE_AGY_AUTH=missing 이면 로그인이 안 된 상태로 답한다
+// FAKE_AGY_AUTH=missing 이면 로그인이 안 된 상태로 답한다. FAKE_AGY_COMMAND로 실행하려는 명령을 바꾼다
 import { createInterface } from 'node:readline'
 
 const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
@@ -55,7 +55,8 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       update(sid, { sessionUpdate: 'available_commands_update', availableCommands: [] })
       update(sid, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '생각 중' } })
       update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '실행하겠습니다.' } })
-      update(sid, { sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'npm test', kind: 'execute', status: 'pending', rawInput: { command: 'npm test' } })
+      const command = process.env.FAKE_AGY_COMMAND ?? 'npm test'
+      update(sid, { sessionUpdate: 'tool_call', toolCallId: 'c1', title: command, kind: 'execute', status: 'pending', rawInput: { command } })
       const answer = await ask({
         sessionId: sid,
         toolCall: { toolCallId: 'c1' },

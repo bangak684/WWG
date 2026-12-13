@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { AgentDef, SessionIndex } from './agents'
+import { autoGate, recordApproval, type Gate } from './approval'
 import { createQueue } from './queue'
 import type { Sdk } from './sessions'
 
@@ -48,6 +49,7 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
   let userText = '' // 지난 기록의 사용자 글
   let plans = 0
   const calls = new Map<string, Json>()
+  const notes = new Map<string, string>() // WWG가 대신 답한 권한 요청. 도구 결과 앞에 보인다
   const out = (msg: Json) => emit({ parent_tool_use_id: null, ...msg } as unknown as SDKMessage)
   const flush = () => {
     if (userText.trim()) out({ type: 'user', message: { role: 'user', content: userText } })
@@ -60,6 +62,7 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
   return {
     flush,
     call: (id: string): Json => calls.get(id) ?? {},
+    note: (id: string, text: string): void => void notes.set(id, text),
     update(u: unknown): void {
       if (!isObj(u)) return
       switch (u.sessionUpdate) {
@@ -91,7 +94,9 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
           }
           if (!done) return
           const raw = call.rawOutput
-          const result = textOf(call.content) || (typeof raw === 'string' ? raw : raw === undefined ? '' : (JSON.stringify(raw, null, 2) ?? ''))
+          const output = textOf(call.content) || (typeof raw === 'string' ? raw : raw === undefined ? '' : (JSON.stringify(raw, null, 2) ?? ''))
+          const note = notes.get(u.toolCallId)
+          const result = note ? `[${note}]${output ? `\n${output}` : ''}` : output
           out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: u.toolCallId, content: result, is_error: u.status === 'failed' }] } })
           return
         }
@@ -114,7 +119,9 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
 const errorResult = (text: string): SDKMessage => ({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: [text] }) as unknown as SDKMessage
 const state = (value: 'idle' | 'running'): SDKMessage => ({ type: 'system', subtype: 'session_state_changed', state: value }) as unknown as SDKMessage
 
-export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
+// gate가 있으면 권한 요청을 먼저 gate에 묻는다. 'ask'일 때만 사용자 카드(canUseTool)로 넘긴다.
+// approval이 'auto'인 에이전트는 따로 주지 않아도 autoGate를 쓴다
+export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefined = def.approval === 'auto' ? autoGate : undefined): Sdk {
   return {
     listSessions: async ({ dir }) => index.list(def.id, dir).map((s) => ({ sessionId: s.sessionId, summary: s.title, lastModified: s.lastModified })),
     // 기록 파일을 직접 읽지 않는다. 세션을 열면 에이전트가 session/load로 기록을 다시 보내 준다
@@ -169,8 +176,21 @@ export function acpSdk(def: AgentDef, index: SessionIndex): Sdk {
       const decide = async (params: Json): Promise<Json> => {
         const asked = isObj(params.toolCall) ? params.toolCall : {}
         const id = typeof asked.toolCallId === 'string' ? asked.toolCallId : `permission:${nextId++}`
-        const tool = toolOf({ ...tr.call(id), ...asked })
-        const answer = options.canUseTool ? await options.canUseTool(tool.name, tool.input, { signal: aborter.signal, toolUseID: id } as never) : { behavior: 'deny' }
+        const call = { ...tr.call(id), ...asked }
+        const tool = toolOf(call)
+        let input = tool.input
+        if (gate) {
+          const verdict = await gate({ call, cwd, signal: aborter.signal }).catch((err: unknown) => ({ decision: 'ask' as const, note: `자동 판단 실패: ${err instanceof Error ? err.message : String(err)}` }))
+          // 고를 선택지가 없으면(예: '이번 한 번'이 없음) 넓히지 않고 사용자에게 묻는다
+          const optionId = verdict.decision === 'ask' ? undefined : pickOption(params.options, verdict.decision === 'allow')
+          recordApproval({ agent: def.id, sessionId, dir: cwd, tool: `${tool.name} ${String(call.title ?? '')}`.trim(), decision: optionId === undefined ? 'ask' : verdict.decision, by: 'by' in verdict ? verdict.by : 'rule', note: verdict.note })
+          if (optionId !== undefined) {
+            tr.note(id, verdict.note)
+            return { outcome: 'selected', optionId }
+          }
+          input = { ...input, 'WWG 검토': verdict.note }
+        }
+        const answer = options.canUseTool ? await options.canUseTool(tool.name, input, { signal: aborter.signal, toolUseID: id } as never) : { behavior: 'deny' }
         const optionId = pickOption(params.options, answer?.behavior === 'allow')
         return optionId === undefined ? { outcome: 'cancelled' } : { outcome: 'selected', optionId }
       }
