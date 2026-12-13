@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { IDLE_MIN_TOKENS, MAX_IDLE_MINUTES, MAX_MAX_TOKENS, MIN_MAX_TOKENS, type CompactSettings } from '../../shared/compaction'
+import { IDLE_MIN_TOKENS, MAX_IDLE_MINUTES, type CompactSettings } from '../../shared/compaction'
 import { errorText } from './chatLogic'
 
+// 최대 길이는 100k부터 1,000k까지 100k 단위로 고른다
+const STEPS = Array.from({ length: 10 }, (_, i) => (i + 1) * 100_000)
 const toText = (n: number | null) => (n === null ? '' : String(n))
 const toNumber = (text: string) => (text.trim() ? Number(text) : null)
 
@@ -31,8 +33,13 @@ export function CompactSettingsForm() {
       <form className="provider-form" onSubmit={submit} onChange={() => setSaved(false)}>
         <label>
           <span>컨텍스트 최대 길이 (토큰)</span>
-          <input type="number" inputMode="numeric" min={MIN_MAX_TOKENS} max={MAX_MAX_TOKENS} step={1000} value={maxTokens} disabled={!loaded} onChange={(e) => setMaxTokens(e.target.value)} />
-          <small>대화가 이 길이에 닿았으면 압축합니다. {MIN_MAX_TOKENS.toLocaleString()} 이상.</small>
+          <select value={maxTokens} disabled={!loaded} onChange={(e) => setMaxTokens(e.target.value)}>
+            <option value="">끄기</option>
+            {/* 전에 100k 단위가 아닌 값으로 저장해 둔 것도 그대로 보여 준다 */}
+            {maxTokens && !STEPS.includes(Number(maxTokens)) && <option value={maxTokens}>{Number(maxTokens).toLocaleString()}</option>}
+            {STEPS.map((n) => <option key={n} value={n}>{n / 1000}k</option>)}
+          </select>
+          <small>대화가 이 길이에 닿았으면 압축합니다. 모델의 한도보다 크게 잡으면 한도 근처에서 Claude Code가 스스로 압축합니다.</small>
         </label>
         <label>
           <span>쉰 시간 (분)</span>
