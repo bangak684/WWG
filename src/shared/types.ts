@@ -115,6 +115,8 @@ export interface WwgApi {
   setFolderProvider(dir: string, id: string): Promise<ProviderState> // 그 폴더에서 새로 여는 Claude 세션의 기본값
   setProvider(key: string, id: string): Promise<void> // 쉬고 있는 Claude 세션의 프로바이더를 바꾼다
   removeWorktree(key: string): Promise<string | null> // 확인 창에서 취소하면 null, 지우면 결과 한 줄
+  mergeWorktree(key: string): Promise<string | null> // 원래 폴더의 브랜치에 합친다. 취소하면 null
+  pushWorktree(key: string): Promise<string | null> // 브랜치를 원격에 보낸다. 취소하면 null
   schedules(): Promise<Schedule[]>
   addSchedule(input: ScheduleInput): Promise<Schedule[]>
   removeSchedule(id: string): Promise<Schedule[]>

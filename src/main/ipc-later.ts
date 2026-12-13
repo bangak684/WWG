@@ -1,8 +1,8 @@
 import type { SessionManager } from './sessions'
 import { isScheduleInput, type Scheduler } from './schedules'
-import { removeWorktree, type Git, type WorktreeStore } from './worktrees'
+import { mergeWorktree, pushWorktree, removeWorktree, type Git, type WorktreeStore } from './worktrees'
 
-export const BUSY_WORKTREE = '이 워크트리에서 도는 세션이 있습니다. 먼저 중단하거나 답한 뒤에 지우세요.'
+export const BUSY_WORKTREE = '이 워크트리에서 도는 세션이 있습니다. 먼저 중단하거나 답한 뒤에 다시 시도하세요.'
 
 function bad(): never {
   throw new Error('잘못된 요청')
@@ -19,17 +19,26 @@ export function registerLaterIpc(deps: {
   getWorkspaces: () => string[]
   git: Git
   confirm: (message: string) => Promise<boolean>
+  ask: (message: string, yes: string) => Promise<boolean>
 }): void {
   const on = (name: string, fn: (...args: unknown[]) => Promise<unknown>) => deps.handle(`wwg:${name}`, fn)
 
-  on('removeWorktree', async (key) => {
+  // WWG가 만든 워크트리만, 그 안에서 도는 세션이 없을 때만 건드린다
+  const idle = (key: unknown) => {
     const ref = deps.manager.worktreeOf(str(key)) ?? bad()
-    const rec = deps.worktrees.find(ref.path) ?? bad() // WWG가 만든 워크트리만 지운다
+    const rec = deps.worktrees.find(ref.path) ?? bad()
     if (deps.manager.busyIn(rec.path)) throw new Error(BUSY_WORKTREE)
+    return rec
+  }
+
+  on('removeWorktree', async (key) => {
+    const rec = idle(key)
     const result = await removeWorktree(rec, { git: deps.git, confirm: deps.confirm, beforeRemove: () => deps.manager.dropWorktree(rec.path) })
     if (result !== null) deps.worktrees.remove(rec.path)
     return result
   })
+  on('mergeWorktree', async (key) => mergeWorktree(idle(key), { git: deps.git, ask: deps.ask }))
+  on('pushWorktree', async (key) => pushWorktree(idle(key), { git: deps.git, ask: deps.ask }))
 
   on('schedules', async () => deps.scheduler.all())
   on('addSchedule', async (input) => {

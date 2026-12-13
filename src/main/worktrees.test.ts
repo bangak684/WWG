@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
-import { createWorktree, createWorktreeStore, git, NO_COMMIT, NOT_A_REPO, removeWorktree, worktreeName } from './worktrees'
+import { createWorktree, createWorktreeStore, DETACHED, git, LOOSE_IN_WORKSPACE, LOOSE_IN_WORKTREE, MERGE_CONFLICT, mergeWorktree, NO_COMMIT, NO_REMOTE, NOT_A_REPO, NOTHING_TO_MERGE, pushWorktree, removeWorktree, worktreeName } from './worktrees'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'wwg-wt-'))
 const sh = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args]).toString()
@@ -97,4 +97,94 @@ test('목록 파일은 작업공간별로 읽고, 디스크에서 사라진 워�
   expect(again.find('/없는/워크트리')?.branch).toBe('wwg/2')
   again.remove(live)
   expect(createWorktreeStore(file).list('/a')).toEqual([])
+})
+
+// 합치기·푸시: 워크트리에서 커밋을 하나 만든 저장소
+async function worked(file = 'app/b.txt', text = 'new\n') {
+  const dir = repo()
+  const rec = await createWorktree(dir, { root: tmp(), git, now: NOW, suffix: 'ab12' })
+  writeFileSync(join(rec.path, file), text)
+  sh(rec.path, 'add', '.')
+  sh(rec.path, 'commit', '-m', 'work')
+  return { dir, rec }
+}
+
+test('워크트리 브랜치를 원래 브랜치에 합친다', async () => {
+  const { dir, rec } = await worked()
+  const ask = vi.fn(async () => true)
+  expect(await mergeWorktree(rec, { git, ask })).toBe("main에 커밋 1개를 합쳤습니다. '정리'로 워크트리를 지울 수 있습니다.")
+  expect(existsSync(join(dir, 'app', 'b.txt'))).toBe(true)
+  expect(ask).toHaveBeenCalledWith(expect.stringMatching(/^wwg\/1213-1604-ab12의 커밋 1개를 main에 합칠까요\?\n.*1 file changed/), '합치기')
+})
+
+test('합치기를 취소하면 아무것도 바꾸지 않는다', async () => {
+  const { dir, rec } = await worked()
+  expect(await mergeWorktree(rec, { git, ask: async () => false })).toBeNull()
+  expect(existsSync(join(dir, 'app', 'b.txt'))).toBe(false)
+})
+
+test('합칠 커밋이 없으면 묻지 않고 알린다', async () => {
+  const dir = repo()
+  const rec = await createWorktree(dir, { root: tmp(), git, now: NOW, suffix: 'ab12' })
+  const ask = vi.fn(async () => true)
+  await expect(mergeWorktree(rec, { git, ask })).rejects.toThrow(NOTHING_TO_MERGE)
+  expect(ask).not.toHaveBeenCalled()
+})
+
+test('충돌이 나는 합치기는 묻지 않고 거절하고 원래 폴더를 그대로 둔다', async () => {
+  const { dir, rec } = await worked('app/a.txt', 'worktree\n')
+  writeFileSync(join(dir, 'app', 'a.txt'), 'main\n')
+  sh(dir, 'commit', '-am', 'main change')
+  const ask = vi.fn(async () => true)
+  await expect(mergeWorktree(rec, { git, ask })).rejects.toThrow(MERGE_CONFLICT)
+  expect(ask).not.toHaveBeenCalled()
+  expect(sh(dir, 'status', '--porcelain')).toBe('')
+  expect(sh(dir, 'log', '--oneline').trim().split('\n')).toHaveLength(2)
+})
+
+test('커밋하지 않은 변경이 있으면 확인 글에서 알린다', async () => {
+  const { dir, rec } = await worked()
+  writeFileSync(join(dir, 'app', 'a.txt'), 'edited\n')
+  writeFileSync(join(rec.path, 'loose.txt'), 'x\n')
+  const ask = vi.fn(async (_message: string) => false)
+  await mergeWorktree(rec, { git, ask })
+  expect(ask.mock.calls[0][0]).toContain(LOOSE_IN_WORKTREE)
+  expect(ask.mock.calls[0][0]).toContain(LOOSE_IN_WORKSPACE)
+})
+
+test('원래 폴더의 변경과 겹쳐 git이 거부하면 원래 폴더를 그대로 둔다', async () => {
+  const { dir, rec } = await worked()
+  writeFileSync(join(dir, 'app', 'b.txt'), 'mine\n') // 추적되지 않은 같은 이름의 파일
+  await expect(mergeWorktree(rec, { git, ask: async () => true })).rejects.toThrow()
+  expect(readFileSync(join(dir, 'app', 'b.txt'), 'utf8')).toBe('mine\n')
+  expect(sh(dir, 'log', '--oneline').trim().split('\n')).toHaveLength(1)
+})
+
+test('브랜치 위에 있지 않은 원래 폴더에는 합치지 않는다', async () => {
+  const { dir, rec } = await worked()
+  sh(dir, 'checkout', '--detach')
+  await expect(mergeWorktree(rec, { git, ask: async () => true })).rejects.toThrow(DETACHED)
+})
+
+test('워크트리 브랜치를 원격에 푸시한다', async () => {
+  const { dir, rec } = await worked()
+  const remote = tmp()
+  sh(remote, 'init', '--bare')
+  sh(dir, 'remote', 'add', 'origin', remote)
+  const ask = vi.fn(async () => true)
+  expect(await pushWorktree(rec, { git, ask })).toBe('origin에 wwg/1213-1604-ab12를 푸시했습니다.')
+  expect(ask).toHaveBeenCalledWith('브랜치 wwg/1213-1604-ab12를 origin에 푸시할까요?', '푸시')
+  expect(sh(remote, 'branch', '--list', 'wwg/*')).toContain('wwg/1213-1604-ab12')
+})
+
+test('푸시를 취소하면 보내지 않고, 원격이 없으면 묻지 않고 알린다', async () => {
+  const { dir, rec } = await worked()
+  const ask = vi.fn(async () => false)
+  await expect(pushWorktree(rec, { git, ask })).rejects.toThrow(NO_REMOTE)
+  expect(ask).not.toHaveBeenCalled()
+  const remote = tmp()
+  sh(remote, 'init', '--bare')
+  sh(dir, 'remote', 'add', 'up', remote)
+  expect(await pushWorktree(rec, { git, ask })).toBeNull()
+  expect(sh(remote, 'branch', '--list', 'wwg/*')).toBe('')
 })

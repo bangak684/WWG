@@ -57,6 +57,48 @@ export async function removeWorktree(rec: WorktreeRecord, hooks: RemoveHooks): P
   }
 }
 
+export const DETACHED = '원래 폴더가 브랜치 위에 있지 않아 합칠 수 없습니다.'
+export const NOTHING_TO_MERGE = '합칠 커밋이 없습니다. 워크트리에서 변경을 커밋한 뒤 다시 시도하세요.'
+export const MERGE_CONFLICT = '충돌이 있어 자동으로 합칠 수 없습니다. 워크트리 세션에서 원래 브랜치를 먼저 합쳐 충돌을 풀거나 터미널에서 직접 합치세요.'
+export const NO_REMOTE = '원격 저장소가 없어 푸시할 수 없습니다.'
+export const LOOSE_IN_WORKTREE = '워크트리에 커밋하지 않은 변경이 있습니다. 그 변경은 들어가지 않습니다.'
+export const LOOSE_IN_WORKSPACE = '원래 폴더에 커밋하지 않은 변경이 있습니다. 합칠 파일과 겹치면 git이 합치기를 거부합니다.'
+
+export type AskHooks = { git: Git; ask: (message: string, yes: string) => Promise<boolean> }
+
+const loose = async (git: Git, dir: string) => existsSync(dir) && (await git(dir, ['status', '--porcelain']).catch(() => '')).trim() !== ''
+
+// 원래 폴더가 지금 서 있는 브랜치에 합친다. 확인 창에서 취소하면 null
+export async function mergeWorktree(rec: WorktreeRecord, hooks: AskHooks): Promise<string | null> {
+  const { git } = hooks
+  const target = (await git(rec.workspace, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => Promise.reject(new Error(DETACHED)))).trim()
+  const count = Number((await git(rec.workspace, ['rev-list', '--count', `${target}..${rec.branch}`])).trim())
+  if (!count) throw new Error(NOTHING_TO_MERGE)
+  // shortcut: merge-tree가 실패하면 모두 충돌로 본다(git 2.38 미만도 여기에 걸린다), 옛 git을 써야 하면 오류를 나눌 것
+  await git(rec.workspace, ['merge-tree', '--write-tree', target, rec.branch]).catch(() => Promise.reject(new Error(MERGE_CONFLICT)))
+  const stat = (await git(rec.workspace, ['diff', '--shortstat', `${target}...${rec.branch}`])).trim()
+  const notes = [(await loose(git, rec.path)) && LOOSE_IN_WORKTREE, (await loose(git, rec.workspace)) && LOOSE_IN_WORKSPACE].filter(Boolean)
+  if (!(await hooks.ask([`${rec.branch}의 커밋 ${count}개를 ${target}에 합칠까요?`, stat, ...notes].join('\n'), '합치기'))) return null
+  try {
+    await git(rec.workspace, ['merge', '--no-edit', rec.branch])
+  } catch (e) {
+    await git(rec.workspace, ['merge', '--abort']).catch(() => '') // 시작도 못 한 합치기에는 되돌릴 것이 없다
+    throw e
+  }
+  return `${target}에 커밋 ${count}개를 합쳤습니다. '정리'로 워크트리를 지울 수 있습니다.`
+}
+
+// origin이 있으면 origin, 없으면 첫 원격으로 브랜치를 보낸다. 확인 창에서 취소하면 null
+export async function pushWorktree(rec: WorktreeRecord, hooks: AskHooks): Promise<string | null> {
+  const remotes = (await hooks.git(rec.workspace, ['remote'])).split('\n').filter(Boolean)
+  const remote = remotes.includes('origin') ? 'origin' : remotes[0]
+  if (!remote) throw new Error(NO_REMOTE)
+  const note = (await loose(hooks.git, rec.path)) ? `\n${LOOSE_IN_WORKTREE}` : ''
+  if (!(await hooks.ask(`브랜치 ${rec.branch}를 ${remote}에 푸시할까요?${note}`, '푸시'))) return null
+  await hooks.git(rec.workspace, ['push', '-u', remote, rec.branch])
+  return `${remote}에 ${rec.branch}를 푸시했습니다.`
+}
+
 export type WorktreeStore = { list(workspace: string): WorktreeRecord[]; find(path: string): WorktreeRecord | undefined; add(rec: WorktreeRecord): void; remove(path: string): void }
 
 const isRecord = (v: unknown): v is WorktreeRecord => {
