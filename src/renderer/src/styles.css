@@ -60,10 +60,6 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .new-session select { flex: 0 1 auto; min-width: 0; width: auto; max-width: 50%; border: 0; background: none; font: inherit; font-size: 12px; }
 .list-foot { flex: none; padding-top: 6px; border-top: 1px solid var(--line); }
 .hint { margin: 8px; color: var(--muted); }
-/* 스킬·플러그인: 목록 아래. 요약은 줄에 올리면 보인다 */
-.library { margin: 10px 0 0; }
-.library-row { gap: 8px; height: 28px; padding-right: 4px; }
-.library-row:hover .icon-button, .library-row .icon-button:focus-visible { opacity: 1; }
 .notice { margin: 0 2px 8px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--err) 14%, transparent); overflow-wrap: anywhere; }
 
 /* 단추와 입력 */
@@ -218,15 +214,12 @@ progress::-webkit-progress-value { border-radius: 2px; background: var(--accent)
 
 /* 프로바이더 */
 .folder-provider { flex: 0 1 auto; max-width: 45%; border: 0; background: none; color: var(--muted); font: inherit; font-size: 11px; }
-.providers { width: min(520px, 90vw); max-height: 85vh; padding: 18px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); color: var(--ink); }
-.providers::backdrop, .diff::backdrop, .palette::backdrop { background: rgb(0 0 0 / 32%); }
-.providers, .diff, .palette { box-shadow: var(--shadow-dialog); }
+.diff::backdrop, .palette::backdrop { background: rgb(0 0 0 / 32%); }
+.diff, .palette { box-shadow: var(--shadow-dialog); }
 @media (prefers-reduced-motion: no-preference) {
-  .providers[open], .diff[open], .palette[open] { transition: opacity 0.18s var(--ease), translate 0.18s var(--ease); }
-  @starting-style { .providers[open], .diff[open], .palette[open] { opacity: 0; translate: 0 6px; } }
+  .diff[open], .palette[open] { transition: opacity 0.18s var(--ease), translate 0.18s var(--ease); }
+  @starting-style { .diff[open], .palette[open] { opacity: 0; translate: 0 6px; } }
 }
-.providers-head { display: flex; align-items: center; justify-content: space-between; }
-.providers h2 { margin: 0; font-size: 15px; }
 .provider-list { margin: 12px 0; padding: 0; list-style: none; }
 .provider-list li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .provider-name { font-weight: 600; }
@@ -291,10 +284,12 @@ kbd { display: inline-block; margin-left: 6px; padding: 0 4px; border: 1px solid
 .palette .none { padding: 14px; }
 
 /* 사용량 */
-.usage-table { width: 100%; margin-top: 14px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+/* 두 표의 열이 같은 자리에 오도록 숫자 열의 폭을 고정한다 */
+.usage-table { width: 100%; margin-top: 14px; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.usage-table thead th:not(:first-child) { width: 120px; }
 .usage-table caption { padding-bottom: 4px; font-weight: 600; text-align: left; }
 .usage-table th, .usage-table td { padding: 5px 0; border-bottom: 1px solid var(--line); font-weight: 400; text-align: right; }
-.usage-table th:first-child { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.usage-table th:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .usage-table thead th { color: var(--muted); font-size: 12px; }
 .usage-table small { display: block; color: var(--muted); font-size: 11px; }
 
@@ -339,8 +334,8 @@ kbd { display: inline-block; margin-left: 6px; padding: 0 4px; border: 1px solid
 .settings-page .keys { gap: 10px; }
 .settings-select { flex: 0 1 auto; max-width: 40%; height: 28px; padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: inherit; font: inherit; }
 .provider-actions { align-items: center; }
-.list-foot { display: flex; align-items: center; gap: 2px; }
-.list-foot .icon-button { display: grid; place-items: center; width: 26px; height: 26px; }
+.list-foot .quiet { display: flex; align-items: center; gap: 8px; }
+.list-foot kbd { margin-left: auto; }
 
 /* 테마 고르기: 테마마다 그 색으로 그린 작은 창을 보여 준다 */
 .look-themes, .look-modes { min-width: 0; margin: 0 0 22px; padding: 0; border: 0; }

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
 import { CLAUDE, type AgentChoice, type OpenOptions, type Schedule, type SessionState } from '../../shared/types'
 import { FolderSchedules } from './Schedules'
@@ -17,7 +17,6 @@ type Handlers = {
   onAddWorkspace: () => void
   onRemoveWorkspace: (dir: string) => void
   onFolderProvider: (dir: string, id: string) => void
-  onShowUsage: () => void
   onShowSettings: () => void
   onFind: () => void
   run: (work: Promise<unknown>) => void
@@ -79,7 +78,7 @@ function Folder({ dir, rows, selected, agents, providers, schedules, onOpen, onS
   )
 }
 
-export function SessionList({ state, notice, agents, providers, library, ...handlers }: { state: AppState; notice: string | null; agents: AgentChoice[]; providers: ProviderState; library?: ReactNode } & Handlers) {
+export function SessionList({ state, notice, agents, providers, ...handlers }: { state: AppState; notice: string | null; agents: AgentChoice[]; providers: ProviderState } & Handlers) {
   return (
     <nav className="list" aria-label="세션 목록">
       {/* 창의 신호등 단추가 놓이는 자리. 여기를 잡고 창을 옮긴다 */}
@@ -93,11 +92,10 @@ export function SessionList({ state, notice, agents, providers, library, ...hand
           <Folder key={dir} dir={dir} rows={rowsFor(state, dir)} selected={state.selected} agents={agents} providers={providers} schedules={state.schedules ?? []} {...handlers} />
         ))}
         <button className="quiet" onClick={handlers.onAddWorkspace}>+ 폴더 추가</button>
-        {library}
       </div>
+      {/* 프로바이더, 스킬·플러그인, 사용량 같은 것은 모두 설정 화면에 있다 */}
       <div className="list-foot">
-        <button className="quiet" onClick={handlers.onShowUsage}>사용량</button>
-        <button className="icon-button" aria-label="설정" title="설정 (⌘,)" onClick={handlers.onShowSettings}><Gear /></button>
+        <button className="quiet" onClick={handlers.onShowSettings}><Gear />설정<kbd>⌘,</kbd></button>
       </div>
     </nav>
   )
