@@ -23,12 +23,16 @@ export type FileDiff = { path: string; status: 'text' | 'binary' | 'folder' | 'g
 
 export type Question = { question: string; header: string; options: { label: string; description: string }[]; multiSelect: boolean }
 export type PendingRequest =
-  | { id: string; kind: 'permission'; toolName: string; input: Record<string, unknown> }
+  | { id: string; kind: 'permission'; toolName: string; input: Record<string, unknown>; always?: string[] } // always: "항상 허용"을 누르면 저장할 규칙의 이름. 없으면 그 버튼이 없다
   | { id: string; kind: 'question'; questions: Question[] }
 export type RequestAnswer =
   | { kind: 'allow' }
+  | { kind: 'allowAlways' } // 이번 호출을 허용하고 규칙을 저장한다
   | { kind: 'deny' }
   | { kind: 'answers'; answers: Record<string, string | string[]> }
+
+// "항상 허용" 규칙. 폴더(작업공간)와 에이전트마다 따로 둔다. ruleContent가 null이면 그 도구의 모든 호출이다
+export type AllowRule = { id: string; agent: string; dir: string; toolName: string; ruleContent: string | null; createdAt: number }
 
 export const CLAUDE = 'claude' // 기본 에이전트의 id. 그 밖의 id는 ACP로 붙는 에이전트다
 export type AgentChoice = { id: string; name: string }
@@ -62,6 +66,7 @@ export type SessionView = {
   model: string | null
   permissionMode: string | null // null이면 설정의 기본 모드
   contextPercent: number | null
+  allowRules: AllowRule[] // 이 세션의 폴더와 에이전트에 저장된 "항상 허용" 규칙
 }
 
 export type WwgEvent =
@@ -80,6 +85,7 @@ export interface WwgApi {
   send(key: string, text: string): Promise<boolean> // 확인 창에서 취소하면 false
   interrupt(key: string): Promise<void>
   answer(key: string, requestId: string, answer: RequestAnswer): Promise<void>
+  removeAllowRule(key: string, ruleId: string): Promise<void> // 그 세션의 폴더와 에이전트에 있는 규칙만 지운다
   models(key: string): Promise<ModelChoice[]>
   setModel(key: string, model: string): Promise<void>
   setPermissionMode(key: string, mode: PermissionModeChoice): Promise<void>

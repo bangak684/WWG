@@ -5,6 +5,7 @@ import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electr
 import { isSafeExternalUrl } from '../shared/links'
 import { CLAUDE } from '../shared/types'
 import { acpSdk } from './acp'
+import { createRuleStore } from './allow-rules'
 import { createClaudeReviewer, setApprovalLog } from './approval'
 import { createSessionIndex, loadAgents } from './agents'
 import { readDiff } from './diff'
@@ -116,6 +117,7 @@ app.whenReady().then(async () => {
       if (win && !win.isDestroyed()) win.webContents.send('wwg:event', e)
     },
     readGit,
+    rules: createRuleStore(join(app.getPath('userData'), 'allow-rules.json')),
     // subagent가 켜진 에이전트를 Claude 세션의 하위 에이전트 도구(mcp__<id>__delegate)로 붙인다. 권한 요청은 AI가 검토한다
     subagents: ({ dir, ask, env }) => {
       const review = createClaudeReviewer(query, { env, ...(app.isPackaged ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}) })

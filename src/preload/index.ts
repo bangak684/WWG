@@ -14,6 +14,7 @@ const api: WwgApi = {
   send: call('send'),
   interrupt: call('interrupt'),
   answer: call('answer'),
+  removeAllowRule: call('removeAllowRule'),
   models: call('models'),
   setModel: call('setModel'),
   setPermissionMode: call('setPermissionMode'),

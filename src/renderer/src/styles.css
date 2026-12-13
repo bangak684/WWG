@@ -163,6 +163,7 @@ input[type='checkbox'], input[type='radio'] { flex: none; margin: 4px 0 0; accen
 .option-free { display: flex; align-items: center; gap: 8px; padding: 4px 6px; color: var(--muted); }
 .option-free input { flex: 1; min-width: 0; }
 .card-actions { display: flex; gap: 8px; }
+.card-note { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 
 /* 입력창 */
 .composer { padding: 10px 20px 14px; border-top: 1px solid var(--line); }
@@ -212,6 +213,9 @@ progress::-webkit-progress-value { background: var(--run); transition: width 0.3
 .task-status { grid-column: 2; grid-row: 1; color: var(--muted); font-size: 12px; }
 .task-running .task-status { color: var(--run); font-weight: 600; }
 .task-failed .task-status { color: var(--err); }
+.rules li { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.rule-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px/1.5 var(--mono); }
+.button-small { height: 22px; padding: 0 8px; font-size: 12px; }
 .rail .notice { margin: 8px 0 0; }
 
 /* 오른쪽 아래: 실행 중인 세션들의 진행도 */

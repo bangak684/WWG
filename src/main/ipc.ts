@@ -17,7 +17,7 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 // 화면에서 온 값은 믿지 않는다. 모든 핸들러가 자료형을 먼저 검사한다.
 export function registerIpc(deps: {
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void // ipcMain.handle에서 event 인자를 뗀 것
-  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'models' | 'setModel' | 'setPermissionMode' | 'dirOf'>
+  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'removeAllowRule' | 'models' | 'setModel' | 'setPermissionMode' | 'dirOf'>
   agents: AgentChoice[] // 새 세션에 고를 수 있는 에이전트. 첫 항목이 Claude
   getWorkspaces: () => string[]
   setWorkspaces: (dirs: string[]) => void
@@ -59,6 +59,7 @@ export function registerIpc(deps: {
   })
   on('interrupt', async (key) => manager.interrupt(str(key)))
   on('answer', async (key, requestId, answer) => manager.answer(str(key), str(requestId), isAnswer(answer) ? answer : bad()))
+  on('removeAllowRule', async (key, ruleId) => manager.removeAllowRule(str(key), str(ruleId)))
   on('models', async (key) => manager.models(str(key)))
   on('setModel', async (key, model) => manager.setModel(str(key), str(model)))
   // 스킬·플러그인. 설치는 고른 폴더를 복사하고 요약을 만든다. 실행 중인 세션은 다음 실행부터 반영된다
