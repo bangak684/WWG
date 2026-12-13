@@ -9,6 +9,7 @@ const api: WwgApi = {
   addWorkspace: call('addWorkspace'),
   removeWorkspace: call('removeWorkspace'),
   sessions: call('sessions'),
+  agents: call('agents'),
   open: call('open'),
   send: call('send'),
   interrupt: call('interrupt'),

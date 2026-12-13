@@ -7,6 +7,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const manager = {
     list: vi.fn(async () => []),
+    knows: vi.fn((id: string) => id === 'omp-session-1'),
     open: vi.fn(async () => ({ key: 'k' })),
     needsConfirm: vi.fn(() => over.needsConfirm ?? false),
     send: vi.fn(async () => {}),
@@ -22,6 +23,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
   registerIpc({
     handle: (channel, fn) => handlers.set(channel, fn),
     manager: manager as never,
+    agents: [{ id: 'claude', name: 'Claude' }, { id: 'omp', name: 'Oh My Pi' }],
     getWorkspaces: () => dirs,
     setWorkspaces,
     pickFolder: async () => over.picked ?? null,
@@ -34,7 +36,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
 test('WwgApi의 모든 메서드에 채널이 있다', () => {
   const { handlers } = setup()
   expect([...handlers.keys()].sort()).toEqual(
-    ['addWorkspace', 'answer', 'interrupt', 'models', 'open', 'removeWorkspace', 'send', 'sessions', 'setModel', 'setPermissionMode', 'workspaces'].map((n) => `wwg:${n}`),
+    ['addWorkspace', 'agents', 'answer', 'interrupt', 'models', 'open', 'removeWorkspace', 'send', 'sessions', 'setModel', 'setPermissionMode', 'workspaces'].map((n) => `wwg:${n}`),
   )
 })
 
@@ -97,4 +99,14 @@ test('폴더 추가는 고른 폴더를 저장하고 취소하면 그대로다',
   const cancelled = setup({ picked: null })
   expect(await cancelled.call('wwg:addWorkspace')).toEqual(['/a'])
   expect(cancelled.setWorkspaces).not.toHaveBeenCalled()
+})
+
+test('새 세션의 에이전트는 등록된 것만, UUID가 아닌 세션 id는 목록에 나온 것만 받는다', async () => {
+  const { call, manager } = setup()
+  await expect(call('wwg:open', '/a', null, 'sh')).rejects.toThrow('잘못된 요청')
+  expect(manager.open).not.toHaveBeenCalled()
+  await call('wwg:open', '/a', null, 'omp')
+  expect(manager.open).toHaveBeenLastCalledWith('/a', null, 'omp')
+  await call('wwg:open', '/a', 'omp-session-1')
+  expect(manager.open).toHaveBeenLastCalledWith('/a', 'omp-session-1')
 })

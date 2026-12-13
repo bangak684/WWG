@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { BgTask, ModelChoice, PermissionModeChoice, SessionView } from '../../shared/types'
+import { CLAUDE, type BgTask, type ModelChoice, type PermissionModeChoice, type SessionView } from '../../shared/types'
 import { errorText } from './chatLogic'
 import { progressLabel } from './store'
 
@@ -10,7 +10,7 @@ const FILE_LIMIT = 50
 // SDK의 모델 목록은 별칭('opus', 'claude-…[1m]')이고 세션이 알려 주는 모델은 풀린 이름이라 느슨하게 맞춘다
 const findModel = (models: ModelChoice[], model: string | null) => models.find((m) => m.value === model || m.value.replace(/\[.*\]$/, '') === model)
 
-function Info({ view }: { view: SessionView }) {
+function Info({ view, agentName }: { view: SessionView; agentName: string }) {
   const [models, setModels] = useState<ModelChoice[]>([])
   const [error, setError] = useState<string | null>(null)
   // 모델 목록은 SDK가 뜬 뒤에만 읽을 수 있다. 세션이 모델을 알려 올 때와 묶음을 열 때 읽는다
@@ -35,6 +35,14 @@ function Info({ view }: { view: SessionView }) {
         <dd title={view.dir}>{view.dir.split('/').filter(Boolean).at(-1) ?? view.dir}</dd>
         <dt>브랜치</dt>
         <dd>{view.git?.branch ?? '—'}</dd>
+        {view.agent !== CLAUDE ? (
+          <>
+            {/* 모델과 권한 모드는 그 에이전트의 자기 설정을 따른다 */}
+            <dt>에이전트</dt>
+            <dd>{agentName}</dd>
+          </>
+        ) : (
+          <>
         <dt><label htmlFor="rail-model">모델</label></dt>
         <dd>
           {models.length === 0 ? (
@@ -54,6 +62,8 @@ function Info({ view }: { view: SessionView }) {
             {modes.map((m) => <option key={m} value={m}>{MODE_LABEL[m]}</option>)}
           </select>
         </dd>
+          </>
+        )}
         <dt>컨텍스트</dt>
         <dd className="meter">
           {view.contextPercent === null ? '—' : (
@@ -69,7 +79,7 @@ function Info({ view }: { view: SessionView }) {
   )
 }
 
-export function Rail({ view }: { view: SessionView | null }) {
+export function Rail({ view, agentName }: { view: SessionView | null; agentName: string }) {
   if (!view) return <div className="rail-summary" />
   const { goal, todos, todoDone, todoTotal } = view.summary
   const changes = view.git?.changes ?? []
@@ -117,7 +127,7 @@ export function Rail({ view }: { view: SessionView | null }) {
         )}
       </details>
 
-      <Info view={view} />
+      <Info view={view} agentName={agentName} />
 
       <details open>
         <summary>하위 에이전트·작업</summary>

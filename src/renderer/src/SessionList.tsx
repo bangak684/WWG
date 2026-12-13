@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { SessionState } from '../../shared/types'
+import { CLAUDE, type AgentChoice, type SessionState } from '../../shared/types'
 import { LIST_PAGE, rowsFor, type AppState, type Row } from './store'
 
 export const STATE_LABEL: Record<SessionState, string> = { running: '실행 중', requires_action: '응답 대기', idle: '대기', error: '오류' }
@@ -9,16 +9,17 @@ export function StateDot({ state }: { state: SessionState }) {
 }
 
 type Handlers = {
-  onOpen: (dir: string, sessionId: string | null) => void
+  onOpen: (dir: string, sessionId: string | null, agent?: string) => void
   onSelect: (key: string) => void
   onAddWorkspace: () => void
   onRemoveWorkspace: (dir: string) => void
 }
 
-function Folder({ dir, rows, selected, onOpen, onSelect, onRemoveWorkspace }: { dir: string; rows: Row[]; selected: string | null } & Handlers) {
+function Folder({ dir, rows, selected, agents, onOpen, onSelect, onRemoveWorkspace }: { dir: string; rows: Row[]; selected: string | null; agents: AgentChoice[] } & Handlers) {
   const [all, setAll] = useState(false)
   const shown = all ? rows : rows.slice(0, LIST_PAGE)
   const name = dir.split('/').filter(Boolean).at(-1) ?? dir
+  const others = agents.filter((a) => a.id !== CLAUDE)
   return (
     <section className="folder">
       <div className="folder-head">
@@ -36,24 +37,34 @@ function Folder({ dir, rows, selected, onOpen, onSelect, onRemoveWorkspace }: { 
             >
               <StateDot state={row.state} />
               <span className="row-title">{row.title}</span>
+              {row.agent !== CLAUDE && <span className="row-agent">{agents.find((a) => a.id === row.agent)?.name ?? row.agent}</span>}
               {row.needsAnswer && <span className="badge">승인</span>}
             </button>
           </li>
         ))}
       </ul>
       {rows.length > shown.length && <button className="quiet" onClick={() => setAll(true)}>더 보기 ({rows.length - shown.length})</button>}
-      <button className="quiet" onClick={() => onOpen(dir, null)}>+ 새 세션</button>
+      <div className="new-session">
+        <button className="quiet" onClick={() => onOpen(dir, null)}>+ 새 세션</button>
+        {others.length > 0 && (
+          // 고르면 바로 그 에이전트로 새 세션을 연다. 값은 늘 빈 칸으로 돌아온다
+          <select className="quiet" aria-label={`${name}에서 다른 에이전트로 새 세션`} value="" onChange={(e) => e.target.value && onOpen(dir, null, e.target.value)}>
+            <option value="">다른 에이전트</option>
+            {others.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+        )}
+      </div>
     </section>
   )
 }
 
-export function SessionList({ state, notice, ...handlers }: { state: AppState; notice: string | null } & Handlers) {
+export function SessionList({ state, notice, agents, ...handlers }: { state: AppState; notice: string | null; agents: AgentChoice[] } & Handlers) {
   return (
     <nav className="list" aria-label="세션 목록">
       {notice && <p className="notice" role="alert">{notice}</p>}
-      {state.workspaces.length === 0 && <p className="hint">폴더를 추가하면 그 폴더의 Claude 세션이 여기에 나옵니다.</p>}
+      {state.workspaces.length === 0 && <p className="hint">폴더를 추가하면 그 폴더의 세션이 여기에 나옵니다.</p>}
       {state.workspaces.map((dir) => (
-        <Folder key={dir} dir={dir} rows={rowsFor(state, dir)} selected={state.selected} {...handlers} />
+        <Folder key={dir} dir={dir} rows={rowsFor(state, dir)} selected={state.selected} agents={agents} {...handlers} />
       ))}
       <div className="list-foot">
         <button className="quiet" onClick={handlers.onAddWorkspace}>+ 폴더 추가</button>

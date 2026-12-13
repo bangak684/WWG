@@ -3,11 +3,11 @@ import type { SessionMeta, SessionView } from '../../shared/types'
 import { activeSessions, initialState, progressLabel, reducer, rowsFor, showActivePanel, titleOf, type AppState } from './store'
 
 const view = (over: Partial<SessionView> = {}): SessionView => ({
-  key: 'k1', sessionId: null, dir: '/a', title: '제목', state: 'idle', entries: [], streamingText: '',
+  key: 'k1', sessionId: null, agent: 'claude', dir: '/a', title: '제목', state: 'idle', entries: [], streamingText: '',
   summary: { goal: null, todos: [], todoDone: 0, todoTotal: 0 }, tasks: [], pending: [], git: null, model: null, permissionMode: null, contextPercent: null,
   ...over,
 })
-const meta = (sessionId: string): SessionMeta => ({ sessionId, dir: '/a', title: `목록 ${sessionId}`, lastModified: 0 })
+const meta = (sessionId: string): SessionMeta => ({ sessionId, dir: '/a', title: `목록 ${sessionId}`, lastModified: 0, agent: 'claude' })
 const withViews = (...views: SessionView[]): AppState => views.reduce((s, v) => reducer(s, { type: 'opened', view: v }), initialState)
 
 test('patch 이벤트는 얕게 합친다', () => {

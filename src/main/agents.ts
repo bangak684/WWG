@@ -1,0 +1,71 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { CLAUDE } from '../shared/types'
+
+// ACP(Agent Client Protocol)를 stdio로 말하는 명령 하나가 에이전트 하나다
+export type AgentDef = { id: string; name: string; command: string; args: string[] }
+
+// Codex는 ACP를 직접 말하지 않아 어댑터를 거친다. 처음 쓸 때 npx가 그 버전을 내려받는다
+export const AGENT_PRESETS: AgentDef[] = [
+  { id: 'codex', name: 'Codex', command: 'npx', args: ['-y', '@zed-industries/codex-acp@0.16.0'] },
+  { id: 'muse', name: 'Muse Code', command: 'muse', args: ['acp'] },
+  { id: 'omp', name: 'Oh My Pi', command: 'omp', args: ['--mode', 'acp'] },
+  { id: 'hermes', name: 'Hermes', command: 'hermes', args: ['acp'] },
+]
+
+function isDef(v: unknown): v is AgentDef {
+  if (typeof v !== 'object' || v === null) return false
+  const d = v as Record<string, unknown>
+  return (
+    typeof d.id === 'string' && /^[a-z0-9-]{1,32}$/.test(d.id) && d.id !== CLAUDE &&
+    typeof d.name === 'string' && d.name.trim() !== '' &&
+    typeof d.command === 'string' && d.command.trim() !== '' &&
+    Array.isArray(d.args) && d.args.every((a) => typeof a === 'string')
+  )
+}
+
+// 파일 내용: {"agents": [{"id": "...", "name": "...", "command": "...", "args": ["..."]}]}
+// 기본 목록에 더하고, 같은 id는 파일의 것이 이긴다. 파일이 없거나 틀리면 기본 목록만 쓴다.
+export function loadAgents(file: string): AgentDef[] {
+  let extra: AgentDef[] = []
+  try {
+    const list = (JSON.parse(readFileSync(file, 'utf8')) as { agents?: unknown }).agents
+    if (Array.isArray(list)) extra = list.filter(isDef)
+  } catch {
+    // 기본 목록만 쓴다
+  }
+  return [...AGENT_PRESETS.filter((p) => !extra.some((e) => e.id === p.id)), ...extra]
+}
+
+export type AgentSession = { agent: string; sessionId: string; dir: string; title: string; lastModified: number }
+export type SessionIndex = { list(agent: string, dir: string): AgentSession[]; touch(session: AgentSession): void }
+
+const INDEX_LIMIT = 500
+
+// WWG에서 시작한 ACP 세션의 목록. 파일 내용: {"sessions": [...]}
+// shortcut: 에이전트의 자기 화면에서 만든 세션은 여기에 없다, 그것까지 보이려면 ACP의 session/list로 읽는다
+export function createSessionIndex(file: string): SessionIndex {
+  let sessions: AgentSession[] | null = null
+  const all = (): AgentSession[] => {
+    if (sessions) return sessions
+    try {
+      const list = (JSON.parse(readFileSync(file, 'utf8')) as { sessions?: unknown }).sessions
+      sessions = Array.isArray(list) ? list.filter((s): s is AgentSession => typeof s?.agent === 'string' && typeof s.sessionId === 'string' && typeof s.dir === 'string' && typeof s.title === 'string' && typeof s.lastModified === 'number') : []
+    } catch {
+      sessions = []
+    }
+    return sessions
+  }
+  return {
+    list: (agent, dir) => all().filter((s) => s.agent === agent && s.dir === dir),
+    touch(session) {
+      const old = all().find((s) => s.agent === session.agent && s.sessionId === session.sessionId)
+      // 제목은 첫 글로 정한 것을 지킨다
+      const next = { ...session, title: old?.title || session.title }
+      sessions = [next, ...all().filter((s) => s !== old)].slice(0, INDEX_LIMIT)
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(`${file}.tmp`, JSON.stringify({ sessions }, null, 2))
+      renameSync(`${file}.tmp`, file)
+    },
+  }
+}

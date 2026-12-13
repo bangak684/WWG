@@ -32,9 +32,9 @@ export function reducer(state: AppState, action: Action): AppState {
   }
 }
 
-export type Row = { key: string | null; sessionId: string | null; title: string; state: SessionState; needsAnswer: boolean }
+export type Row = { key: string | null; sessionId: string | null; agent: string; title: string; state: SessionState; needsAnswer: boolean }
 
-const toRow = (view: SessionView, title = view.title): Row => ({ key: view.key, sessionId: view.sessionId, title, state: view.state, needsAnswer: view.state === 'requires_action' })
+const toRow = (view: SessionView, title = view.title): Row => ({ key: view.key, sessionId: view.sessionId, agent: view.agent, title, state: view.state, needsAnswer: view.state === 'requires_action' })
 
 // 아직 목록에 없는 열린 세션(새 세션)을 위에, 목록의 세션을 아래에 둔다
 export function rowsFor(state: AppState, dir: string): Row[] {
@@ -46,7 +46,7 @@ export function rowsFor(state: AppState, dir: string): Row[] {
     ...fresh.map((v) => toRow(v)),
     ...list.map((m) => {
       const open = views.find((v) => v.sessionId === m.sessionId)
-      return open ? toRow(open, m.title) : { key: null, sessionId: m.sessionId, title: m.title, state: 'idle' as const, needsAnswer: false }
+      return open ? toRow(open, m.title) : { key: null, sessionId: m.sessionId, agent: m.agent, title: m.title, state: 'idle' as const, needsAnswer: false }
     }),
   ]
 }

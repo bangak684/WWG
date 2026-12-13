@@ -31,7 +31,7 @@ WWG는 폴더별로 Claude 코딩 세션을 여러 개 띄워 관리하는 macOS
 
 작성자 판단이다. Paseo 사용 기록(세션 12개 중 Claude 10개, Antigravity 2개, 예약·휴대폰 연결·터미널 사용 0건)을 근거로 뺐다.
 
-- Antigravity 등 Claude 외 에이전트
+- Antigravity. (Claude 외 에이전트는 처음에 비목표였으나 사용자 요청으로 추가했다. 아래 "다른 에이전트" 참고)
 - 예약 실행, 휴대폰·원격 연결, 음성, 플러그인 시스템
 - 터미널 창, 파일 편집기, diff 보기 화면
 - git 워크트리 자동 생성
@@ -180,6 +180,22 @@ WWG는 폴더별로 Claude 코딩 세션을 여러 개 띄워 관리하는 macOS
 - **보안**: 렌더러는 `contextIsolation`을 켜고 `nodeIntegration`을 끄고 샌드박스로 돌린다. 마크다운은 원시 HTML을 허용하지 않고 그린다. 외부 링크는 `http`·`https`만 기본 브라우저로 연다.
 - **환경 변수**: Finder에서 실행한 앱은 `PATH`가 짧아서 에이전트가 `node`, `git` 같은 명령을 찾지 못한다. 앱 시작 때 로그인 셸의 환경을 한 번 읽어 SDK에 넘긴다.
 - **패키징**: `npm run dev`로 개발하고, `npm run package`로 서명하지 않은 `WWG.app`을 만든다. SDK의 네이티브 실행 파일은 asar 밖에 풀어 둔다. 번들 ID는 `app.wwg.desktop`이다. (작성자 판단: 지운 옛 WWG의 `app.workwebgpt.desktop`과 겹치지 않게 한다.)
+
+## 다른 에이전트 (사용자 요청으로 추가)
+
+Claude 말고도 Codex, Muse Code, Oh My Pi(omp), Hermes로 세션을 열 수 있다. 실제 대화까지 해 보는 확인은 사용자가 필요 없다고 했다. 아래에서 "확인함"이라고 적지 않은 것은 확인하지 않은 것이다.
+
+- 방식: ACP(Agent Client Protocol). 에이전트를 자식 프로세스로 띄우고 표준 입출력으로 한 줄에 하나씩 JSON-RPC를 주고받는다. `src/main/acp.ts`가 ACP의 알림을 Claude SDK 메시지 모양으로 바꿔서, 세션 관리와 화면은 손대지 않았다.
+- 기본 목록과 실행 명령: Codex `npx -y @zed-industries/codex-acp@0.16.0`(Codex는 ACP를 직접 말하지 않아 어댑터를 거친다. 처음 쓸 때 npx가 내려받는다), Muse Code `muse acp`, Oh My Pi `omp --mode acp`, Hermes `hermes acp`.
+- 확인함: 이 Mac에 설치된 muse 1.4.28, omp 19.5.1, hermes 0.21.3이 ACP 첫 인사(`initialize`)에 프로토콜 버전 1, `loadSession: true`로 답한다. 그 뒤 단계(세션 만들기, 대화, 권한 요청, 이어 하기)와 Codex 어댑터는 실행해 보지 않았다.
+- 다른 에이전트 추가·명령 고치기: 사용자 데이터 폴더의 `agents.json`에 `{"agents": [{"id": "...", "name": "...", "command": "...", "args": ["..."]}]}`를 쓴다. 같은 id는 기본값을 덮어쓴다. 앱을 다시 켜면 반영된다.
+- 새 세션: 폴더의 "+ 새 세션"은 Claude, 옆의 "다른 에이전트" 선택 상자에서 고르면 그 에이전트로 연다. 목록의 세션 줄에는 에이전트 이름이 붙는다.
+- 권한: 에이전트가 권한을 물으면 같은 권한 카드가 뜬다. "승인"은 "이번 한 번 허용" 선택지만 고른다. 그 선택지가 없다고 "항상 허용"으로 넓히지 않는다. 파일 읽기·쓰기와 터미널 대행은 맡지 않는다(에이전트가 직접 한다).
+- 모델·권한 모드: 에이전트마다 달라서 WWG에서 바꾸지 않는다. 각 에이전트의 자기 설정을 따른다. 오른쪽 "정보"에는 에이전트 이름만 보인다.
+- 세션 목록: WWG에서 시작한 세션만 `agent-sessions.json`에 적어 두고 보여 준다. 에이전트의 자기 화면에서 만든 세션은 나오지 않는다.
+- 지난 세션: 열면 바로 에이전트를 띄워 `session/load`로 지난 대화를 다시 받는다(Claude는 기록 파일을 읽고, 첫 전송 때 띄운다).
+- 계획(`plan`) 알림은 오른쪽 "할 일"로 보인다. 도구 종류(read/edit/execute/search)는 Read/Edit/Bash/Grep 이름으로 보인다.
+- 로그인: WWG는 관여하지 않는다. 각 에이전트를 터미널에서 먼저 로그인해 둔다.
 
 ## 확인한 SDK 사실
 

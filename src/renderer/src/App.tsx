@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import type { AgentChoice } from '../../shared/types'
 import { ActiveSessions } from './ActiveSessions'
 import { Chat } from './Chat'
 import { errorText } from './chatLogic'
@@ -9,6 +10,7 @@ import { initialState, reducer, titleOf } from './store'
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
   const [notice, setNotice] = useState<string | null>(null)
+  const [agents, setAgents] = useState<AgentChoice[]>([])
   const latest = useRef(state)
   latest.current = state
 
@@ -25,6 +27,7 @@ export function App() {
 
   useEffect(() => {
     run(window.wwg.workspaces().then(setWorkspaces))
+    run(window.wwg.agents().then(setAgents))
     const unsubscribe = window.wwg.onEvent((event) => {
       dispatch({ type: 'event', event })
       // 차례가 끝나면 제목과 최근 순서가 바뀌므로 그 폴더의 목록을 다시 읽는다
@@ -48,7 +51,8 @@ export function App() {
       <SessionList
         state={state}
         notice={notice}
-        onOpen={(dir, sessionId) => run(window.wwg.open(dir, sessionId).then((view) => dispatch({ type: 'opened', view })))}
+        agents={agents}
+        onOpen={(dir, sessionId, agent) => run(window.wwg.open(dir, sessionId, agent).then((view) => dispatch({ type: 'opened', view })))}
         onSelect={select}
         onAddWorkspace={() => run(window.wwg.addWorkspace().then(setWorkspaces))}
         onRemoveWorkspace={(dir) => run(window.wwg.removeWorkspace(dir).then(setWorkspaces))}
@@ -56,7 +60,7 @@ export function App() {
       <Chat view={view} title={view ? titleOf(state, view) : ''} />
       <aside className="rail" aria-label="세션 요약">
         {/* 세션을 바꾸면 모델 목록과 오류 표시를 새로 시작한다 */}
-        <Rail key={view?.key ?? ''} view={view} />
+        <Rail key={view?.key ?? ''} view={view} agentName={agents.find((a) => a.id === view?.agent)?.name ?? view?.agent ?? ''} />
         <ActiveSessions state={state} onSelect={select} />
       </aside>
     </div>

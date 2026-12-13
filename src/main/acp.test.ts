@@ -1,0 +1,56 @@
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
+import { expect, test } from 'vitest'
+import { applyOps, toOps } from '../shared/entries'
+import { summarize } from '../shared/summarize'
+import { createTranslator, pickOption } from './acp'
+
+// ACP 알림을 넣고, 세션 관리가 하는 것처럼 대화 항목으로 바꿔 본다
+function run(updates: unknown[], live = true) {
+  const messages: SDKMessage[] = []
+  const tr = createTranslator((m) => messages.push(m), () => live)
+  for (const u of updates) tr.update(u)
+  tr.flush()
+  const entries = applyOps([], messages.flatMap((m, i) => toOps(m as never, i)))
+  return { messages, entries }
+}
+
+const chunk = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+
+test('ACP 알림이 글·도구·결과 항목이 된다', () => {
+  const { messages, entries } = run([
+    chunk('파일을 '),
+    chunk('읽겠습니다.'),
+    { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read a.txt', kind: 'read', status: 'pending', rawInput: { path: 'a.txt' } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: '내용' } }] },
+    { sessionUpdate: 'tool_call', toolCallId: 't2', title: 'rm -rf build', kind: 'execute' },
+    { sessionUpdate: 'tool_call_update', toolCallId: 't2', status: 'failed', rawOutput: { code: 1 } },
+    chunk('끝났습니다.'),
+  ])
+  expect(entries.map((e) => (e.kind === 'tool' ? `${e.name}(${JSON.stringify(e.input)}) => ${e.result}${e.isError ? ' [오류]' : ''}` : `${e.kind}: ${e.text}`))).toEqual([
+    'assistant: 파일을 읽겠습니다.',
+    'Read({"path":"a.txt"}) => 내용',
+    'Bash({"description":"rm -rf build"}) => {\n  "code": 1\n} [오류]',
+    'assistant: 끝났습니다.',
+  ])
+  // 글자 단위 조각은 실시간 표시용으로 따로 나간다
+  expect(messages.filter((m) => m.type === 'stream_event')).toHaveLength(3)
+})
+
+test('지난 기록을 다시 받을 때는 사용자 글도 항목이 되고 글자 단위 조각은 내보내지 않는다', () => {
+  const { messages, entries } = run([{ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '안녕' } }, chunk('안녕하세요'), { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '고마워' } }], false)
+  expect(entries.map((e) => (e.kind === 'tool' ? e.name : `${e.kind}: ${e.text}`))).toEqual(['user: 안녕', 'assistant: 안녕하세요', 'user: 고마워'])
+  expect(messages.some((m) => m.type === 'stream_event')).toBe(false)
+})
+
+test('계획은 오른쪽 할 일로 읽힌다', () => {
+  const { entries } = run([{ sessionUpdate: 'plan', entries: [{ content: '읽기', status: 'completed' }, { content: '고치기', status: 'in_progress' }, { content: '확인', status: 'pending' }] }])
+  expect(summarize(entries)).toMatchObject({ todoDone: 1, todoTotal: 3 })
+})
+
+test('승인은 이번 한 번만 고르고, 없으면 항상 허용으로 넓히지 않는다', () => {
+  const options = [{ optionId: 'always', kind: 'allow_always' }, { optionId: 'once', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }]
+  expect(pickOption(options, true)).toBe('once')
+  expect(pickOption(options, false)).toBe('no')
+  expect(pickOption([{ optionId: 'always', kind: 'allow_always' }], true)).toBeUndefined()
+  expect(pickOption('틀린 모양', true)).toBeUndefined()
+})

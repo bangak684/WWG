@@ -1,3 +1,4 @@
+import type { AgentChoice } from '../shared/types'
 import type { SessionManager } from './sessions'
 import { isAnswer, isMode } from './validate'
 import { addWorkspace, removeWorkspace } from './workspaces'
@@ -14,7 +15,8 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 // 화면에서 온 값은 믿지 않는다. 모든 핸들러가 자료형을 먼저 검사한다.
 export function registerIpc(deps: {
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void // ipcMain.handle에서 event 인자를 뗀 것
-  manager: Pick<SessionManager, 'list' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'models' | 'setModel' | 'setPermissionMode'>
+  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'models' | 'setModel' | 'setPermissionMode'>
+  agents: AgentChoice[] // 새 세션에 고를 수 있는 에이전트. 첫 항목이 Claude
   getWorkspaces: () => string[]
   setWorkspaces: (dirs: string[]) => void
   pickFolder: () => Promise<string | null>
@@ -35,7 +37,14 @@ export function registerIpc(deps: {
     return deps.getWorkspaces()
   })
   on('sessions', async (dir) => manager.list(workspace(dir)))
-  on('open', async (dir, sessionId) => manager.open(workspace(dir), sessionId === null ? null : SESSION_ID.test(str(sessionId)) ? (sessionId as string) : bad()))
+  on('agents', async () => deps.agents)
+  on('open', async (dir, sessionId, agent) => {
+    const d = workspace(dir)
+    if (sessionId === null) return manager.open(d, null, agent === undefined ? undefined : deps.agents.some((a) => a.id === agent) ? (agent as string) : bad())
+    // Claude의 세션 id는 UUID다. 다른 에이전트의 id는 모양이 제각각이라 목록에 나온 것만 받는다
+    const id = str(sessionId)
+    return manager.open(d, SESSION_ID.test(id) || manager.knows(id) ? id : bad())
+  })
   on('send', async (key, text) => {
     const k = str(key)
     const t = str(text)

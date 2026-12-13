@@ -170,8 +170,8 @@ test('최근에 바뀐 외부 세션만 확인이 필요하다', async () => {
   expect(isRecentExternal(1000, 1000 + 120_000)).toBe(false)
   const { manager, sdk } = setup({ sessions: [{ sessionId: 's1', summary: '로그인 화면', lastModified: NOW - 60_000 }, { sessionId: 's2', summary: '', firstPrompt: '', lastModified: NOW - 600_000 }] })
   expect(await manager.list(DIR)).toEqual([
-    { sessionId: 's1', dir: DIR, title: '로그인 화면', lastModified: NOW - 60_000 },
-    { sessionId: 's2', dir: DIR, title: '(제목 없음)', lastModified: NOW - 600_000 },
+    { sessionId: 's1', dir: DIR, title: '로그인 화면', lastModified: NOW - 60_000, agent: 'claude' },
+    { sessionId: 's2', dir: DIR, title: '(제목 없음)', lastModified: NOW - 600_000, agent: 'claude' },
   ])
   // 워크트리의 세션은 이 폴더에서 이어 할 수 없어서 목록에 넣지 않는다
   expect(sdk.listSessions).toHaveBeenCalledWith({ dir: DIR, limit: 200, includeWorktrees: false })

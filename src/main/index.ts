@@ -3,6 +3,9 @@ import { pathToFileURL } from 'node:url'
 import { getSessionMessages, listSessions, query } from '@anthropic-ai/claude-agent-sdk'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { isSafeExternalUrl } from '../shared/links'
+import { CLAUDE } from '../shared/types'
+import { acpSdk } from './acp'
+import { createSessionIndex, loadAgents } from './agents'
 import { readGit } from './git'
 import { registerIpc } from './ipc'
 import { packagedClaudePath } from './paths'
@@ -61,8 +64,11 @@ async function ask(message: string, yes: string): Promise<boolean> {
 app.whenReady().then(async () => {
   const file = join(app.getPath('userData'), 'workspaces.json')
   let workspaces = loadWorkspaces(file)
+  const agentDefs = loadAgents(join(app.getPath('userData'), 'agents.json'))
+  const agentSessions = createSessionIndex(join(app.getPath('userData'), 'agent-sessions.json'))
   const manager = new SessionManager({
     sdk: { query, listSessions, getSessionMessages },
+    agents: Object.fromEntries(agentDefs.map((def) => [def.id, acpSdk(def, agentSessions)])),
     env: await loginShellEnv(),
     emit: (e) => {
       if (win && !win.isDestroyed()) win.webContents.send('wwg:event', e)
@@ -79,6 +85,7 @@ app.whenReady().then(async () => {
         return fn(...args)
       }),
     manager,
+    agents: [{ id: CLAUDE, name: 'Claude' }, ...agentDefs.map(({ id, name }) => ({ id, name }))],
     getWorkspaces: () => workspaces,
     setWorkspaces: (dirs) => {
       workspaces = dirs

@@ -1,13 +1,19 @@
 import { randomUUID } from 'node:crypto'
-import type { getSessionMessages, listSessions, Options, Query, query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import { applyOps, toOps } from '../shared/entries'
+import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { applyOps, toOps, type RawMessage } from '../shared/entries'
 import { deriveState, summarize } from '../shared/summarize'
 import { applyTaskMessage } from '../shared/tasks'
-import type { Entry, EntryOp, GitInfo, ModelChoice, PermissionModeChoice, RequestAnswer, SessionMeta, SessionView, WwgEvent } from '../shared/types'
+import { CLAUDE, type Entry, type EntryOp, type GitInfo, type ModelChoice, type PermissionModeChoice, type RequestAnswer, type SessionMeta, type SessionView, type WwgEvent } from '../shared/types'
 import { PendingRequests } from './permissions'
 import { createQueue } from './queue'
 
-export type Sdk = { query: typeof query; listSessions: typeof listSessions; getSessionMessages: typeof getSessionMessages }
+// 세션 관리가 실제로 쓰는 만큼만 적는다. Claude SDK가 그대로 맞고, ACP 에이전트는 acp.ts의 어댑터가 이 모양을 만든다
+export type AgentRun = AsyncIterable<SDKMessage> & Pick<Query, 'interrupt' | 'supportedModels' | 'setModel' | 'setPermissionMode' | 'getContextUsage' | 'close'>
+export type Sdk = {
+  query: (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => AgentRun
+  listSessions: (options: { dir: string; limit: number; includeWorktrees: boolean }) => Promise<Array<{ sessionId: string; summary?: string; firstPrompt?: string; lastModified: number }>>
+  getSessionMessages: (sessionId: string, options: { dir: string }) => Promise<RawMessage[]>
+}
 export const NOT_LOGGED_IN_HINT = '터미널에서 `claude`를 실행해 로그인한 뒤 다시 시도하세요.'
 export const NEW_SESSION_TITLE = '새 세션'
 export const RECENT_EXTERNAL_MS = 120_000
@@ -17,10 +23,10 @@ export function isRecentExternal(lastModified: number, now: number): boolean {
 }
 
 type Patch = Partial<Omit<SessionView, 'key' | 'entries'>>
-type Run = { query: Query; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests }
+type Run = { query: AgentRun; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests }
 type Session = {
   view: SessionView
-  run: Run | null // 실행 중인 SDK 프로세스. 첫 전송 때 띄운다
+  run: Run | null // 실행 중인 SDK 프로세스. Claude는 첫 전송 때, ACP 에이전트의 지난 세션은 열 때 띄운다
   sdkState: 'idle' | 'running' | 'requires_action' | null
   errored: boolean
   started: boolean // 이번 앱 실행에서 SDK를 띄운 적이 있는가
@@ -31,6 +37,7 @@ type Session = {
 
 type Deps = {
   sdk: Sdk
+  agents?: Record<string, Sdk> // id별 ACP 에이전트
   env: Record<string, string>
   emit: (e: WwgEvent) => void
   readGit: (dir: string) => Promise<GitInfo>
@@ -52,27 +59,40 @@ export class SessionManager {
   }
 
   async list(dir: string): Promise<SessionMeta[]> {
-    try {
-      // 워크트리의 세션은 이 폴더를 cwd로 이어 할 수 없어서 뺀다
-      const infos = await this.deps.sdk.listSessions({ dir, limit: 200, includeWorktrees: false })
-      return infos.map((info) => {
-        const meta = { sessionId: info.sessionId, dir, title: info.summary || info.firstPrompt || '(제목 없음)', lastModified: info.lastModified }
-        this.metas.set(info.sessionId, meta)
-        return meta
-      })
-    } catch {
-      return []
-    }
+    const lists = await Promise.all(
+      [CLAUDE, ...Object.keys(this.deps.agents ?? {})].map(async (agent): Promise<SessionMeta[]> => {
+        try {
+          // 워크트리의 세션은 이 폴더를 cwd로 이어 할 수 없어서 뺀다
+          const infos = await this.sdkOf(agent).listSessions({ dir, limit: 200, includeWorktrees: false })
+          return infos.map((info) => ({ sessionId: info.sessionId, dir, title: info.summary || info.firstPrompt || '(제목 없음)', lastModified: info.lastModified, agent }))
+        } catch {
+          return []
+        }
+      }),
+    )
+    // 에이전트가 하나뿐이면 SDK가 준 순서 그대로다
+    const metas = lists.length === 1 ? lists[0] : lists.flat().sort((a, b) => b.lastModified - a.lastModified)
+    for (const meta of metas) this.metas.set(meta.sessionId, meta)
+    return metas
   }
 
-  async open(dir: string, sessionId: string | null): Promise<SessionView> {
-    if (sessionId === null) return this.create(`new:${randomUUID()}`, dir, null, NEW_SESSION_TITLE, [], await this.deps.readGit(dir), 0).view
+  // 목록에서 본 적이 있는 세션인가. ACP 에이전트의 세션 id는 모양이 제각각이라 이것으로 확인한다
+  knows(sessionId: string): boolean {
+    return this.metas.has(sessionId)
+  }
+
+  // agent는 새 세션에만 쓴다. 지난 세션의 에이전트는 목록이 안다
+  async open(dir: string, sessionId: string | null, agent: string = CLAUDE): Promise<SessionView> {
+    if (sessionId === null) {
+      this.sdkOf(agent)
+      return this.create(`new:${randomUUID()}`, dir, null, NEW_SESSION_TITLE, [], await this.deps.readGit(dir), 0, agent).view
+    }
     // 세션 하나에 화면 상태 하나, 실행 하나
     const existing = [...this.sessions.values()].find((s) => s.view.sessionId === sessionId)
     if (existing) return existing.view
     let loading = this.loading.get(sessionId)
     if (!loading) {
-      loading = this.load(dir, sessionId).finally(() => this.loading.delete(sessionId))
+      loading = this.load(dir, sessionId, this.metas.get(sessionId)?.agent ?? CLAUDE).finally(() => this.loading.delete(sessionId))
       this.loading.set(sessionId, loading)
     }
     return loading
@@ -149,24 +169,32 @@ export class SessionManager {
     }
   }
 
+  private sdkOf(agent: string): Sdk {
+    const sdk = agent === CLAUDE ? this.deps.sdk : this.deps.agents?.[agent]
+    if (!sdk) throw new Error('모르는 에이전트입니다')
+    return sdk
+  }
+
   private get(key: string): Session {
     const s = this.sessions.get(key)
     if (!s) throw new Error('모르는 세션입니다')
     return s
   }
 
-  private create(key: string, dir: string, sessionId: string | null, title: string, entries: Entry[], git: GitInfo, seq: number): Session {
-    const view: SessionView = { key, sessionId, dir, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null }
+  private create(key: string, dir: string, sessionId: string | null, title: string, entries: Entry[], git: GitInfo, seq: number, agent: string): Session {
+    const view: SessionView = { key, sessionId, agent, dir, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null }
     const s: Session = { view, run: null, sdkState: null, errored: false, started: false, startMode: null, seq, sawContext: false }
     this.sessions.set(key, s)
     return s
   }
 
-  private async load(dir: string, sessionId: string): Promise<SessionView> {
-    const [messages, git] = await Promise.all([this.deps.sdk.getSessionMessages(sessionId, { dir }).catch(() => []), this.deps.readGit(dir)])
+  private async load(dir: string, sessionId: string, agent: string): Promise<SessionView> {
+    const [messages, git] = await Promise.all([this.sdkOf(agent).getSessionMessages(sessionId, { dir }).catch(() => []), this.deps.readGit(dir)])
     const entries = applyOps([], messages.flatMap((m, i) => toOps(m, i)))
     const title = this.metas.get(sessionId)?.title ?? summarize(entries).goal?.slice(0, 60) ?? NEW_SESSION_TITLE
-    return this.create(sessionId, dir, sessionId, title, entries, git, messages.length).view
+    const s = this.create(sessionId, dir, sessionId, title, entries, git, messages.length, agent)
+    if (agent !== CLAUDE) this.start(s) // ACP 에이전트는 기록을 파일로 읽을 수 없고, 띄우면 지난 대화를 다시 보내 준다
+    return s.view
   }
 
   private start(s: Session): Run {
@@ -183,7 +211,7 @@ export class SessionManager {
     }
     if (s.startMode) options.permissionMode = s.startMode
     if (this.deps.claudePath) options.pathToClaudeCodeExecutable = this.deps.claudePath
-    const run: Run = { query: this.deps.sdk.query({ prompt: queue.iterable, options }), queue, pending }
+    const run: Run = { query: this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options }), queue, pending }
     s.run = run
     s.started = true
     void this.pump(s, run)

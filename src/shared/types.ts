@@ -27,12 +27,15 @@ export type RequestAnswer =
   | { kind: 'deny' }
   | { kind: 'answers'; answers: Record<string, string | string[]> }
 
-export type SessionMeta = { sessionId: string; dir: string; title: string; lastModified: number }
+export const CLAUDE = 'claude' // 기본 에이전트의 id. 그 밖의 id는 ACP로 붙는 에이전트다
+export type AgentChoice = { id: string; name: string }
+export type SessionMeta = { sessionId: string; dir: string; title: string; lastModified: number; agent: string }
 export type ModelChoice = { value: string; displayName: string; supportsAutoMode: boolean }
 
 export type SessionView = {
   key: string // 이 앱 실행 동안의 식별자. 지난 세션은 sessionId, 새 세션은 `new:<uuid>`
   sessionId: string | null
+  agent: string // CLAUDE 또는 ACP 에이전트의 id
   dir: string
   title: string
   state: SessionState
@@ -57,7 +60,8 @@ export interface WwgApi {
   addWorkspace(): Promise<string[]> // 폴더 선택 창. 취소하면 기존 목록
   removeWorkspace(dir: string): Promise<string[]>
   sessions(dir: string): Promise<SessionMeta[]>
-  open(dir: string, sessionId: string | null): Promise<SessionView>
+  agents(): Promise<AgentChoice[]> // 첫 항목이 Claude
+  open(dir: string, sessionId: string | null, agent?: string): Promise<SessionView> // agent는 새 세션에만 쓴다
   send(key: string, text: string): Promise<boolean> // 확인 창에서 취소하면 false
   interrupt(key: string): Promise<void>
   answer(key: string, requestId: string, answer: RequestAnswer): Promise<void>
