@@ -1,0 +1,56 @@
+// 테스트용 가짜 ACP 에이전트. 표준 입출력으로 한 줄에 하나씩 JSON-RPC를 주고받는다
+import { createInterface } from 'node:readline'
+
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
+const update = (sessionId, u) => send({ method: 'session/update', params: { sessionId, update: u } })
+const text = (t) => ({ type: 'text', text: t })
+const waiting = new Map()
+let next = 1000
+
+const ask = (method, params) =>
+  new Promise((resolve) => {
+    const id = next++
+    waiting.set(id, resolve)
+    send({ id, method, params })
+  })
+
+process.stdout.write('로그 한 줄: 프로토콜이 아니다\n')
+
+createInterface({ input: process.stdin }).on('line', async (line) => {
+  const msg = JSON.parse(line)
+  if (msg.method === undefined) {
+    waiting.get(msg.id)?.(msg.result)
+    waiting.delete(msg.id)
+    return
+  }
+  const p = msg.params ?? {}
+  switch (msg.method) {
+    case 'initialize':
+      return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+    case 'session/new':
+      return send({ id: msg.id, result: { sessionId: 'fake-1' } })
+    case 'session/load':
+      update(p.sessionId, { sessionUpdate: 'user_message_chunk', content: text('지난 질문') })
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text('지난 답') })
+      return send({ id: msg.id, result: null })
+    case 'session/prompt': {
+      const said = p.prompt?.[0]?.text ?? ''
+      if (said === '죽어') process.exit(3)
+      // 실시간으로 받은 글을 되울려 보내는 에이전트도 있다
+      update(p.sessionId, { sessionUpdate: 'user_message_chunk', content: text(said) })
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text('고치겠') })
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text('습니다.') })
+      update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'Edit a.txt', kind: 'edit', status: 'pending', rawInput: { path: 'a.txt' } })
+      const picked = await ask('session/request_permission', {
+        sessionId: p.sessionId,
+        toolCall: { toolCallId: 'c1' },
+        options: [{ optionId: 'always', kind: 'allow_always', name: '항상' }, { optionId: 'once', kind: 'allow_once', name: '한 번' }, { optionId: 'no', kind: 'reject_once', name: '거절' }],
+      })
+      const ok = picked?.outcome?.outcome === 'selected' && picked.outcome.optionId === 'once'
+      update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: ok ? 'completed' : 'failed', content: [{ type: 'content', content: text(ok ? `고름: ${picked.outcome.optionId}` : '거절됨') }] })
+      return send({ id: msg.id, result: { stopReason: 'end_turn' } })
+    }
+    default:
+      if (msg.id !== undefined) send({ id: msg.id, error: { code: -32601, message: 'Method not found' } })
+  }
+})

@@ -26,7 +26,8 @@ export function isRecentExternal(lastModified: number, now: number): boolean {
 }
 
 type Patch = Partial<Omit<SessionView, 'key' | 'entries'>>
-type Run = { query: AgentRun; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests }
+// replaying: ACP 에이전트는 이어 할 때 session/load로 지난 대화를 처음부터 다시 보낸다. 이미 화면에 있는 대화면 init이 올 때까지 버린다
+type Run = { query: AgentRun; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests; replaying: boolean }
 type Session = {
   view: SessionView
   run: Run | null // 실행 중인 SDK 프로세스. Claude는 첫 전송 때, ACP 에이전트의 지난 세션은 열 때 띄운다
@@ -38,14 +39,20 @@ type Session = {
   sawContext: boolean // 이번 차례에 context_usage를 받았는가
 }
 
+// 새 실행마다 라이브러리 요약과 도구를 받는다. Claude는 시스템 프롬프트 뒤에 붙이고, ACP 에이전트는 첫 글 앞에 붙인다
+export type LibraryOptions = { append?: string; mcpServers?: Options['mcpServers']; allowedTools?: string[] }
+
 type Deps = {
   sdk: Sdk
+  library?: (agent: string) => LibraryOptions
   agents?: Record<string, Sdk> // id별 ACP 에이전트
   env: Record<string, string>
   emit: (e: WwgEvent) => void
   readGit: (dir: string) => Promise<GitInfo>
   rules?: RuleStore // "항상 허용" 규칙. 없으면 메모리에만 둔다
   claudePath?: string // 패키징된 앱에서만 넘긴다
+  // Claude 세션에 붙이는 하위 에이전트 도구. ask는 이 세션의 권한 카드로 묻는다
+  subagents?: (ctx: { dir: string; env: Record<string, string>; ask: PendingRequests['ask'] }) => Options['mcpServers']
   now?: () => number
 }
 
@@ -102,6 +109,11 @@ export class SessionManager {
       this.loading.set(sessionId, loading)
     }
     return loading
+  }
+
+  // 세션의 폴더. diff처럼 화면이 세션 키로 묻는 조회가 쓴다
+  dirOf(key: string): string {
+    return this.get(key).view.dir
   }
 
   needsConfirm(key: string): boolean {
@@ -164,6 +176,12 @@ export class SessionManager {
     this.patch(s, { permissionMode: mode })
   }
 
+  // 알림에 쓸 세션 이름과 폴더. 모르는 세션이면 null
+  describe(key: string): { title: string; dir: string } | null {
+    const view = this.sessions.get(key)?.view
+    return view ? { title: view.title, dir: view.dir } : null
+  }
+
   activeCount(): number {
     return [...this.sessions.values()].filter((s) => s.view.state === 'running' || s.view.state === 'requires_action').length
   }
@@ -224,9 +242,17 @@ export class SessionManager {
       includePartialMessages: true,
       canUseTool: (name, input, o) => pending.ask(name, input, o),
     }
+    const library = this.deps.library?.(s.view.agent) ?? {}
+    if (library.append) options.systemPrompt = { type: 'preset', preset: 'claude_code', append: library.append }
+    if (library.mcpServers) options.mcpServers = library.mcpServers
+    if (library.allowedTools?.length) options.allowedTools = library.allowedTools
     if (s.startMode) options.permissionMode = s.startMode
+    const subagents = s.view.agent === CLAUDE ? this.deps.subagents?.({ dir: s.view.dir, env: options.env as Record<string, string>, ask: (n, i, o) => pending.ask(n, i, o) }) : undefined
+    if (subagents && Object.keys(subagents).length) options.mcpServers = { ...options.mcpServers, ...subagents }
     if (this.deps.claudePath) options.pathToClaudeCodeExecutable = this.deps.claudePath
-    const run: Run = { query: this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options }), queue, pending }
+    // 프로세스가 죽은 뒤 다시 띄우는 경우다. 처음 열 때(load)는 대화가 비어 있어서 다시 받은 기록을 그대로 쓴다
+    const replaying = s.view.agent !== CLAUDE && options.resume !== undefined && s.view.entries.length > 0
+    const run: Run = { query: this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options }), queue, pending, replaying }
     s.run = run
     s.started = true
     void this.pump(s, run)
@@ -306,6 +332,7 @@ export class SessionManager {
     switch (msg.type) {
       case 'system':
         if (msg.subtype === 'init') {
+          run.replaying = false
           this.patch(s, { sessionId: msg.session_id, model: msg.model, permissionMode: msg.permissionMode })
         } else if (msg.subtype === 'session_state_changed') {
           s.sdkState = msg.state
@@ -322,6 +349,7 @@ export class SessionManager {
         return
       case 'assistant':
       case 'user': {
+        if (run.replaying) return
         const ops = toOps(msg, s.seq++)
         // 하위 에이전트의 메시지는 본 대화의 스트리밍 글과 컨텍스트 사용량을 건드리지 않는다
         const main = msg.type === 'assistant' && msg.parent_tool_use_id === null
