@@ -21,6 +21,7 @@ import { SessionManager } from './sessions'
 import { subagentServer } from './subagent'
 import { loginShellEnv } from './shell-env'
 import { Scheduler } from './schedules'
+import { createUsageStore } from './usage'
 import { createWorktree, createWorktreeStore, git } from './worktrees'
 import { loadWorkspaces, saveWorkspaces } from './workspaces'
 
@@ -114,6 +115,7 @@ app.whenReady().then(async () => {
     if (win && !win.isDestroyed()) win.webContents.send('wwg:event', e)
   }
   const library = createLibrary(join(app.getPath('userData'), 'library'))
+  const usage = createUsageStore(join(app.getPath('userData'), 'usage.json'))
   // manager보다 먼저 만들고, describe는 알릴 때에야 부르므로 나중에 채워도 된다
   const notifier: Notifier = new Notifier({
     isFocused: () => win !== null && !win.isDestroyed() && win.isVisible() && win.isFocused(),
@@ -133,6 +135,7 @@ app.whenReady().then(async () => {
     emit: send,
     readGit,
     providers,
+    usage,
     worktrees: {
       list: (workspace) => worktrees.list(workspace),
       create: async (workspace) => {
@@ -198,6 +201,7 @@ app.whenReady().then(async () => {
       return result.canceled ? null : (result.filePaths[0] ?? null)
     },
     readDiff,
+    usage: () => usage.report(Date.now()),
   })
   registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, git, confirm: (message) => ask(message, '지우기') })
 

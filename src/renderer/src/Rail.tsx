@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ProviderView } from '../../shared/providers'
 import { ruleLabel } from '../../shared/allowRules'
+import { formatCost, formatTokens } from '../../shared/usage'
 import { CLAUDE, type BgTask, type ModelChoice, type PermissionModeChoice, type SessionView } from '../../shared/types'
 import { errorText } from './chatLogic'
 import { DiffView } from './DiffView'
@@ -95,6 +96,10 @@ function Info({ view, agentName, providers, onNotice }: { view: SessionView; age
             </>
           )}
         </dd>
+        <dt>비용</dt>
+        <dd title="이 세션이 지금까지 쓴 추정 비용. 청구서가 아닙니다">{view.usage ? formatCost(view.usage.costUsd) : '—'}</dd>
+        <dt>토큰</dt>
+        <dd>{view.usage ? `입력 ${formatTokens(view.usage.inputTokens)} · 출력 ${formatTokens(view.usage.outputTokens)}` : '—'}</dd>
       </dl>
       {error && <p className="notice" role="alert">{error}</p>}
     </details>

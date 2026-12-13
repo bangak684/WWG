@@ -50,6 +50,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
     library: library as never,
     pickLibraryFolder: async () => over.picked ?? null,
     readDiff,
+    usage: () => ({ folders: [], providers: [] }),
   })
   const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!(...args)
   return { call, handlers, manager, providers, setWorkspaces, confirm, library, readDiff }
@@ -58,7 +59,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
 test('WwgApi의 모든 메서드에 채널이 있다', () => {
   const { handlers } = setup()
   expect([...handlers.keys()].sort()).toEqual(
-    ['addWorkspace', 'agents', 'answer', 'diff', 'installLibrary', 'interrupt', 'library', 'models', 'open', 'providers', 'removeAllowRule', 'removeLibrary', 'removeProvider', 'removeWorkspace', 'saveProvider', 'send', 'sessions', 'setFolderProvider', 'setModel', 'setPermissionMode', 'setProvider', 'workspaces'].map((n) => `wwg:${n}`),
+    ['addWorkspace', 'agents', 'answer', 'diff', 'installLibrary', 'interrupt', 'library', 'models', 'open', 'providers', 'removeAllowRule', 'removeLibrary', 'removeProvider', 'removeWorkspace', 'saveProvider', 'send', 'sessions', 'setFolderProvider', 'setModel', 'setPermissionMode', 'setProvider', 'usage', 'workspaces'].map((n) => `wwg:${n}`),
   )
 })
 

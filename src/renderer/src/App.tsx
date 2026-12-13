@@ -9,6 +9,7 @@ import { Palette } from './Palette'
 import { ProviderSettings } from './Providers'
 import { Rail } from './Rail'
 import { SessionList } from './SessionList'
+import { UsageDialog } from './Usage'
 import { shortcutOf } from './shortcuts'
 import { activeSessions, initialState, reducer, titleOf, workspaceOf } from './store'
 
@@ -20,6 +21,7 @@ export function App() {
   const [showProviders, setShowProviders] = useState(false)
   const [library, setLibrary] = useState<LibraryItem[]>([])
   const [showPalette, setShowPalette] = useState(false)
+  const [showUsage, setShowUsage] = useState(false)
   const latest = useRef(state)
   latest.current = state
 
@@ -98,6 +100,7 @@ export function App() {
         providers={providers}
         onFolderProvider={(dir, id) => run(window.wwg.setFolderProvider(dir, id).then(setProviders))}
         onShowProviders={() => setShowProviders(true)}
+        onShowUsage={() => setShowUsage(true)}
         onOpen={open}
         onFind={() => setShowPalette(true)}
         run={run}
@@ -113,6 +116,7 @@ export function App() {
         <ActiveSessions state={state} onSelect={select} />
       </aside>
       {showPalette && <Palette state={state} onPick={({ dir, row }) => (row.key ? select(row.key) : open(dir, row.sessionId))} onClose={() => setShowPalette(false)} />}
+      {showUsage && <UsageDialog providers={providers.providers} onClose={() => setShowUsage(false)} />}
       {showProviders && <ProviderSettings state={providers} onChange={setProviders} onClose={() => setShowProviders(false)} />}
     </div>
   )

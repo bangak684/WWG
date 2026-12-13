@@ -27,7 +27,7 @@ test('⌘ 없이, 또는 다른 보조키와 함께 누르면 단축키가 아�
 const meta = (sessionId: string, dir: string, title: string): SessionMeta => ({ sessionId, dir, title, lastModified: 0, agent: 'claude' })
 const view = (k: string, dir: string, title: string): SessionView => ({
   key: k, sessionId: null, agent: 'claude', provider: null, dir, title, state: 'running', entries: [], streamingText: '',
-  summary: { goal: null, todos: [], todoDone: 0, todoTotal: 0 }, tasks: [], pending: [], git: null, model: null, permissionMode: null, contextPercent: null, allowRules: [],
+  summary: { goal: null, todos: [], todoDone: 0, todoTotal: 0 }, tasks: [], pending: [], git: null, model: null, permissionMode: null, contextPercent: null, usage: null, allowRules: [],
 })
 const state: AppState = {
   ...initialState,

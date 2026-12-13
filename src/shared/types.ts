@@ -1,4 +1,5 @@
 import type { ProviderInput, ProviderState } from './providers'
+import type { Usage, UsageReport } from './usage'
 
 export type SessionState = 'running' | 'requires_action' | 'idle' | 'error'
 export type PermissionModeChoice = 'default' | 'acceptEdits' | 'plan' | 'auto'
@@ -79,6 +80,7 @@ export type SessionView = {
   model: string | null
   permissionMode: string | null // null이면 설정의 기본 모드
   contextPercent: number | null
+  usage: Usage | null // 이 세션이 지금까지 쓴 비용과 토큰(추정). 알려 주지 않는 에이전트는 null
   allowRules: AllowRule[] // 이 세션의 폴더와 에이전트에 저장된 "항상 허용" 규칙
 }
 
@@ -119,6 +121,7 @@ export interface WwgApi {
   library(): Promise<LibraryItem[]>
   installLibrary(): Promise<LibraryItem[] | null> // 폴더 선택 창. 취소하면 null
   removeLibrary(name: string): Promise<LibraryItem[]>
+  usage(): Promise<UsageReport> // 폴더별, 프로바이더별 오늘과 이번 달 합계
   diff(key: string, path: string): Promise<FileDiff> // 세션 폴더에서 변경된 파일 하나의 diff
   onEvent(cb: (e: WwgEvent) => void): () => void // 구독 해제 함수를 돌려준다
 }
