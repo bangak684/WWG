@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { ruleLabel } from '../../shared/allowRules'
 import { CLAUDE, type BgTask, type ModelChoice, type PermissionModeChoice, type SessionView } from '../../shared/types'
 import { errorText } from './chatLogic'
 import { progressLabel } from './store'
@@ -79,6 +80,30 @@ function Info({ view, agentName }: { view: SessionView; agentName: string }) {
   )
 }
 
+// 이 폴더와 에이전트에 저장된 "항상 허용" 규칙. 규칙이 있을 때만 보인다
+function AllowRules({ view }: { view: SessionView }) {
+  const [error, setError] = useState<string | null>(null)
+  if (view.allowRules.length === 0) return null
+  const remove = (id: string) => {
+    setError(null)
+    window.wwg.removeAllowRule(view.key, id).catch((err) => setError(errorText(err)))
+  }
+  return (
+    <details open>
+      <summary>항상 허용<span className="count">{view.allowRules.length}</span></summary>
+      <ul className="rules">
+        {view.allowRules.map((r) => (
+          <li key={r.id}>
+            <span className="rule-text" title={ruleLabel(r)}>{ruleLabel(r)}</span>
+            <button className="button button-small" aria-label={`${ruleLabel(r)} 규칙 지우기`} onClick={() => remove(r.id)}>지우기</button>
+          </li>
+        ))}
+      </ul>
+      {error && <p className="notice" role="alert">{error}</p>}
+    </details>
+  )
+}
+
 export function Rail({ view, agentName }: { view: SessionView | null; agentName: string }) {
   if (!view) return <div className="rail-summary" />
   const { goal, todos, todoDone, todoTotal } = view.summary
@@ -128,6 +153,8 @@ export function Rail({ view, agentName }: { view: SessionView | null; agentName:
       </details>
 
       <Info view={view} agentName={agentName} />
+
+      <AllowRules view={view} />
 
       <details open>
         <summary>하위 에이전트·작업</summary>

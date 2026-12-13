@@ -13,6 +13,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
     send: vi.fn(async () => {}),
     interrupt: vi.fn(async () => {}),
     answer: vi.fn(),
+    removeAllowRule: vi.fn(async () => {}),
     models: vi.fn(async () => []),
     setModel: vi.fn(async () => {}),
     setPermissionMode: vi.fn(async () => {}),
@@ -36,7 +37,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
 test('WwgApi의 모든 메서드에 채널이 있다', () => {
   const { handlers } = setup()
   expect([...handlers.keys()].sort()).toEqual(
-    ['addWorkspace', 'agents', 'answer', 'interrupt', 'models', 'open', 'removeWorkspace', 'send', 'sessions', 'setModel', 'setPermissionMode', 'workspaces'].map((n) => `wwg:${n}`),
+    ['addWorkspace', 'agents', 'answer', 'interrupt', 'models', 'open', 'removeAllowRule', 'removeWorkspace', 'send', 'sessions', 'setModel', 'setPermissionMode', 'workspaces'].map((n) => `wwg:${n}`),
   )
 })
 
@@ -109,4 +110,14 @@ test('새 세션의 에이전트는 등록된 것만, UUID가 아닌 세션 id�
   expect(manager.open).toHaveBeenLastCalledWith('/a', null, 'omp')
   await call('wwg:open', '/a', 'omp-session-1')
   expect(manager.open).toHaveBeenLastCalledWith('/a', 'omp-session-1')
+})
+
+test('항상 허용 규칙 지우기는 문자열 인자만 넘긴다', async () => {
+  const { call, manager } = setup()
+  await expect(call('wwg:removeAllowRule', 'k', 7)).rejects.toThrow('잘못된 요청')
+  expect(manager.removeAllowRule).not.toHaveBeenCalled()
+  await call('wwg:removeAllowRule', 'k', 'rule-1')
+  expect(manager.removeAllowRule).toHaveBeenCalledWith('k', 'rule-1')
+  await call('wwg:answer', 'k', 'r1', { kind: 'allowAlways' })
+  expect(manager.answer).toHaveBeenCalledWith('k', 'r1', { kind: 'allowAlways' })
 })

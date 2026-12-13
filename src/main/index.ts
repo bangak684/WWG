@@ -5,6 +5,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { isSafeExternalUrl } from '../shared/links'
 import { CLAUDE } from '../shared/types'
 import { acpSdk } from './acp'
+import { createRuleStore } from './allow-rules'
 import { createSessionIndex, loadAgents } from './agents'
 import { readGit } from './git'
 import { registerIpc } from './ipc'
@@ -74,6 +75,7 @@ app.whenReady().then(async () => {
       if (win && !win.isDestroyed()) win.webContents.send('wwg:event', e)
     },
     readGit,
+    rules: createRuleStore(join(app.getPath('userData'), 'allow-rules.json')),
     ...(app.isPackaged ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}),
   })
 

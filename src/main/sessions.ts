@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { acpDraft, draftsFromSuggestions, matchesAcp, ruleLabel, ruleString, type RuleDraft } from '../shared/allowRules'
 import { applyOps, toOps, type RawMessage } from '../shared/entries'
 import { deriveState, summarize } from '../shared/summarize'
 import { applyTaskMessage } from '../shared/tasks'
 import { CLAUDE, type Entry, type EntryOp, type GitInfo, type ModelChoice, type PermissionModeChoice, type RequestAnswer, type SessionMeta, type SessionView, type WwgEvent } from '../shared/types'
-import { PendingRequests } from './permissions'
+import { createRuleStore, type RuleStore } from './allow-rules'
+import { PendingRequests, type Always, type AlwaysPolicy } from './permissions'
 import { createQueue } from './queue'
 
 // 세션 관리가 실제로 쓰는 만큼만 적는다. Claude SDK가 그대로 맞고, ACP 에이전트는 acp.ts의 어댑터가 이 모양을 만든다
-export type AgentRun = AsyncIterable<SDKMessage> & Pick<Query, 'interrupt' | 'supportedModels' | 'setModel' | 'setPermissionMode' | 'getContextUsage' | 'close'>
+export type AgentRun = AsyncIterable<SDKMessage> & Pick<Query, 'interrupt' | 'supportedModels' | 'setModel' | 'setPermissionMode' | 'getContextUsage' | 'close'> & Partial<Pick<Query, 'applyFlagSettings'>>
 export type Sdk = {
   query: (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => AgentRun
   listSessions: (options: { dir: string; limit: number; includeWorktrees: boolean }) => Promise<Array<{ sessionId: string; summary?: string; firstPrompt?: string; lastModified: number }>>
@@ -17,6 +19,7 @@ export type Sdk = {
 export const NOT_LOGGED_IN_HINT = '터미널에서 `claude`를 실행해 로그인한 뒤 다시 시도하세요.'
 export const NEW_SESSION_TITLE = '새 세션'
 export const RECENT_EXTERNAL_MS = 120_000
+export const REVOKE_PARTIAL = '규칙은 지웠지만 실행 중인 세션 일부에는 아직 남아 있습니다. 그 세션을 중단하고 다시 보내면 사라집니다.'
 
 export function isRecentExternal(lastModified: number, now: number): boolean {
   return now - lastModified < RECENT_EXTERNAL_MS
@@ -41,6 +44,7 @@ type Deps = {
   env: Record<string, string>
   emit: (e: WwgEvent) => void
   readGit: (dir: string) => Promise<GitInfo>
+  rules?: RuleStore // "항상 허용" 규칙. 없으면 메모리에만 둔다
   claudePath?: string // 패키징된 앱에서만 넘긴다
   now?: () => number
 }
@@ -53,9 +57,11 @@ export class SessionManager {
   private metas = new Map<string, SessionMeta>()
   private loading = new Map<string, Promise<SessionView>>()
   private gitTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private rules: RuleStore
 
   constructor(deps: Deps) {
     this.deps = deps
+    this.rules = deps.rules ?? createRuleStore()
   }
 
   async list(dir: string): Promise<SessionMeta[]> {
@@ -130,6 +136,14 @@ export class SessionManager {
     this.get(key).run?.pending.answer(requestId, answer)
   }
 
+  // 그 세션의 폴더와 에이전트에 있는 규칙만 지운다. 실행 중인 Claude 세션에도 바로 반영한다
+  async removeAllowRule(key: string, ruleId: string): Promise<void> {
+    const { agent, dir } = this.get(key).view
+    if (!this.rules.list(agent, dir).some((r) => r.id === ruleId)) throw new Error('모르는 규칙입니다')
+    this.rules.remove(ruleId)
+    if (!(await this.rulesChanged(agent, dir))) throw new Error(REVOKE_PARTIAL)
+  }
+
   async models(key: string): Promise<ModelChoice[]> {
     const run = this.get(key).run
     if (!run) return []
@@ -182,7 +196,7 @@ export class SessionManager {
   }
 
   private create(key: string, dir: string, sessionId: string | null, title: string, entries: Entry[], git: GitInfo, seq: number, agent: string): Session {
-    const view: SessionView = { key, sessionId, agent, dir, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null }
+    const view: SessionView = { key, sessionId, agent, dir, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null, allowRules: this.rules.list(agent, dir) }
     const s: Session = { view, run: null, sdkState: null, errored: false, started: false, startMode: null, seq, sawContext: false }
     this.sessions.set(key, s)
     return s
@@ -199,8 +213,9 @@ export class SessionManager {
 
   private start(s: Session): Run {
     const queue = createQueue<SDKUserMessage>()
-    const pending = new PendingRequests((list) => this.sync(s, { pending: list }))
+    const pending = new PendingRequests((list) => this.sync(s, { pending: list }), this.alwaysPolicy(s))
     const options: Options = {
+      ...this.ruleSettings(s.view.agent, s.view.dir),
       cwd: s.view.dir,
       resume: s.view.sessionId ?? undefined,
       // 권한은 사용자의 Claude Code 설정을 그대로 따른다. settingSources를 넘기지 않으면 모든 설정을 읽는다
@@ -216,6 +231,49 @@ export class SessionManager {
     s.started = true
     void this.pump(s, run)
     return run
+  }
+
+  // Claude 세션: Claude Code가 준 허용 규칙 제안을 "항상 허용"으로 내고, 저장한 규칙은 Claude Code가 맞춰 본다(설정의 ask·deny 규칙이 먼저다).
+  // ACP 에이전트: 에이전트에게는 늘 '이번 한 번'으로만 답하고, 규칙은 WWG가 맞춰 본다. 그래야 규칙이 WWG에 보이고 지울 수 있다
+  private alwaysPolicy(s: Session): AlwaysPolicy {
+    const { agent, dir } = s.view
+    const offer = (drafts: RuleDraft[]): Always | null =>
+      drafts.length ? { labels: drafts.map(ruleLabel), save: () => { this.rules.add(agent, dir, drafts); void this.rulesChanged(agent, dir) } } : null
+    if (agent === CLAUDE) return { always: (_name, _input, opts) => offer(draftsFromSuggestions(opts)) }
+    return {
+      autoAllow: (name, input) => matchesAcp(this.rules.list(agent, dir), name, input),
+      always: (name, input) => {
+        const draft = acpDraft(name, input)
+        return draft ? offer([draft]) : null
+      },
+    }
+  }
+
+  // Claude Code의 flag 설정 층에 허용 규칙을 넣는다. 사용자의 설정 파일은 건드리지 않는다
+  private ruleSettings(agent: string, dir: string): Pick<Options, 'settings'> {
+    const allow = agent === CLAUDE ? this.rules.list(agent, dir).map(ruleString) : []
+    return allow.length ? { settings: { permissions: { allow } } } : {}
+  }
+
+  // 규칙이 바뀌면 같은 폴더·에이전트의 화면과 실행 중인 Claude 세션에 알린다. 모두 반영했으면 true
+  private async rulesChanged(agent: string, dir: string): Promise<boolean> {
+    const list = this.rules.list(agent, dir)
+    const allow = list.map(ruleString)
+    const applied = await Promise.all(
+      [...this.sessions.values()].filter((s) => s.view.agent === agent && s.view.dir === dir).map(async (s) => {
+        this.patch(s, { allowRules: list })
+        const apply = agent === CLAUDE ? s.run?.query.applyFlagSettings : undefined
+        if (!apply || !s.run) return true
+        try {
+          await apply.call(s.run.query, { permissions: allow.length ? { allow } : null })
+          return true
+        } catch (err) {
+          console.error('WWG: 허용 규칙 반영 실패', err)
+          return false
+        }
+      }),
+    )
+    return applied.every(Boolean)
   }
 
   private async pump(s: Session, run: Run): Promise<void> {

@@ -9,6 +9,7 @@ test('허용한 모드만 통과한다', () => {
 test('답의 모양을 검사한다', () => {
   expect(isAnswer({ kind: 'allow' })).toBe(true)
   expect(isAnswer({ kind: 'deny' })).toBe(true)
+  expect(isAnswer({ kind: 'allowAlways' })).toBe(true)
   expect(isAnswer({ kind: 'answers', answers: { q: 'A', r: ['B', 'C'] } })).toBe(true)
   expect(isAnswer({ kind: 'answers', answers: { q: 1 } })).toBe(false)
   expect(isAnswer({ kind: 'answers' })).toBe(false)
