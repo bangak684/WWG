@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { forkSession, getSessionMessages, listSessions, query } from '@anthropic-ai/claude-agent-sdk'
+import { deleteSession, forkSession, getSessionMessages, listSessions, query, renameSession } from '@anthropic-ai/claude-agent-sdk'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, safeStorage, shell } from 'electron'
 import { isSafeExternalUrl } from '../shared/links'
 import { CLAUDE, type WwgEvent } from '../shared/types'
@@ -8,6 +8,7 @@ import { acpSdk } from './acp'
 import { createRuleStore } from './allow-rules'
 import { createClaudeReviewer, setApprovalLog } from './approval'
 import { createSessionIndex, loadAgents } from './agents'
+import { createArchive } from './archive'
 import { readDiff } from './diff'
 import { readGit } from './git'
 import { registerIpc } from './ipc'
@@ -137,7 +138,8 @@ app.whenReady().then(async () => {
     describe: (key) => manager.describe(key),
   })
   const manager = new SessionManager({
-    sdk: { query, listSessions, getSessionMessages, forkSession },
+    sdk: { query, listSessions, getSessionMessages, forkSession, renameSession, deleteSession },
+    archive: createArchive(join(app.getPath('userData'), 'archive.json')),
     // 설치한 스킬·플러그인은 요약만 프롬프트에 넣는다. Claude는 WWG 도구로, 다른 에이전트는 파일을 읽어 본문을 불러온다
     library: (agent) => {
       if (!library.list().length) return {}
@@ -185,6 +187,9 @@ app.whenReady().then(async () => {
   })
   scheduler.load()
   scheduler.start()
+  // 보관한 지 14일이 지난 세션의 기록을 지운다. 켤 때 한 번, 그 뒤로 한 시간마다
+  void manager.sweep()
+  setInterval(() => void manager.sweep(), 3_600_000)
 
   const handle = (channel: string, fn: (...args: unknown[]) => unknown) =>
     ipcMain.handle(channel, (event, ...args) => {

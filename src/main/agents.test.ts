@@ -49,3 +49,16 @@ test('세션 목록은 에이전트와 폴더로 나누고, 첫 제목을 지키
   expect(createSessionIndex(file).list('muse', '/p')).toHaveLength(1)
   expect(JSON.parse(readFileSync(file, 'utf8')).sessions).toHaveLength(3)
 })
+
+test('색인의 세션 이름을 바꾸고 지운다', () => {
+  const file = join(temp(), 'agent-sessions.json')
+  const index = createSessionIndex(file)
+  index.touch({ agent: 'omp', sessionId: 'a', dir: '/p', title: '첫 질문', lastModified: 1 })
+  index.touch({ agent: 'omp', sessionId: 'b', dir: '/p', title: '다른 세션', lastModified: 2 })
+  index.rename('omp', 'a', '새 이름')
+  index.touch({ agent: 'omp', sessionId: 'a', dir: '/p', title: '또 다른 글', lastModified: 3 }) // 바꾼 이름을 지킨다
+  expect(createSessionIndex(file).list('omp', '/p').map((s) => s.title)).toEqual(['새 이름', '다른 세션'])
+  index.remove('omp', 'a')
+  expect(createSessionIndex(file).list('omp', '/p').map((s) => s.sessionId)).toEqual(['b'])
+  expect(() => index.rename('omp', 'none', 'x')).toThrow('모르는 세션입니다')
+})

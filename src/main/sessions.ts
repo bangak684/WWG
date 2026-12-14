@@ -15,6 +15,8 @@ import { PendingRequests, type Always, type AlwaysPolicy } from './permissions'
 import type { ProviderStore } from './providers'
 import type { UsageStore } from './usage'
 import { createQueue } from './queue'
+import { isExpired, type Archived } from '../shared/archive'
+import type { ArchiveStore } from './archive'
 import type { WorktreeRecord } from './worktrees'
 
 // 세션 관리가 실제로 쓰는 만큼만 적는다. Claude SDK가 그대로 맞고, ACP 에이전트는 acp.ts의 어댑터가 이 모양을 만든다
@@ -24,6 +26,8 @@ export type Sdk = {
   listSessions: (options: { dir: string; limit: number; includeWorktrees: boolean }) => Promise<Array<{ sessionId: string; summary?: string; firstPrompt?: string; lastModified: number }>>
   getSessionMessages: (sessionId: string, options: { dir: string }) => Promise<RawMessage[]>
   forkSession?: (sessionId: string, options: { dir: string; upToMessageId: string; title: string }) => Promise<{ sessionId: string }> // Claude만
+  renameSession?: (sessionId: string, title: string, options: { dir: string }) => Promise<void>
+  deleteSession?: (sessionId: string, options: { dir: string }) => Promise<void> // 그 컴퓨터에 있는 기록 파일을 지운다
 }
 export const NOT_LOGGED_IN_HINT = '터미널에서 `claude`를 실행해 로그인한 뒤 다시 시도하세요.'
 export const PROVIDER_HINT = '오른쪽 정보의 프로바이더 설정(키, 주소, 지역)을 확인한 뒤 다시 시도하세요.'
@@ -36,6 +40,7 @@ export const NO_CHECKPOINT = '이 글에는 파일 체크포인트가 없어 되
 // SDK가 준 까닭(영어)은 괄호 안에 그대로 붙인다
 const noCheckpoint = (reason?: string) => (reason ? `${NO_CHECKPOINT} (${reason})` : NO_CHECKPOINT)
 export const NOT_SAVED_YET = '아직 기록에 없는 글입니다. 차례가 끝난 뒤 다시 시도하세요.'
+export const SESSION_BUSY = '실행 중인 세션입니다. 먼저 중단하거나 끝나기를 기다리세요.'
 export const REVOKE_PARTIAL = '규칙은 지웠지만 실행 중인 세션 일부에는 아직 남아 있습니다. 그 세션을 중단하고 다시 보내면 사라집니다.'
 
 export function isRecentExternal(lastModified: number, now: number): boolean {
@@ -78,6 +83,7 @@ type Deps = {
   subagents?: (ctx: { dir: string; env: Record<string, string>; ask: PendingRequests['ask'] }) => Options['mcpServers']
   usage?: Pick<UsageStore, 'record' | 'of'> // 없으면 세션 요약에만 보이고 합계는 쌓지 않는다
   compact?: () => CompactSettings // 자동 압축 설정. 없으면 압축하지 않는다
+  archive?: ArchiveStore // 보관한 세션. 없으면 보관할 수 없다
   now?: () => number
 }
 
@@ -112,7 +118,8 @@ export class SessionManager {
       })),
     )
     // 에이전트가 하나뿐이면 SDK가 준 순서 그대로다
-    const metas = lists.length === 1 ? lists[0] : lists.flat().sort((a, b) => b.lastModified - a.lastModified)
+    // 보관한 세션은 목록에 내지 않는다
+    const metas = (lists.length === 1 ? lists[0] : lists.flat().sort((a, b) => b.lastModified - a.lastModified)).filter((m) => !this.deps.archive?.has(m.sessionId))
     for (const meta of metas) this.metas.set(meta.sessionId, meta)
     return metas
   }
@@ -326,21 +333,103 @@ export class SessionManager {
     return [...this.sessions.values()].some((s) => s.view.worktree?.path === path && this.isActive(s.view.key))
   }
 
-  // 워크트리를 지우기 전에 그 안의 세션을 닫고 화면에서도 뺀다
-  async dropWorktree(path: string): Promise<void> {
-    for (const s of [...this.sessions.values()]) {
-      if (s.view.worktree?.path !== path) continue
-      const run = s.run
-      s.run = null
-      if (run) {
-        run.pending.cancelAll()
-        run.queue.end()
-        run.query.close()
-      }
-      this.sessions.delete(s.view.key)
-      if (s.view.sessionId) this.metas.delete(s.view.sessionId)
-      this.deps.emit({ type: 'gone', key: s.view.key })
+  // 세션을 닫고 화면에서도 뺀다
+  private drop(s: Session): void {
+    const run = s.run
+    s.run = null
+    if (run) {
+      run.pending.cancelAll()
+      run.queue.end()
+      run.query.close()
     }
+    this.sessions.delete(s.view.key)
+    if (s.view.sessionId) this.metas.delete(s.view.sessionId)
+    this.deps.emit({ type: 'gone', key: s.view.key })
+  }
+
+  // 워크트리를 지우기 전에 그 안의 세션을 닫는다
+  async dropWorktree(path: string): Promise<void> {
+    for (const s of [...this.sessions.values()]) if (s.view.worktree?.path === path) this.drop(s)
+  }
+
+  // 이름 바꾸기·보관·삭제는 목록에서 본 세션(또는 보관한 세션)만 다룬다
+  private known(sessionId: string): SessionMeta {
+    const meta = this.metas.get(sessionId)
+    if (!meta) throw new Error('모르는 세션입니다')
+    return meta
+  }
+
+  // 실행 중이면 거절하고, 열려 있으면 닫는다
+  private busy(sessionId: string): boolean {
+    return [...this.sessions.values()].some((s) => s.view.sessionId === sessionId && this.isActive(s.view.key))
+  }
+
+  private release(sessionId: string): void {
+    if (this.busy(sessionId)) throw new Error(SESSION_BUSY)
+    for (const s of [...this.sessions.values()]) if (s.view.sessionId === sessionId) this.drop(s)
+  }
+
+  async rename(sessionId: string, title: string): Promise<void> {
+    const meta = this.known(sessionId)
+    const name = title.trim().slice(0, 120)
+    if (!name) throw new Error('이름을 적어 주세요.')
+    const rename = this.sdkOf(meta.agent).renameSession
+    if (!rename) throw new Error('이 에이전트의 세션은 이름을 바꿀 수 없습니다.')
+    await rename(sessionId, name, { dir: meta.dir })
+    meta.title = name
+    for (const s of this.sessions.values()) if (s.view.sessionId === sessionId) this.patch(s, { title: name })
+  }
+
+  // 목록에서 숨긴다. 기록은 그대로 두고, 14일 뒤 sweep이 지운다
+  archive(sessionId: string): void {
+    const meta = this.known(sessionId)
+    if (!this.deps.archive) throw new Error('보관함을 쓸 수 없습니다')
+    this.release(sessionId)
+    this.metas.delete(sessionId)
+    this.deps.archive.add({ sessionId, agent: meta.agent, dir: meta.dir, title: meta.title, archivedAt: (this.deps.now ?? Date.now)() })
+  }
+
+  archived(): Archived[] {
+    return this.deps.archive?.all() ?? []
+  }
+
+  // 보관함에서 빼면 다음 목록 읽기에 다시 나온다
+  restore(sessionId: string): void {
+    if (!this.deps.archive?.take(sessionId)) throw new Error('모르는 세션입니다')
+  }
+
+  // 영구 삭제. 기록 파일을 지워서 되돌릴 수 없다. 취소하면 false
+  async remove(sessionId: string, ask: (message: string) => Promise<boolean>): Promise<boolean> {
+    const target = this.deps.archive?.all().find((a) => a.sessionId === sessionId) ?? this.known(sessionId)
+    if (this.busy(sessionId)) throw new Error(SESSION_BUSY)
+    if (!(await ask(`"${target.title}" 세션을 영구 삭제할까요?\n\n대화 기록 파일을 지웁니다. 되돌릴 수 없습니다.`))) return false
+    this.release(sessionId) // 묻는 사이에 실행을 시작했으면 여기서 거절한다
+    await this.purge(target)
+    return true
+  }
+
+  private async purge(target: { sessionId: string; agent: string; dir: string }): Promise<void> {
+    const del = this.sdkOf(target.agent).deleteSession
+    if (!del) throw new Error('이 에이전트의 세션은 지울 수 없습니다.')
+    await del(target.sessionId, { dir: target.dir })
+    this.metas.delete(target.sessionId)
+    this.deps.archive?.take(target.sessionId)
+  }
+
+  // 보관한 지 오래된 세션을 지운다. 지운 수를 돌려준다
+  async sweep(): Promise<number> {
+    const now = (this.deps.now ?? Date.now)()
+    let removed = 0
+    for (const a of (this.deps.archive?.all() ?? []).filter((r) => isExpired(r.archivedAt, now))) {
+      try {
+        await this.purge(a)
+        removed++
+      } catch {
+        // 기록이 이미 없거나 지우지 못했다. 보관함에서만 빼서 다음에 또 시도하지 않는다(남아 있으면 목록에 다시 나온다)
+        this.deps.archive?.take(a.sessionId)
+      }
+    }
+    return removed
   }
 
   // 알림에 쓸 세션 이름과 폴더. 모르는 세션이면 null

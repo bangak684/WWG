@@ -19,10 +19,11 @@ type Handlers = {
   onFolderProvider: (dir: string, id: string) => void
   onShowSettings: () => void
   onFind: () => void
+  onManage: (sessionId: string, title: string) => void // 이름 바꾸기·보관·삭제 창
   run: (work: Promise<unknown>) => void
 }
 
-function Folder({ dir, rows, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, run }: { dir: string; rows: Row[]; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
+function Folder({ dir, rows, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, onManage, run }: { dir: string; rows: Row[]; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
   const [all, setAll] = useState(false)
   const [worktree, setWorktree] = useState(false)
   const options = worktree ? { worktree: true } : undefined
@@ -43,12 +44,17 @@ function Folder({ dir, rows, selected, agents, providers, schedules, onOpen, onS
       </div>
       <ul className="rows">
         {shown.map((row) => (
-          <li key={row.key ?? row.sessionId}>
+          <li key={row.key ?? row.sessionId} className="row-line">
             <button
               className="row"
               aria-current={row.key !== null && row.key === selected ? 'true' : undefined}
               title={row.title}
               onClick={() => (row.key ? onSelect(row.key) : onOpen(dir, row.sessionId))}
+              onContextMenu={(e) => {
+                if (!row.sessionId) return
+                e.preventDefault()
+                onManage(row.sessionId, row.title)
+              }}
             >
               <StateDot state={row.state} />
               <span className="row-title">{row.title}</span>
@@ -57,6 +63,8 @@ function Folder({ dir, rows, selected, agents, providers, schedules, onOpen, onS
               {row.worktree && <span className="row-agent" title={`워크트리 ${row.worktree}`}>⑂</span>}
               {row.needsAnswer && <span className="badge">승인</span>}
             </button>
+            {/* 아직 기록이 없는 새 세션은 바꾸거나 지울 것이 없다 */}
+            {row.sessionId && <button className="icon-button row-more" aria-label={`${row.title} 관리`} title="이름 바꾸기, 보관, 삭제" onClick={() => onManage(row.sessionId!, row.title)}>⋯</button>}
           </li>
         ))}
       </ul>

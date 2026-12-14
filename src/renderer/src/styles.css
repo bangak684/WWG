@@ -55,6 +55,11 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .row:hover { background: var(--hover); }
 .row[aria-current='true'] { background: var(--selected); font-weight: 600; }
 .row:active, .quiet:active { background: var(--selected); }
+/* 세션 줄 오른쪽의 관리 단추. 올리거나 글쇠로 갔을 때만 보인다 */
+.row-line { position: relative; }
+.row-more { position: absolute; top: 3px; right: 3px; opacity: 0; font-weight: 700; }
+.row-line:hover .row-more, .row-more:focus-visible { opacity: 1; background: var(--raised); }
+.row-line:hover .row, .row-line:focus-within .row { padding-right: 30px; }
 .row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quiet { display: block; width: 100%; height: 26px; padding: 0 8px; border-radius: 6px; color: var(--muted); }
 .quiet:hover { background: var(--hover); color: var(--ink); }
@@ -75,6 +80,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .button-primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--ink)); }
 .button-primary:active { background: color-mix(in srgb, var(--accent) 76%, var(--ink)); }
 .button:disabled { opacity: 0.4; }
+.button-danger { color: var(--err); }
+.button-danger:hover { border-color: var(--err); background: color-mix(in srgb, var(--err) 12%, var(--raised)); }
+.spacer { flex: 1; }
 input[type='text'], textarea { font: inherit; color: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
 input[type='checkbox'], input[type='radio'] { flex: none; margin: 4px 0 0; accent-color: var(--accent); }
 
@@ -219,11 +227,11 @@ progress::-webkit-progress-value { border-radius: 2px; background: var(--accent)
 
 /* 프로바이더 */
 .folder-provider { flex: 0 1 auto; max-width: 45%; border: 0; background: none; color: var(--muted); font: inherit; font-size: 11px; }
-.diff::backdrop, .palette::backdrop { background: rgb(0 0 0 / 32%); }
-.diff, .palette { box-shadow: var(--shadow-dialog); }
+.sheet::backdrop, .diff::backdrop, .palette::backdrop { background: rgb(0 0 0 / 32%); }
+.sheet, .diff, .palette { box-shadow: var(--shadow-dialog); }
 @media (prefers-reduced-motion: no-preference) {
-  .diff[open], .palette[open] { transition: opacity 0.18s var(--ease), translate 0.18s var(--ease); }
-  @starting-style { .diff[open], .palette[open] { opacity: 0; translate: 0 6px; } }
+  .sheet[open], .diff[open], .palette[open] { transition: opacity 0.18s var(--ease), translate 0.18s var(--ease); }
+  @starting-style { .sheet[open], .diff[open], .palette[open] { opacity: 0; translate: 0 6px; } }
 }
 .provider-list { margin: 12px 0; padding: 0; list-style: none; }
 .provider-list li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
@@ -334,6 +342,10 @@ kbd { display: inline-block; margin-left: 6px; padding: 0 4px; border: 1px solid
   @keyframes think { 30% { opacity: 1; } 60% { opacity: 0.35; } }
 }
 
+/* 세션 관리 창 */
+.sheet { width: min(440px, 90vw); padding: 18px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); color: var(--ink); }
+.sheet .provider-form { margin-top: 0; }
+.settings-empty { margin-top: 14px; }
 /* 설정 화면: 창 전체를 덮는다. 왼쪽 구획 목록 | 오른쪽 내용 */
 .settings { width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--bg); color: var(--ink); }
 .settings[open] { display: grid; grid-template-columns: 240px minmax(0, 1fr); }
