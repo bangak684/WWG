@@ -244,6 +244,8 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
       proc.on('exit', (code) => die(new Error(`${def.name} 프로세스가 끝났습니다 (code ${code})${stderr.trim() ? `\n${stderr.trim().slice(-500)}` : ''}`)))
 
       const decide = async (params: Json): Promise<Json> => {
+        // 모델 목록만 묻는 임시 실행에는 도구를 쓸 권한이 필요 없다.
+        if (options.persistSession === false) return { outcome: 'cancelled' }
         const asked = isObj(params.toolCall) ? params.toolCall : {}
         const id = typeof asked.toolCallId === 'string' ? asked.toolCallId : `permission:${nextId++}`
         const call = { ...tr.call(id), ...asked }

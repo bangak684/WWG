@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import type { ProviderState } from '../../shared/providers'
+import { DEFAULT_MODELS } from '../../shared/models'
 import { DEFAULT_MULTI, type MultiSettings } from '../../shared/multi'
 import type { AgentChoice, LibraryItem, OpenOptions, SessionView } from '../../shared/types'
 import { totalOf, type Usage } from '../../shared/usage'
@@ -8,6 +9,7 @@ import { Chat, NoticeBar, seedDraft } from './Chat'
 import { errorText, showStart, startModel } from './chatLogic'
 import { cliChoices, cliValue } from './cli'
 import { Home } from './Home'
+import { hiddenModels } from './models'
 import { Palette } from './Palette'
 import { Rail, useModels, type RailMode } from './Rail'
 import { Recover } from './Recover'
@@ -35,6 +37,8 @@ export function App() {
   const [agents, setAgents] = useState<AgentChoice[]>([])
   const [providers, setProviders] = useState<ProviderState>({ providers: [], folders: {}, secretsAvailable: false })
   const [settingsAt, setSettingsAt] = useState<Section | 'last' | null>(null) // 설정 화면과 처음 보일 구획
+  const [models, setModels] = useState(DEFAULT_MODELS)
+  const [savingModels, setSavingModels] = useState(true)
   const [multi, setMulti] = useState<MultiSettings>(DEFAULT_MULTI)
   const [usage, setUsage] = useState<{ today: Usage; month: Usage } | null>(null)
   const [managing, setManaging] = useState<{ sessionId: string; title: string } | null>(null)
@@ -92,6 +96,7 @@ export function App() {
     run(window.wwg.providers().then(setProviders))
     run(window.wwg.schedules().then((schedules) => dispatch({ type: 'event', event: { type: 'schedules', schedules } })))
     run(window.wwg.library().then(setLibrary))
+    run(window.wwg.modelSettings().then(setModels).finally(() => setSavingModels(false)))
     run(window.wwg.multiSettings().then(setMulti).finally(() => setSavingMulti(false)))
     refreshUsage()
     const unsubscribe = window.wwg.onEvent((event) => {
@@ -285,7 +290,7 @@ export function App() {
       {view && <Chat model={startModel(view, modelState.models)} cli={cli?.label ?? view.agent} notice={!settingsAt && notice} view={view} opening={state.opening} title={title} findAt={findAt} onCloseFind={closeFind} list={listOpen} onToggleList={toggleList} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />}
       <aside className="rail" aria-label="세션 요약" hidden={!railOpen}>
         <Recover key={view?.key} title="오른쪽 칸을 그리지 못했습니다">
-          <Rail view={view} clis={clis} modelState={modelState} mode={railMode} onMode={setRailMode} onResult={report} />
+          <Rail view={view} clis={clis} hidden={view ? hiddenModels(models, cliValue(view)) : []} modelState={modelState} mode={railMode} onMode={setRailMode} onResult={report} />
           <ActiveSessions state={state} onSelect={select} />
         </Recover>
       </aside>
@@ -300,6 +305,15 @@ export function App() {
       {settingsAt && (
         <Settings
           start={settingsAt === 'last' ? undefined : settingsAt}
+          models={{
+            clis: agents.length && providers.providers.length ? clis : [],
+            settings: models,
+            saving: savingModels,
+            onChange: (next) => {
+              setSavingModels(true)
+              run(window.wwg.setModelSettings(next).then(setModels).finally(() => setSavingModels(false)))
+            },
+          }}
           multi={multi}
           savingMulti={savingMulti}
           archivePreview={(days) => archivePreview(state, pins, days, Date.now(), attempted.current)}

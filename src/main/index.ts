@@ -24,6 +24,7 @@ import { loginShellEnv } from './shell-env'
 import { Scheduler } from './schedules'
 import { createUsageStore } from './usage'
 import { DEFAULT_COMPACT, isCompactSettings } from '../shared/compaction'
+import { DEFAULT_MODELS, isModelSettings } from '../shared/models'
 import { DEFAULT_MULTI, isMultiSettings } from '../shared/multi'
 import { DEFAULT_SUBAGENTS, isSubagentSettings } from '../shared/subagents'
 import { DEFAULT_LOOK, isLook, tokensOf, type Look } from '../shared/themes'
@@ -141,6 +142,8 @@ app.whenReady().then(async () => {
   const usage = createUsageStore(join(app.getPath('userData'), 'usage.json'))
   const compactFile = join(app.getPath('userData'), 'compact.json')
   let compact = loadJson(compactFile, isCompactSettings, DEFAULT_COMPACT)
+  const modelFile = join(app.getPath('userData'), 'models.json')
+  let models = loadJson(modelFile, isModelSettings, DEFAULT_MODELS)
   const multiFile = join(app.getPath('userData'), 'multi.json')
   let multi = loadJson(multiFile, isMultiSettings, DEFAULT_MULTI)
   const subagentFile = join(app.getPath('userData'), 'subagents.json')
@@ -244,6 +247,8 @@ app.whenReady().then(async () => {
     usage: () => usage.report(Date.now()),
   })
   registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, openPath: (dir) => shell.openPath(dir), setBadge: (count) => { app.setBadgeCount(count) }, limits: (force) => limits.read(force), git, confirm: (message) => ask(message, '지우기'), ask, compact: { get: () => compact, set: (next) => { saveJson(compactFile, next); compact = next } }, multi: { get: () => multi, set: (next) => { saveJson(multiFile, next); multi = next } },
+    hasProvider: providers.has,
+    models: { get: () => models, set: (next) => { saveJson(modelFile, next); models = next } },
     subagents: { get: () => subagents, set: (next) => { saveJson(subagentFile, next); subagents = next } },
     setLook: (next) => {
       saveJson(lookFile, next)

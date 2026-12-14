@@ -305,6 +305,10 @@ progress::-webkit-progress-value { border-radius: 2px; background: var(--accent)
 .provider-kind { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
 .provider-form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .multi-form { min-width: 0; margin-inline: 0; padding: 0; border: 0; }
+.model-tools { display: flex; align-items: end; gap: 8px; }
+.model-tools > :first-child { flex: 1; min-width: 0; }
+.model-group { border-top: 1px solid var(--line); padding-block: 8px; overflow-wrap: anywhere; }
+.model-group .check input { margin: 0; }
 .subagent-row { border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .subagent-fields { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; margin-top: 4px; }
 .subagent-fields input { min-width: 0; }

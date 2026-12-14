@@ -716,3 +716,36 @@ test('지난 세션은 다른 CLI로 바꿀 수 없다', async () => {
   const view = await manager.open(DIR, 's1')
   expect(() => manager.setAgent(view.key, 'fake')).toThrow('대화를 시작한 세션')
 })
+
+test('세션 없이 Claude 연결별로 목록을 기억하고 다시 읽을 때만 새로 묻는다', async () => {
+  const providers = { env: (id: string) => ({ CONNECTION: id }), forSession: () => 'login' }
+  const { manager, runs } = setup({ providers })
+  const list = await manager.cliModels('claude:login', false)
+  expect(list).toEqual([{ value: 'claude-opus-5-5', displayName: 'Opus 5.5', supportsAutoMode: true }])
+  const view = await manager.open(DIR, null)
+  expect(await manager.models(view.key)).toEqual(list)
+  await manager.cliModels('claude:p-1', false)
+  await manager.cliModels('claude:login', true)
+  expect(runs.map((q) => q.params.options.env.CONNECTION)).toEqual(['login', 'p-1', 'login'])
+  for (const run of runs) {
+    expect(run.params.options.persistSession).toBe(false)
+    expect(run.close).toHaveBeenCalledOnce()
+  }
+})
+
+test('모델 목록을 20초 안에 받지 못하면 닫고 다음에 다시 묻는다', async () => {
+  vi.useFakeTimers()
+  try {
+    const { sdk, manager } = setup()
+    const stuck = fakeQuery({ prompt: { async *[Symbol.asyncIterator]() {} }, options: {} })
+    stuck.supportedModels.mockImplementation(() => new Promise(() => {}))
+    sdk.query.mockReturnValueOnce(stuck)
+    const failed = expect(manager.cliModels('claude:login', false)).rejects.toThrow('시간 초과')
+    await vi.advanceTimersByTimeAsync(20_000)
+    await failed
+    expect(stuck.close).toHaveBeenCalledOnce()
+    expect(await manager.cliModels('claude:login', false)).toHaveLength(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
