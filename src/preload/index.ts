@@ -50,6 +50,7 @@ const api: WwgApi = {
   setLook: call('setLook'),
   compactSettings: call('compactSettings'),
   setCompactSettings: call('setCompactSettings'),
+  setBadge: call('setBadge'),
   multiSettings: call('multiSettings'),
   setMultiSettings: call('setMultiSettings'),
   schedules: call('schedules'),
@@ -60,6 +61,7 @@ const api: WwgApi = {
   library: call('library'),
   installLibrary: call('installLibrary'),
   removeLibrary: call('removeLibrary'),
+  limits: call('limits'),
   usage: call('usage'),
   diff: call('diff'),
   onEvent: (cb) => {

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { Entry } from '../../shared/types'
-import { buildAnswers, clip, errorText, groupTurns, shouldSend, toolSummary, workSummary, type ThreadItem } from './chatLogic'
+import { buildAnswers, clip, elapsed, errorText, findIn, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary, type ThreadItem } from './chatLogic'
 
 test('Enter만 전송한다. 한글 조합 중과 Shift+Enter는 전송하지 않는다', () => {
   expect(shouldSend({ key: 'Enter', shiftKey: false, isComposing: false })).toBe(true)
@@ -78,4 +78,35 @@ test('알림 글은 묶음에 넣지 않고 따로 보인다', () => {
   const tool = (id: string): Entry => ({ kind: 'tool', id, name: 'Read', input: {} })
   const items = groupTurns([{ kind: 'user', id: 'u1', text: '이어서' }, { kind: 'note', id: 'n1', text: '대화를 압축했습니다' }, tool('t1'), tool('t2'), { kind: 'assistant', id: 'a1', text: '끝' }])
   expect(items.map((i) => (i.kind === 'entry' ? i.entry.id : i.entries.map((e) => e.id)))).toEqual(['u1', 'n1', ['t1', 't2'], 'a1'])
+})
+
+test('글에서 찾는 말이 나오는 자리를 대소문자 구분 없이 모두 찾는다', () => {
+  expect(findIn('Hello, hello! HELLO', 'hello')).toEqual([0, 7, 14])
+  expect(findIn('확인했습니다. 다시 확인', '확인')).toEqual([0, 11])
+  expect(findIn('aaa', 'aa')).toEqual([0]) // 겹치지 않게
+  expect(findIn('abc', '')).toEqual([])
+  expect(findIn('abc', 'x')).toEqual([])
+})
+
+test('대화를 Markdown으로 옮긴다. 도구 기록과 알림은 빼고 오류는 남긴다', () => {
+  const entries: Entry[] = [
+    { kind: 'user', id: 'u1', text: '파일을 만들어줘', images: 2 },
+    { kind: 'tool', id: 't1', name: 'Write', input: {} },
+    { kind: 'assistant', id: 'a1', text: '만들었습니다.' },
+    { kind: 'note', id: 'n1', text: '압축됨' },
+    { kind: 'error', id: 'e1', text: '끊겼습니다' },
+  ]
+  expect(toMarkdown('새 파일', entries)).toBe('# 새 파일\n\n## 나\n\n파일을 만들어줘\n\n(이미지 2장)\n\n## 답\n\n만들었습니다.\n\n> 오류: 끊겼습니다\n')
+})
+
+test('마지막으로 보낸 글을 돌려준다', () => {
+  expect(lastUserText([{ kind: 'user', id: 'u1', text: '첫 글' }, { kind: 'assistant', id: 'a1', text: '답' }, { kind: 'user', id: 'u2', text: '둘째 글' }, { kind: 'assistant', id: 'a2', text: '답' }])).toBe('둘째 글')
+  expect(lastUserText([])).toBe('')
+})
+
+test('걸린 시간을 짧게 적는다', () => {
+  expect(elapsed(0)).toBe('0초')
+  expect(elapsed(59_900)).toBe('59초')
+  expect(elapsed(72_000)).toBe('1분 12초')
+  expect(elapsed(3_780_000)).toBe('1시간 3분')
 })

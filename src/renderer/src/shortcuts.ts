@@ -1,10 +1,11 @@
 import { rowsFor, type AppState, type Row } from './store'
 
-export type Shortcut = { type: 'find' } | { type: 'new' } | { type: 'jump'; index: number } | { type: 'interrupt' } | { type: 'approve' } | { type: 'deny' } | { type: 'settings' } | { type: 'list' } | { type: 'rail' }
+export type Shortcut = { type: 'find' } | { type: 'new' } | { type: 'jump'; index: number } | { type: 'interrupt' } | { type: 'approve' } | { type: 'deny' } | { type: 'settings' } | { type: 'list' } | { type: 'rail' } | { type: 'search' } | { type: 'step'; delta: 1 | -1 }
 
 // 글쇠 자리(code)로 읽는다. 한글 입력 상태에서는 key가 'ㅏ'처럼 나와서 글자로는 맞출 수 없다
 export function shortcutOf(e: { code: string; metaKey: boolean; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }): Shortcut | null {
-  if (!e.metaKey || e.altKey || e.ctrlKey) return null
+  if (!e.metaKey || e.ctrlKey) return null
+  if (e.altKey) return e.shiftKey ? null : e.code === 'ArrowDown' ? { type: 'step', delta: 1 } : e.code === 'ArrowUp' ? { type: 'step', delta: -1 } : null
   if (e.shiftKey) return e.code === 'Backspace' ? { type: 'deny' } : e.code === 'KeyB' ? { type: 'rail' } : null
   const digit = /^Digit([1-9])$/.exec(e.code)
   if (digit) return { type: 'jump', index: Number(digit[1]) - 1 }
@@ -21,6 +22,8 @@ export function shortcutOf(e: { code: string; metaKey: boolean; shiftKey: boolea
       return { type: 'settings' }
     case 'KeyB':
       return { type: 'list' }
+    case 'KeyF':
+      return { type: 'search' }
     default:
       return null
   }
@@ -31,6 +34,8 @@ export const KEYS: Array<[keys: string, does: string]> = [
   ['⌘N', '새 세션'],
   ['⌘K', '세션 찾기'],
   ['⌘1–9', '실행 중인 세션으로'],
+  ['⌘⌥↑↓', '목록의 이전·다음 세션으로'],
+  ['⌘F', '대화 안에서 찾기'],
   ['⌘.', '중단'],
   ['⌘↩', '기다리는 요청 승인'],
   ['⌘⇧⌫', '기다리는 요청 거절'],

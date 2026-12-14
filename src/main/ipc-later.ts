@@ -1,4 +1,5 @@
 import { isCompactSettings, type CompactSettings } from '../shared/compaction'
+import type { CliLimits } from '../shared/limits'
 import { isMultiSettings, type MultiSettings } from '../shared/multi'
 import { isLook, type Look } from '../shared/themes'
 import type { SessionManager } from './sessions'
@@ -26,6 +27,8 @@ export function registerLaterIpc(deps: {
   compact: { get: () => CompactSettings; set: (settings: CompactSettings) => void }
   multi: { get: () => MultiSettings; set: (settings: MultiSettings) => void }
   setLook: (look: Look) => void // 저장하고 창과 시스템 대화 상자의 밝기를 맞춘다
+  limits: (force: boolean) => Promise<CliLimits[]> // CLI별 구독 한도. force면 기억해 둔 것을 버리고 새로 읽는다
+  setBadge: (count: number) => void // Dock 아이콘의 숫자. 0이면 지운다
   openPath: (dir: string) => Promise<string> // Finder에서 연다. 실패하면 까닭, 되면 빈 글
 }): void {
   const on = (name: string, fn: (...args: unknown[]) => Promise<unknown>) => deps.handle(`wwg:${name}`, fn)
@@ -74,6 +77,13 @@ export function registerLaterIpc(deps: {
     if (!isCompactSettings(settings)) bad()
     deps.compact.set({ maxTokens: settings.maxTokens, idleMinutes: settings.idleMinutes })
     return deps.compact.get()
+  })
+
+  on('limits', async (force) => deps.limits(force === true))
+
+  on('setBadge', async (count) => {
+    if (!Number.isInteger(count) || (count as number) < 0 || (count as number) > 999) bad()
+    deps.setBadge(count as number)
   })
 
   on('multiSettings', async () => deps.multi.get())

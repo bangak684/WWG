@@ -21,15 +21,17 @@ function setup(over: { busy?: boolean; dirty?: boolean; confirm?: boolean } = {}
   let multiSaved: unknown = { notify: 'all', groups: true, worktree: false, archiveDays: null }
   const multi = { get: () => multiSaved as never, set: vi.fn((next: unknown) => { multiSaved = next }) }
   const setLook = vi.fn()
+  const setBadge = vi.fn()
+  const limits = vi.fn(async (_force: boolean) => [{ id: 'claude' }])
   const ask = vi.fn(async (_message: string, _yes: string) => over.confirm ?? true)
   const openPath = vi.fn(async (_dir: string) => '')
-  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: manager as never, worktrees, scheduler: scheduler as never, agents: ['claude'], getWorkspaces: () => ['/a'], git, confirm, ask, compact, multi, setLook, openPath })
+  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: manager as never, worktrees, scheduler: scheduler as never, agents: ['claude'], getWorkspaces: () => ['/a'], git, confirm, ask, compact, multi, setLook, setBadge, limits: limits as never, openPath })
   const call = (channel: string, ...args: unknown[]) => handlers.get(`wwg:${channel}`)!(...args)
-  return { call, handlers, manager, worktrees, scheduler, git, confirm, ask, compact, multi, setLook, openPath }
+  return { call, handlers, manager, worktrees, scheduler, git, confirm, ask, compact, multi, setLook, setBadge, limits, openPath }
 }
 
 test('채널 목록', () => {
-  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'archiveSession', 'archived', 'compactSettings', 'deleteSession', 'fork', 'mergeWorktree', 'multiSettings', 'openWorkspace', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'rewindFiles', 'runScheduleNow', 'schedules', 'setCompactSettings', 'setLook', 'setMultiSettings', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
+  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'archiveSession', 'archived', 'compactSettings', 'deleteSession', 'fork', 'limits', 'mergeWorktree', 'multiSettings', 'openWorkspace', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'rewindFiles', 'runScheduleNow', 'schedules', 'setBadge', 'setCompactSettings', 'setLook', 'setMultiSettings', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
 })
 
 test('WWG가 만든 워크트리만, 도는 세션이 없을 때만 지운다', async () => {
@@ -158,4 +160,19 @@ test('여러 세션 설정은 모양이 맞을 때만 바꾸고, 모르는 값�
   const next = { notify: 'requests', groups: false, worktree: true, archiveDays: 14 }
   expect(await t.call('setMultiSettings', { ...next, extra: 1 })).toEqual(next)
   expect(await t.call('multiSettings')).toEqual(next)
+})
+
+test('Dock 배지는 0에서 999 사이의 정수만 받는다', async () => {
+  const t = setup()
+  await t.call('setBadge', 3)
+  await t.call('setBadge', 0)
+  expect(t.setBadge.mock.calls).toEqual([[3], [0]])
+  for (const bad of [-1, 1.5, 1000, '3', null]) await expect(t.call('setBadge', bad)).rejects.toThrow('잘못된 요청')
+})
+
+test('구독 한도는 새로 읽을지만 받는다', async () => {
+  const t = setup()
+  expect(await t.call('limits')).toEqual([{ id: 'claude' }])
+  await t.call('limits', true)
+  expect(t.limits.mock.calls).toEqual([[false], [true]])
 })

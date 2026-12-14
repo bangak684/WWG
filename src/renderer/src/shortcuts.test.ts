@@ -50,3 +50,11 @@ test('제목과 폴더 이름에서 대소문자 없이, 낱말을 모두 가진
   expect(titles('shop 로그인')).toEqual(['shop: 로그인 화면 고치기'])
   expect(titles('없는말')).toEqual([])
 })
+
+test('대화 안 찾기와 세션 사이 이동 단축키', () => {
+  expect(shortcutOf(key('KeyF'))).toEqual({ type: 'search' })
+  expect(shortcutOf(key('ArrowDown', { altKey: true }))).toEqual({ type: 'step', delta: 1 })
+  expect(shortcutOf(key('ArrowUp', { altKey: true }))).toEqual({ type: 'step', delta: -1 })
+  expect(shortcutOf(key('ArrowDown'))).toBeNull() // 입력창의 ⌘↓는 그대로 둔다
+  expect(shortcutOf(key('KeyF', { altKey: true }))).toBeNull()
+})

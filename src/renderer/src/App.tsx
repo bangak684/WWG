@@ -6,6 +6,7 @@ import { totalOf, type Usage } from '../../shared/usage'
 import { ActiveSessions } from './ActiveSessions'
 import { Chat } from './Chat'
 import { errorText } from './chatLogic'
+import { Home } from './Home'
 import { Palette } from './Palette'
 import { Rail } from './Rail'
 import { SessionList } from './SessionList'
@@ -15,7 +16,7 @@ import { applyLook, onSystemChange } from './applyLook'
 import type { Look } from '../../shared/themes'
 import { shortcutOf } from './shortcuts'
 import { useStored } from './stored'
-import { activeSessions, initialState, reducer, staleSessions, titleOf, workspaceOf, type Sort } from './store'
+import { activeSessions, attention, initialState, reducer, staleSessions, stepRow, titleOf, visibleRows, workspaceOf, type Sort } from './store'
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
@@ -37,6 +38,7 @@ export function App() {
   const [closed, setClosed] = useStored<string[]>('wwg.closedFolders', [])
   const [sort, setSort] = useStored<Sort>('wwg.sort', 'recent')
   const [seed, setSeed] = useState<{ key: string; text: string } | null>(null) // 갈라낸 세션의 입력창에 채울 글
+  const [findAt, setFindAt] = useState(0) // 대화 안 찾기를 연 때. 0이면 닫힘
   const latest = useRef(state)
   latest.current = state
   const worktreeDefault = useRef(false)
@@ -118,6 +120,14 @@ export function App() {
       if (shortcut.type === 'find') setShowPalette(true)
       else if (shortcut.type === 'settings') setSettingsAt('last')
       else if (shortcut.type === 'rail') toggleRail()
+      else if (shortcut.type === 'search') {
+        if (!view) return
+        setFindAt(Date.now())
+      } else if (shortcut.type === 'step') {
+        const target = stepRow(visibleRows(s, pins, closed, sort), s.selected, shortcut.delta)
+        if (target?.row.key) dispatch({ type: 'select', key: target.row.key })
+        else if (target) open(target.dir, target.row.sessionId)
+      }
       else if (shortcut.type === 'list') {
         if (view) toggleList() // 세션을 고르기 전에는 목록을 접지 않는다
       }
@@ -135,12 +145,19 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [run, open, toggleRail, toggleList])
+  }, [run, open, toggleRail, toggleList, pins, closed, sort])
 
   const view = state.selected ? (state.views[state.selected] ?? null) : null
   const select = (key: string) => dispatch({ type: 'select', key })
   const listOpen = list || !view // 세션을 고르기 전에는 목록이 있어야 한다
   const refreshAll = () => state.workspaces.forEach(refreshList)
+  const newOptions = multi.worktree ? { worktree: true } : undefined
+
+  // Dock 아이콘에 확인할 세션 수를 적는다(승인·질문 대기, 보지 않은 결과)
+  const waitingCount = attention(state).waiting.length
+  useEffect(() => {
+    window.wwg.setBadge(Math.min(waitingCount, 999)).catch(() => {})
+  }, [waitingCount])
 
   // 오래 쓰지 않은 세션을 보관함으로 옮긴다(설정에서 켰을 때만). 목록을 새로 읽을 때마다 본다
   const archiving = useRef(false)
@@ -191,7 +208,8 @@ export function App() {
         onAddWorkspace={addWorkspace}
         onRemoveWorkspace={removeWorkspace}
       />
-      <Chat view={view} title={view ? titleOf(state, view) : ''} seed={view && seed?.key === view.key ? seed.text : ''} list={listOpen} onToggleList={toggleList} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />
+      {!view && <Home state={state} onOpen={(dir, sessionId) => open(dir, sessionId, undefined, sessionId === null ? newOptions : undefined)} onSelect={select} onAddWorkspace={addWorkspace} />}
+      {view && <Chat view={view} title={titleOf(state, view)} seed={seed?.key === view.key ? seed.text : ''} findAt={findAt} onCloseFind={() => setFindAt(0)} list={listOpen} onToggleList={toggleList} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />}
       <aside className="rail" aria-label="세션 요약" hidden={!rail}>
         {/* 세션을 바꾸면 모델 목록과 오류 표시를 새로 시작한다 */}
         <Rail key={view?.key ?? ''} view={view} providers={providers.providers} agentName={agents.find((a) => a.id === view?.agent)?.name ?? view?.agent ?? ''} onNotice={setNotice} />

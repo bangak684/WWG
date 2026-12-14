@@ -88,6 +88,11 @@ export function attention(state: AppState): { waiting: Found[]; working: Found[]
   return { waiting: all.filter((f) => f.row.needsAnswer || f.row.unread), working: all.filter((f) => f.row.state === 'running') }
 }
 
+// 시작 화면에 보일 최근 세션. 모든 폴더에서 최근 순으로
+export function recentRows(state: AppState, n: number): Found[] {
+  return allRows(state).filter((f) => f.row.lastModified !== undefined).sort((a, b) => b.row.lastModified! - a.row.lastModified!).slice(0, n)
+}
+
 export type Sort = 'recent' | 'name' | 'state'
 export const SORTS: Array<[Sort, string]> = [['recent', '최근 활동순'], ['name', '이름순'], ['state', '상태순']]
 const rank = (r: Row) => (r.needsAnswer ? 0 : r.unread ? 1 : r.state === 'running' ? 2 : 3)
@@ -95,6 +100,19 @@ const rank = (r: Row) => (r.needsAnswer ? 0 : r.unread ? 1 : r.state === 'runnin
 export function sortRows(rows: Row[], sort: Sort): Row[] {
   if (sort === 'recent') return rows
   return [...rows].sort(sort === 'name' ? (a, b) => a.title.localeCompare(b.title, 'ko') : (a, b) => rank(a) - rank(b))
+}
+
+// 왼쪽 목록에 보이는 차례: 고정한 세션, 그다음 폴더별(접은 폴더는 건너뛴다). 글쇠로 세션 사이를 옮길 때 쓴다
+export function visibleRows(state: AppState, pins: string[], closed: string[], sort: Sort): Found[] {
+  const inFolders = state.workspaces.filter((dir) => !closed.includes(dir)).flatMap((dir) => sortRows(rowsFor(state, dir).filter((r) => !r.sessionId || !pins.includes(r.sessionId)), sort).map((row) => ({ dir, row })))
+  return [...pinnedRows(state, pins), ...inFolders]
+}
+
+// 지금 고른 세션의 다음(delta 1)이나 이전(-1). 끝에서는 반대쪽 끝으로 돈다
+export function stepRow(rows: Found[], selected: string | null, delta: 1 | -1): Found | null {
+  if (!rows.length) return null
+  const at = selected === null ? -1 : rows.findIndex((f) => f.row.key === selected)
+  return rows[at === -1 ? (delta === 1 ? 0 : rows.length - 1) : (at + delta + rows.length) % rows.length]
 }
 
 const DAY = 86_400_000

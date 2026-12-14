@@ -3,6 +3,7 @@ import type { CompactSettings } from './compaction'
 import type { Look } from './themes'
 import type { ImageInput } from './attachments'
 import type { ProviderInput, ProviderState } from './providers'
+import type { CliLimits } from './limits'
 import type { MultiSettings } from './multi'
 import type { Usage, UsageReport } from './usage'
 
@@ -86,6 +87,7 @@ export type SessionView = {
   model: string | null
   permissionMode: string | null // null이면 설정의 기본 모드
   contextPercent: number | null
+  turnStartedAt?: number // 지금 차례를 시작한 때. 실행 중에 걸린 시간을 보인다
   compacting?: boolean // 지금 대화를 압축하는 중
   usage: Usage | null // 이 세션이 지금까지 쓴 비용과 토큰(추정). 알려 주지 않는 에이전트는 null
   allowRules: AllowRule[] // 이 세션의 폴더와 에이전트에 저장된 "항상 허용" 규칙
@@ -129,6 +131,7 @@ export interface WwgApi {
   setLook(look: Look): Promise<Look>
   compactSettings(): Promise<CompactSettings>
   setCompactSettings(settings: CompactSettings): Promise<CompactSettings> // 범위를 벗어나면 거절한다
+  setBadge(count: number): Promise<void> // Dock 아이콘에 확인할 세션 수를 적는다
   multiSettings(): Promise<MultiSettings> // 알림 수준, 상태 묶음, 기본 워크트리, 자동 보관
   setMultiSettings(settings: MultiSettings): Promise<MultiSettings>
   fork(key: string, entryId: string): Promise<{ view: SessionView; text: string }> // 그 글 앞까지의 대화로 새 세션을 연다. text는 입력창에 채울 글
@@ -145,6 +148,7 @@ export interface WwgApi {
   library(): Promise<LibraryItem[]>
   installLibrary(): Promise<LibraryItem[] | null> // 폴더 선택 창. 취소하면 null
   removeLibrary(name: string): Promise<LibraryItem[]>
+  limits(force?: boolean): Promise<CliLimits[]> // CLI별 구독 한도가 얼마나 남았는지. force면 새로 읽는다
   usage(): Promise<UsageReport> // 폴더별, 프로바이더별 오늘과 이번 달 합계
   diff(key: string, path: string): Promise<FileDiff> // 세션 폴더에서 변경된 파일 하나의 diff
   onEvent(cb: (e: WwgEvent) => void): () => void // 구독 해제 함수를 돌려준다
