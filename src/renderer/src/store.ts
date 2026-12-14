@@ -72,11 +72,35 @@ export function rowsFor(state: AppState, dir: string): Row[] {
   ]
 }
 
+export type Found = { dir: string; row: Row }
+const allRows = (state: AppState): Found[] => state.workspaces.flatMap((dir) => rowsFor(state, dir).map((row) => ({ dir, row })))
+
 // 고정한 세션을 고정한 순서대로. 지웠거나 보관해서 목록에 없는 것은 빠진다
-export function pinnedRows(state: AppState, pins: string[]): Array<{ dir: string; row: Row }> {
+export function pinnedRows(state: AppState, pins: string[]): Found[] {
   if (!pins.length) return []
-  const all = state.workspaces.flatMap((dir) => rowsFor(state, dir).map((row) => ({ dir, row })))
+  const all = allRows(state)
   return pins.flatMap((id) => all.find((f) => f.row.sessionId === id) ?? [])
+}
+
+// 목록 맨 위에 모아 보일 세션. waiting: 승인·질문을 기다리거나 보지 않은 결과가 있다. working: 실행 중
+export function attention(state: AppState): { waiting: Found[]; working: Found[] } {
+  const all = allRows(state)
+  return { waiting: all.filter((f) => f.row.needsAnswer || f.row.unread), working: all.filter((f) => f.row.state === 'running') }
+}
+
+export type Sort = 'recent' | 'name' | 'state'
+export const SORTS: Array<[Sort, string]> = [['recent', '최근 활동순'], ['name', '이름순'], ['state', '상태순']]
+const rank = (r: Row) => (r.needsAnswer ? 0 : r.unread ? 1 : r.state === 'running' ? 2 : 3)
+// 최근 활동순은 받은 순서 그대로다. 상태순은 확인할 것, 실행 중, 나머지 차례이고 같은 상태끼리는 최근 순이 남는다(sort는 안정 정렬)
+export function sortRows(rows: Row[], sort: Sort): Row[] {
+  if (sort === 'recent') return rows
+  return [...rows].sort(sort === 'name' ? (a, b) => a.title.localeCompare(b.title, 'ko') : (a, b) => rank(a) - rank(b))
+}
+
+const DAY = 86_400_000
+// 자동 보관할 세션: days일 넘게 쓰지 않았고, 열려 있지 않고, 고정하지 않았다
+export function staleSessions(state: AppState, pins: string[], days: number, now: number): string[] {
+  return allRows(state).flatMap(({ row }) => (row.key === null && row.sessionId && !pins.includes(row.sessionId) && row.lastModified !== undefined && now - row.lastModified > days * DAY ? [row.sessionId] : []))
 }
 
 const MIN = 60_000

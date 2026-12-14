@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import type { ProviderState } from '../../shared/providers'
+import { DEFAULT_MULTI, type MultiSettings } from '../../shared/multi'
 import type { AgentChoice, LibraryItem, OpenOptions } from '../../shared/types'
+import { totalOf, type Usage } from '../../shared/usage'
 import { ActiveSessions } from './ActiveSessions'
 import { Chat } from './Chat'
 import { errorText } from './chatLogic'
@@ -8,19 +10,21 @@ import { Palette } from './Palette'
 import { Rail } from './Rail'
 import { SessionList } from './SessionList'
 import { SessionSheet } from './SessionSheet'
-import { Settings } from './Settings'
+import { Settings, type Section } from './Settings'
 import { applyLook, onSystemChange } from './applyLook'
 import type { Look } from '../../shared/themes'
 import { shortcutOf } from './shortcuts'
 import { useStored } from './stored'
-import { activeSessions, initialState, reducer, titleOf, workspaceOf } from './store'
+import { activeSessions, initialState, reducer, staleSessions, titleOf, workspaceOf, type Sort } from './store'
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
   const [notice, setNotice] = useState<string | null>(null)
   const [agents, setAgents] = useState<AgentChoice[]>([])
   const [providers, setProviders] = useState<ProviderState>({ providers: [], folders: {}, secretsAvailable: false })
-  const [showSettings, setShowSettings] = useState(false)
+  const [settingsAt, setSettingsAt] = useState<Section | 'last' | null>(null) // 설정 화면과 처음 보일 구획
+  const [multi, setMulti] = useState<MultiSettings>(DEFAULT_MULTI)
+  const [usage, setUsage] = useState<{ today: Usage; month: Usage } | null>(null)
   const [managing, setManaging] = useState<{ sessionId: string; title: string } | null>(null)
   const [library, setLibrary] = useState<LibraryItem[]>([])
   const [showPalette, setShowPalette] = useState(false)
@@ -31,9 +35,12 @@ export function App() {
   const [listWidth, setListWidth] = useStored('wwg.listWidth', 240)
   const [pins, setPins] = useStored<string[]>('wwg.pins', [])
   const [closed, setClosed] = useStored<string[]>('wwg.closedFolders', [])
+  const [sort, setSort] = useStored<Sort>('wwg.sort', 'recent')
   const [seed, setSeed] = useState<{ key: string; text: string } | null>(null) // 갈라낸 세션의 입력창에 채울 글
   const latest = useRef(state)
   latest.current = state
+  const worktreeDefault = useRef(false)
+  worktreeDefault.current = multi.worktree
 
   // 실패한 요청은 목록 위에 한 줄로 알린다
   const run = useCallback((work: Promise<unknown>) => {
@@ -41,6 +48,7 @@ export function App() {
     work.catch((err) => setNotice(errorText(err)))
   }, [])
   const refreshList = useCallback((dir: string) => run(window.wwg.sessions(dir).then((sessions) => dispatch({ type: 'list', dir, sessions }))), [run])
+  const refreshUsage = useCallback(() => run(window.wwg.usage().then((report) => setUsage(totalOf(report)))), [run])
   const setWorkspaces = useCallback((dirs: string[]) => {
     dispatch({ type: 'workspaces', dirs })
     dirs.forEach(refreshList)
@@ -52,6 +60,8 @@ export function App() {
     run(window.wwg.providers().then(setProviders))
     run(window.wwg.schedules().then((schedules) => dispatch({ type: 'event', event: { type: 'schedules', schedules } })))
     run(window.wwg.library().then(setLibrary))
+    run(window.wwg.multiSettings().then(setMulti))
+    refreshUsage()
     const unsubscribe = window.wwg.onEvent((event) => {
       dispatch({ type: 'event', event })
       // 차례가 끝나면 제목과 최근 순서가 바뀌므로 그 폴더의 목록을 다시 읽는다
@@ -59,6 +69,7 @@ export function App() {
       const changed = (event.type === 'patch' && event.patch.state === 'idle') || event.type === 'gone' ? latest.current.views[event.key] : undefined
       const dir = changed ? workspaceOf(changed) : undefined
       if (dir) refreshList(dir)
+      if (event.type === 'patch' && event.patch.usage) refreshUsage() // 차례가 끝나 누적 사용량이 바뀌었다
     })
     // 다른 곳(터미널 등)에서 만든 세션을 창으로 돌아올 때 반영한다
     const onFocus = () => latest.current.workspaces.forEach(refreshList)
@@ -67,7 +78,7 @@ export function App() {
       unsubscribe()
       window.removeEventListener('focus', onFocus)
     }
-  }, [run, refreshList, setWorkspaces])
+  }, [run, refreshList, refreshUsage, setWorkspaces])
 
   const open = useCallback((dir: string, sessionId: string | null, agent?: string, options?: OpenOptions) => {
     run((options ? window.wwg.open(dir, sessionId, agent, options) : window.wwg.open(dir, sessionId, agent)).then((view) => dispatch({ type: 'opened', view })))
@@ -105,14 +116,14 @@ export function App() {
       const view = s.selected ? s.views[s.selected] : undefined
       const request = view?.pending.find((p) => p.kind === 'permission')
       if (shortcut.type === 'find') setShowPalette(true)
-      else if (shortcut.type === 'settings') setShowSettings(true)
+      else if (shortcut.type === 'settings') setSettingsAt('last')
       else if (shortcut.type === 'rail') toggleRail()
       else if (shortcut.type === 'list') {
         if (view) toggleList() // 세션을 고르기 전에는 목록을 접지 않는다
       }
       else if (shortcut.type === 'new') {
         const dir = view ? workspaceOf(view) : s.workspaces[0]
-        if (dir) open(dir, null)
+        if (dir) open(dir, null, undefined, worktreeDefault.current ? { worktree: true } : undefined)
       } else if (shortcut.type === 'jump') {
         const target = activeSessions(s)[shortcut.index]
         if (target) dispatch({ type: 'select', key: target.key })
@@ -130,6 +141,23 @@ export function App() {
   const select = (key: string) => dispatch({ type: 'select', key })
   const listOpen = list || !view // 세션을 고르기 전에는 목록이 있어야 한다
   const refreshAll = () => state.workspaces.forEach(refreshList)
+
+  // 오래 쓰지 않은 세션을 보관함으로 옮긴다(설정에서 켰을 때만). 목록을 새로 읽을 때마다 본다
+  const archiving = useRef(false)
+  useEffect(() => {
+    if (multi.archiveDays === null || archiving.current) return
+    const ids = staleSessions(state, pins, multi.archiveDays, Date.now())
+    if (!ids.length) return
+    archiving.current = true
+    Promise.all(ids.map((id) => window.wwg.archiveSession(id)))
+      .then(() => `오래 쓰지 않은 세션 ${ids.length}개를 보관함으로 옮겼습니다.`, errorText)
+      .then((text) => {
+        archiving.current = false
+        latest.current.workspaces.forEach(refreshList)
+        setNotice(text) // 목록을 다시 읽으면 알림 줄이 지워지므로 그 뒤에 적는다
+      })
+    // 목록(state.lists)이 바뀔 때만 다시 본다
+  }, [state.lists, multi.archiveDays, pins, refreshList])
   // 왼쪽 목록과 설정 화면이 같이 쓴다
   const addWorkspace = () => run(window.wwg.addWorkspace().then(setWorkspaces))
   const removeWorkspace = (dir: string) => run(window.wwg.removeWorkspace(dir).then(setWorkspaces))
@@ -143,7 +171,12 @@ export function App() {
         agents={agents}
         providers={providers}
         onFolderProvider={folderProvider}
-        onShowSettings={() => setShowSettings(true)}
+        onShowSettings={() => setSettingsAt('last')}
+        onShowUsage={() => setSettingsAt('usage')}
+        sort={sort}
+        onSort={setSort}
+        multi={multi}
+        usage={usage}
         onOpen={open}
         onFind={() => setShowPalette(true)}
         onManage={(sessionId, title) => setManaging({ sessionId, title })}
@@ -166,8 +199,14 @@ export function App() {
       </aside>
       {showPalette && <Palette state={state} onPick={({ dir, row }) => (row.key ? select(row.key) : open(dir, row.sessionId))} onClose={() => setShowPalette(false)} />}
       {managing && <SessionSheet key={managing.sessionId} sessionId={managing.sessionId} title={managing.title} pinned={pins.includes(managing.sessionId)} onTogglePin={() => setPins(toggle(managing.sessionId))} onChanged={refreshAll} onClose={() => setManaging(null)} />}
-      {showSettings && (
+      {settingsAt && (
         <Settings
+          start={settingsAt === 'last' ? undefined : settingsAt}
+          multi={multi}
+          onMulti={(next) => {
+            setMulti(next)
+            run(window.wwg.setMultiSettings(next))
+          }}
           look={look}
           onLook={changeLook}
           providers={providers}
@@ -181,7 +220,7 @@ export function App() {
           onRemoveLibrary={(name) => run(window.wwg.removeLibrary(name).then(setLibrary))}
           onSessionsChanged={refreshAll}
           notice={notice}
-          onClose={() => setShowSettings(false)}
+          onClose={() => setSettingsAt(null)}
         />
       )}
     </div>

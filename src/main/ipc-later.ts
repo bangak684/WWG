@@ -1,4 +1,5 @@
 import { isCompactSettings, type CompactSettings } from '../shared/compaction'
+import { isMultiSettings, type MultiSettings } from '../shared/multi'
 import { isLook, type Look } from '../shared/themes'
 import type { SessionManager } from './sessions'
 import { isScheduleInput, type Scheduler } from './schedules'
@@ -11,7 +12,7 @@ function bad(): never {
 }
 const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 
-// 워크트리 정리·합치기, 되돌리기·갈라내기, 세션 이름 바꾸기·보관·삭제, 자동 압축과 모양 설정, 예약 실행의 채널. 화면에서 온 값은 믿지 않는다
+// 워크트리 정리·합치기, 되돌리기·갈라내기, 세션 이름 바꾸기·보관·삭제, 자동 압축·여러 세션·모양 설정, 예약 실행의 채널. 화면에서 온 값은 믿지 않는다
 export function registerLaterIpc(deps: {
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void
   manager: Pick<SessionManager, 'worktreeOf' | 'busyIn' | 'dropWorktree' | 'rewind' | 'fork' | 'rename' | 'archive' | 'archived' | 'restore' | 'remove'>
@@ -23,6 +24,7 @@ export function registerLaterIpc(deps: {
   confirm: (message: string) => Promise<boolean>
   ask: (message: string, yes: string) => Promise<boolean>
   compact: { get: () => CompactSettings; set: (settings: CompactSettings) => void }
+  multi: { get: () => MultiSettings; set: (settings: MultiSettings) => void }
   setLook: (look: Look) => void // 저장하고 창과 시스템 대화 상자의 밝기를 맞춘다
   openPath: (dir: string) => Promise<string> // Finder에서 연다. 실패하면 까닭, 되면 빈 글
 }): void {
@@ -72,6 +74,13 @@ export function registerLaterIpc(deps: {
     if (!isCompactSettings(settings)) bad()
     deps.compact.set({ maxTokens: settings.maxTokens, idleMinutes: settings.idleMinutes })
     return deps.compact.get()
+  })
+
+  on('multiSettings', async () => deps.multi.get())
+  on('setMultiSettings', async (s) => {
+    if (!isMultiSettings(s)) bad()
+    deps.multi.set({ notify: s.notify, groups: s.groups, worktree: s.worktree, archiveDays: s.archiveDays })
+    return deps.multi.get()
   })
 
   on('setLook', async (look) => {

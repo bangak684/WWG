@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { dayKey, formatCost, formatTokens, usageDelta, usageOfResult } from './usage'
+import { dayKey, formatCost, formatTokens, usageDelta, usageOfResult, NO_USAGE, totalOf } from './usage'
 
 test('result 메시지에서 비용과 토큰을 모은다. 캐시 토큰은 입력에 넣는다', () => {
   const msg = {
@@ -32,4 +32,10 @@ test('날짜는 이 Mac의 지역 시간으로 자른다', () => {
 test('비용과 토큰을 짧게 적는다', () => {
   expect([0, 0.004, 0.4215, 12.5].map(formatCost)).toEqual(['$0.00', '<$0.01', '$0.42', '$12.50'])
   expect([0, 950, 12_340, 1_250_000].map(formatTokens)).toEqual(['0', '950', '12.3k', '1.25M'])
+})
+
+test('보고서의 폴더별 합계를 더해 오늘과 이번 달 전체를 낸다', () => {
+  const u = (costUsd: number) => ({ costUsd, inputTokens: costUsd * 100, outputTokens: costUsd * 10 })
+  expect(totalOf({ folders: [{ id: '/a', today: u(1), month: u(5) }, { id: '/b', today: u(2), month: u(3) }], providers: [] })).toEqual({ today: u(3), month: u(8) })
+  expect(totalOf({ folders: [], providers: [] })).toEqual({ today: NO_USAGE, month: NO_USAGE })
 })

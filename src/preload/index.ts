@@ -50,6 +50,8 @@ const api: WwgApi = {
   setLook: call('setLook'),
   compactSettings: call('compactSettings'),
   setCompactSettings: call('setCompactSettings'),
+  multiSettings: call('multiSettings'),
+  setMultiSettings: call('setMultiSettings'),
   schedules: call('schedules'),
   addSchedule: call('addSchedule'),
   removeSchedule: call('removeSchedule'),

@@ -24,6 +24,7 @@ import { loginShellEnv } from './shell-env'
 import { Scheduler } from './schedules'
 import { createUsageStore } from './usage'
 import { DEFAULT_COMPACT, isCompactSettings } from '../shared/compaction'
+import { DEFAULT_MULTI, isMultiSettings } from '../shared/multi'
 import { DEFAULT_LOOK, isLook, tokensOf, type Look } from '../shared/themes'
 import { loadJson, saveJson } from './json-file'
 import { createWorktree, createWorktreeStore, git } from './worktrees'
@@ -128,6 +129,8 @@ app.whenReady().then(async () => {
   const usage = createUsageStore(join(app.getPath('userData'), 'usage.json'))
   const compactFile = join(app.getPath('userData'), 'compact.json')
   let compact = loadJson(compactFile, isCompactSettings, DEFAULT_COMPACT)
+  const multiFile = join(app.getPath('userData'), 'multi.json')
+  let multi = loadJson(multiFile, isMultiSettings, DEFAULT_MULTI)
   const lookFile = join(app.getPath('userData'), 'look.json')
   look = loadJson(lookFile, isLook, DEFAULT_LOOK)
   nativeTheme.themeSource = look.mode // 확인 창 같은 시스템 화면과 prefers-color-scheme이 이 밝기를 따른다
@@ -136,6 +139,7 @@ app.whenReady().then(async () => {
     isFocused: () => win !== null && !win.isDestroyed() && win.isVisible() && win.isFocused(),
     show: showNotice,
     describe: (key) => manager.describe(key),
+    level: () => multi.notify,
   })
   const manager = new SessionManager({
     sdk: { query, listSessions, getSessionMessages, forkSession, renameSession, deleteSession },
@@ -223,7 +227,7 @@ app.whenReady().then(async () => {
     readDiff,
     usage: () => usage.report(Date.now()),
   })
-  registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, openPath: (dir) => shell.openPath(dir), git, confirm: (message) => ask(message, '지우기'), ask, compact: { get: () => compact, set: (next) => { saveJson(compactFile, next); compact = next } },
+  registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, openPath: (dir) => shell.openPath(dir), git, confirm: (message) => ask(message, '지우기'), ask, compact: { get: () => compact, set: (next) => { saveJson(compactFile, next); compact = next } }, multi: { get: () => multi, set: (next) => { saveJson(multiFile, next); multi = next } },
     setLook: (next) => {
       saveJson(lookFile, next)
       look = next
