@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { describeRepeat, formatWhen } from '../../shared/schedule'
 import { CLAUDE, type AgentChoice, type Repeat, type Schedule } from '../../shared/types'
+import { ConfirmButton } from './ConfirmButton'
 
 type Kind = Repeat['kind']
 
@@ -82,8 +83,8 @@ export function FolderSchedules({ dir, schedules, agents, run }: { dir: string; 
               <span className="schedule-head">
                 <span className="schedule-repeat">{describeRepeat(s.repeat)}{s.worktree && ' · 워크트리'}</span>
                 <button className="icon-button" title="지금 한 번 실행" aria-label="지금 실행" onClick={() => run(window.wwg.runScheduleNow(s.id))}>▶</button>
-                <button className="icon-button" title={s.enabled ? '끄기' : '켜기'} aria-label={s.enabled ? '예약 끄기' : '예약 켜기'} aria-pressed={s.enabled} onClick={() => run(window.wwg.setScheduleEnabled(s.id, !s.enabled))}>{s.enabled ? '❙❙' : '○'}</button>
-                <button className="icon-button" title="예약 지우기" aria-label="예약 지우기" onClick={() => run(window.wwg.removeSchedule(s.id))}>×</button>
+                <button className="icon-button" title={s.enabled ? '끄기' : '켜기'} aria-label="예약 켜짐" aria-pressed={s.enabled} onClick={() => run(window.wwg.setScheduleEnabled(s.id, !s.enabled))}>{s.enabled ? '❙❙' : '○'}</button>
+                <ConfirmButton label="예약 지우기" onConfirm={() => run(window.wwg.removeSchedule(s.id))}>×</ConfirmButton>
               </span>
               <span className="schedule-prompt" title={s.prompt}>{s.prompt}</span>
               <span className="schedule-meta">

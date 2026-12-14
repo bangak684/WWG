@@ -1,4 +1,5 @@
 import type { LibraryItem } from '../../shared/types'
+import { ConfirmButton } from './ConfirmButton'
 
 const KIND: Record<LibraryItem['kind'], string> = { skill: '스킬', plugin: '플러그인' }
 
@@ -14,7 +15,7 @@ export function Library({ items, onInstall, onRemove }: { items: LibraryItem[]; 
             <li key={item.name} title={detail}>
               <span className="provider-name">{item.name}</span>
               <span className="provider-kind">{KIND[item.kind]}{item.summary ? ` · ${item.summary}` : ''}</span>
-              <button className="button" aria-label={`${item.name} 지우기`} title="WWG에 복사해 둔 것만 지웁니다" onClick={() => onRemove(item.name)}>지우기</button>
+              <ConfirmButton label={`${item.name} 지우기`} title="WWG에 복사해 둔 것만 지웁니다" onConfirm={() => onRemove(item.name)}>지우기</ConfirmButton>
             </li>
           )
         })}

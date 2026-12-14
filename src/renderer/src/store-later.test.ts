@@ -1,7 +1,40 @@
 import { expect, test } from 'vitest'
 import type { SessionView } from '../../shared/types'
-import { allRows, sessionList, needsArchiveConfirmation, archivePreview, archiveResult, newSessionTarget, openId, ago, attention, initialState, pinnedRows, recentRows, reducer, rowsFor, sortRows, staleSessions, stepRow, titleOf, visibleRows, type AppState } from './store'
+import { backdropPointer, closesDialog, confirmUntil, listLimit, allRows, sessionList, needsArchiveConfirmation, archivePreview, archiveResult, newSessionTarget, openId, ago, attention, initialState, pinnedRows, recentRows, reducer, rowsFor, sortRows, staleSessions, stepRow, titleOf, visibleRows, type AppState } from './store'
 import { toRepeat } from './Schedules'
+
+test('대화 380px과 오른쪽 최소 폭을 남기고 넓은 창에서는 목록을 400px까지 쓴다', () => {
+  expect(listLimit(960, 'summary')).toBe(340)
+  expect(listLimit(960, 'diff')).toBe(280)
+  expect(listLimit(960, null)).toBe(400)
+  expect(listLimit(1440, 'diff')).toBe(400)
+  expect(listLimit(1440, 'summary')).toBe(400)
+})
+
+test('대화 상자 바깥에서 시작하고 끝난 같은 포인터만 닫기에 쓴다', () => {
+  const box = { left: 20, top: 10, right: 120, bottom: 60 }
+  const at = (clientX: number, clientY: number, pointerId = 1) => backdropPointer({ clientX, clientY, pointerId, button: 0 }, box)
+  expect(closesDialog(at(21, 11), at(10, 30))).toBe(false)
+  expect(closesDialog(at(10, 30), at(21, 11))).toBe(false)
+  expect(closesDialog(at(21, 11), at(21, 11))).toBe(false)
+  expect(closesDialog(at(10, 30), at(121, 30, 2))).toBe(false)
+  expect(closesDialog(at(10, 30), at(121, 30))).toBe(true)
+  expect(at(20, 10)).toBeNull()
+  expect(at(120, 60)).toBeNull()
+  expect(at(19, 40)).toBe(1)
+  expect(at(40, 9)).toBe(1)
+  expect(at(40, 61)).toBe(1)
+  expect(at(121, 30, 2)).toBe(2)
+  expect(backdropPointer({ clientX: 0, clientY: 0, pointerId: 1, button: 2 }, box)).toBeNull()
+})
+
+test('삭제는 첫 누름부터 3초 안에 다시 눌러야 하고 만료나 초점 이탈 뒤에는 다시 묻는다', () => {
+  const until = confirmUntil(null, 100)
+  expect(until).toBe(3100)
+  expect(confirmUntil(until, 3099)).toBeNull()
+  expect(confirmUntil(until, 3100)).toBe(6100)
+  expect(confirmUntil(null, 150)).toBe(3150)
+})
 
 const view = (over: Partial<SessionView>): SessionView => ({
   key: 'k', sessionId: null, agent: 'claude', dir: '/a', title: '새 세션', state: 'idle', entries: [], streamingText: '',

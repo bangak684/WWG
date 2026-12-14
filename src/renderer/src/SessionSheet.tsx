@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useBackdropClose } from './useBackdropClose'
 import { ARCHIVE_DAYS } from '../../shared/archive'
 import { errorText } from './chatLogic'
 
 // 세션 하나의 이름 바꾸기, 고정, 보관, 영구 삭제. 영구 삭제는 메인 프로세스가 한 번 더 묻는다
 export function SessionSheet({ sessionId, title, pinned, onTogglePin, onChanged, onClose }: { sessionId: string; title: string; pinned: boolean; onTogglePin: () => void; onChanged: () => void; onClose: () => void }) {
   const box = useRef<HTMLDialogElement>(null)
+  const backdrop = useBackdropClose()
   const [name, setName] = useState(title)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -25,7 +27,7 @@ export function SessionSheet({ sessionId, title, pinned, onTogglePin, onChanged,
     else run(window.wwg.renameSession(sessionId, name))
   }
   return (
-    <dialog ref={box} className="sheet" aria-label="세션 관리" onClose={onClose} onClick={(e) => e.target === box.current && box.current.close()}>
+    <dialog ref={box} className="sheet" aria-label="세션 관리" onClose={onClose} {...backdrop}>
       <form className="provider-form" onSubmit={rename}>
         <label>
           <span>세션 이름</span>

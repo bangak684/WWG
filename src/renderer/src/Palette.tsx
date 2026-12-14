@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useBackdropClose } from './useBackdropClose'
 import { StateDot } from './SessionList'
 import { findSessions, foundId, palettePage, PALETTE_PAGE } from './shortcuts'
 import type { AppState, Found } from './store'
@@ -6,6 +7,7 @@ import type { AppState, Found } from './store'
 // ⌘K: 모든 폴더의 세션을 제목으로 찾아 연다
 export function Palette({ state, onPick, onClose }: { state: AppState; onPick: (found: Found) => void; onClose: () => void }) {
   const box = useRef<HTMLDialogElement>(null)
+  const backdrop = useBackdropClose()
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
   const [limit, setLimit] = useState(PALETTE_PAGE)
@@ -25,7 +27,7 @@ export function Palette({ state, onPick, onClose }: { state: AppState; onPick: (
     box.current?.close()
   }
   return (
-    <dialog ref={box} className="palette" aria-label="세션 찾기" onClose={onClose} onClick={(e) => e.target === box.current && box.current.close()}>
+    <dialog ref={box} className="palette" aria-label="세션 찾기" onClose={onClose} {...backdrop}>
       <input
         type="text"
         role="combobox"

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { PendingRequest, Question, RequestAnswer } from '../../shared/types'
-import { buildAnswers, clip, errorText, sendAnswer, toolSummary } from './chatLogic'
+import { clip, errorText, questionEnter, readyAnswers, sendAnswer, toolSummary, visiblePicks } from './chatLogic'
 
 const DETAIL_LIMIT = 20_000
 
@@ -9,15 +9,25 @@ type QuestionRequest = Extract<PendingRequest, { kind: 'question' }>
 function QuestionCard({ request, sending, answer }: { request: QuestionRequest; sending: boolean; answer: (a: RequestAnswer) => void }) {
   const [picks, setPicks] = useState<Record<string, string[]>>({})
   const [freeText, setFreeText] = useState<Record<string, string>>({})
-  const answers = buildAnswers(request.questions, picks, freeText)
-  const complete = request.questions.every((q) => q.question in answers)
+  const answers = readyAnswers(request.questions, picks, freeText, sending)
   const toggle = (q: Question, label: string, on: boolean) =>
     setPicks((p) => {
       const current = p[q.question] ?? []
       return { ...p, [q.question]: q.multiSelect ? (on ? [...current, label] : current.filter((l) => l !== label)) : [label] }
     })
   return (
-    <>
+    <form
+      onKeyDown={(e) => {
+        const action = questionEnter(e.nativeEvent, e.target instanceof HTMLInputElement)
+        if (!action) return
+        e.preventDefault()
+        if (action === 'submit' && answers) e.currentTarget.requestSubmit()
+      }}
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (answers) answer({ kind: 'answers', answers })
+      }}
+    >
       <h2>질문</h2>
       {request.questions.map((q, i) => (
         <fieldset key={i} disabled={sending}>
@@ -30,7 +40,7 @@ function QuestionCard({ request, sending, answer }: { request: QuestionRequest; 
               <input
                 type={q.multiSelect ? 'checkbox' : 'radio'}
                 name={`${request.id}:${i}`}
-                checked={(picks[q.question] ?? []).includes(o.label)}
+                checked={visiblePicks(picks[q.question], freeText[q.question]).includes(o.label)}
                 onChange={(e) => toggle(q, o.label, e.target.checked)}
               />
               <span>
@@ -46,10 +56,10 @@ function QuestionCard({ request, sending, answer }: { request: QuestionRequest; 
         </fieldset>
       ))}
       <div className="card-actions">
-        <button className="button button-primary" disabled={!complete || sending} onClick={() => answer({ kind: 'answers', answers })}>답변 보내기</button>
-        <button className="button" disabled={sending} onClick={() => answer({ kind: 'deny' })}>닫기</button>
+        <button type="submit" className="button button-primary" disabled={!answers}>답변 보내기</button>
+        <button type="button" className="button" disabled={sending} title="질문에 답하지 않고 에이전트에게 돌려보냅니다" onClick={() => answer({ kind: 'deny' })}>답하지 않기</button>
       </div>
-    </>
+    </form>
   )
 }
 

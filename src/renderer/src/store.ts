@@ -3,6 +3,27 @@ import { errorText } from './chatLogic'
 import { CLAUDE } from '../../shared/types'
 import type { AgentChoice, FileChange, OpenOptions, Schedule, SessionMeta, SessionState, SessionView, WwgEvent } from '../../shared/types'
 
+export const LIST_MIN = 200
+export const CHAT_MIN = 380
+export const RAIL_MIN = { summary: 240, diff: 300 }
+
+export function listLimit(width: number, mode: keyof typeof RAIL_MIN | null) {
+  return Math.max(LIST_MIN, Math.min(400, width - CHAT_MIN - (mode ? RAIL_MIN[mode] : 0)))
+}
+
+export function backdropPointer(e: Pick<PointerEvent, 'clientX' | 'clientY' | 'pointerId' | 'button'>, box: Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>) {
+  const outside = e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom
+  return e.button === 0 && outside ? e.pointerId : null
+}
+
+export function closesDialog(start: number | null, end: number | null) {
+  return start !== null && start === end
+}
+
+export function confirmUntil(until: number | null, now: number) {
+  return until !== null && now < until ? null : now + 3000
+}
+
 export type Notice = { kind: 'error' | 'success' | 'info'; text: string; retry?: () => void }
 
 export function addNotice(current: Notice[], next: Notice | null) {

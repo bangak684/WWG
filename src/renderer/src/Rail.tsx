@@ -1,34 +1,37 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ruleLabel } from '../../shared/allowRules'
 import { formatCost } from '../../shared/usage'
 import { CLAUDE, type BgTask, type GitInfo, type ModelChoice, type PermissionModeChoice, type SessionView } from '../../shared/types'
 import { cliValue, type CliChoice } from './cli'
-import { errorText, freshSession, modelStatus } from './chatLogic'
+import { errorText, findModel, freshSession, modelStatus } from './chatLogic'
 import { DiffLines, DiffView, useDiff } from './DiffView'
 import { FILE_PAGE, filePage, fileRange, goalToggle, progressLabel } from './store'
 
 const MODE_LABEL: Record<PermissionModeChoice, string> = { default: '수동 승인', acceptEdits: '편집 자동 승인', plan: '계획', auto: '자동 판단' }
 const TASK_LABEL: Record<BgTask['status'], string> = { running: '실행 중', completed: '완료', failed: '실패', stopped: '중지' }
 
-// SDK의 모델 목록은 별칭('opus', 'claude-…[1m]')이고 세션이 알려 주는 모델은 풀린 이름이라 느슨하게 맞춘다
-const findModel = (models: ModelChoice[], model: string | null) => models.find((m) => m.value === model || m.value.replace(/\[.*\]$/, '') === model)
-
-function Info({ view, clis, onResult }: { view: SessionView; clis: CliChoice[]; onResult: (work: () => Promise<string | null>) => void }) {
+export function useModels(view: SessionView | null) {
   const [result, setModels] = useState<ModelChoice[] | null | 'error'>(null)
   const models = Array.isArray(result) ? result : []
   const status = modelStatus(result)
-  const [error, setError] = useState<string | null>(null)
   // 모델 목록은 사용 CLI마다 다르다. CLI나 모델이 바뀔 때와 묶음을 열 때 다시 읽는다. 늦게 온 예전 답은 버린다
   const [reload, setReload] = useState(0)
-  useEffect(() => {
-    let live = true
+  const key = view?.key
+  useLayoutEffect(() => {
     setModels(null)
-    window.wwg.models(view.key).then((list) => live && setModels(list), () => live && setModels('error'))
+    if (!key) return
+    let live = true
+    window.wwg.models(key).then((list) => live && setModels(list), () => live && setModels('error'))
     return () => {
       live = false
     }
-  }, [view.key, view.model, view.agent, view.provider, reload])
+  }, [key, view?.model, view?.agent, view?.provider, reload])
+  return { models, status, failed: result === 'error', retry: () => setReload((n) => n + 1) }
+}
 
+function Info({ view, clis, modelState, onResult }: { view: SessionView; clis: CliChoice[]; modelState: ReturnType<typeof useModels>; onResult: (work: () => Promise<string | null>) => void }) {
+  const { models, status, retry } = modelState
+  const [error, setError] = useState<string | null>(null)
   const change = (work: Promise<void>) => {
     setError(null)
     work.catch((err) => setError(errorText(err)))
@@ -54,7 +57,7 @@ function Info({ view, clis, onResult }: { view: SessionView; clis: CliChoice[]; 
           <>
             {view.model && <div>{view.model}</div>}
             <span role="status">{status}</span>
-            {result === 'error' && <button className="button button-small" onClick={() => setReload((n) => n + 1)}>다시 읽기</button>}
+            {modelState.failed && <button className="button button-small" onClick={retry}>다시 읽기</button>}
           </>
         ) : (
           <select id="rail-model" aria-labelledby="model-label" value={current?.value ?? view.model ?? ''} onChange={(e) => change(window.wwg.setModel(view.key, e.target.value))}>
@@ -67,7 +70,7 @@ function Info({ view, clis, onResult }: { view: SessionView; clis: CliChoice[]; 
   )
 
   return (
-    <details open onToggle={(e) => e.currentTarget.open && setReload((n) => n + 1)}>
+    <details open onToggle={(e) => e.currentTarget.open && retry()}>
       <summary>정보</summary>
       <dl className="info">
         <dt>폴더</dt>
@@ -232,7 +235,7 @@ const ChangedFiles = memo(function ChangedFiles({ sessionKey, git, mode, range, 
   )
 })
 
-export function Rail({ view, clis, mode, onMode, onResult }: { view: SessionView | null; clis: CliChoice[]; mode: RailMode; onMode: (mode: RailMode) => void; onResult: (work: () => Promise<string | null>) => void }) {
+export function Rail({ view, clis, modelState, mode, onMode, onResult }: { view: SessionView | null; modelState: ReturnType<typeof useModels>; clis: CliChoice[]; mode: RailMode; onMode: (mode: RailMode) => void; onResult: (work: () => Promise<string | null>) => void }) {
   const [diffPath, setDiffPath] = useState<string | null>(null) // diff를 띄운 파일. 세션을 바꾸면 App이 Rail을 새로 만들어 닫힌다
   const [range, setRange] = useState({ query: '', limit: FILE_PAGE })
   if (!view) return <div className="rail-summary" />
@@ -289,7 +292,7 @@ export function Rail({ view, clis, mode, onMode, onResult }: { view: SessionView
 
       {diffPath !== null && <DiffView sessionKey={view.key} path={diffPath} git={view.git} onClose={() => setDiffPath(null)} />}
 
-      <Info view={view} clis={clis} onResult={onResult} />
+      <Info view={view} clis={clis} modelState={modelState} onResult={onResult} />
 
       <AllowRules view={view} />
 

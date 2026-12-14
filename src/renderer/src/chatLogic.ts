@@ -13,6 +13,13 @@ export function inputGuide(agent: string, imageCount: number) {
     : { attach: '파일 경로 넣기', hint: '+ 또는 끌어 놓기로 파일 경로를 넣을 수 있습니다.', blocked: imageCount > 0 }
 }
 
+// SDK의 모델 목록은 별칭이고 세션이 알려 주는 모델은 풀린 이름이라 느슨하게 맞춘다
+export const findModel = (models: ModelChoice[], model: string | null) => models.find((m) => m.value === model || m.value.replace(/\[.*\]$/, '') === model)
+
+export function startModel(view: Pick<SessionView, 'agent' | 'model'>, models: ModelChoice[]) {
+  return findModel(models, view.model)?.displayName ?? view.model ?? (view.agent === CLAUDE ? '기본 모델' : '모델 이름을 아직 받지 못했습니다.')
+}
+
 export function modelStatus(models: ModelChoice[] | null | 'error') {
   if (models === null) return '모델 목록 읽는 중…'
   if (models === 'error') return '모델 목록을 읽지 못했습니다.'
@@ -106,8 +113,14 @@ export function workSummary(entries: Entry[]): string {
 }
 
 // 한글 조합 중의 Enter는 글자를 확정할 뿐이다. 그때 보내면 마지막 글자가 잘리거나 두 번 간다.
-export function shouldSend(e: { key: string; shiftKey: boolean; isComposing: boolean; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; repeat?: boolean; defaultPrevented?: boolean }, hasPermission = false): boolean {
-  return e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.isComposing && !e.defaultPrevented && !e.repeat && !(e.metaKey && hasPermission)
+export function shouldSend(e: { key: string; shiftKey: boolean; isComposing: boolean; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; repeat?: boolean; defaultPrevented?: boolean }, reserveMetaEnter = false): boolean {
+  return e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.isComposing && !e.defaultPrevented && !e.repeat && !(e.metaKey && reserveMetaEnter)
+}
+
+export function questionEnter(e: Parameters<typeof shouldSend>[0], input: boolean) {
+  if (e.key !== 'Enter') return null
+  if (!shouldSend(e, true)) return 'block'
+  return input ? 'submit' : null
 }
 
 type Attached = ImageInput & { id: number; name: string }
@@ -155,6 +168,15 @@ export function buildAnswers(questions: Question[], picks: Record<string, string
     else if (picked.length) answers[q.question] = q.multiSelect ? picked : picked[0]
   }
   return answers
+}
+
+export function visiblePicks(picked: string[] | undefined, text: string | undefined) {
+  return text?.trim() ? [] : picked ?? []
+}
+
+export function readyAnswers(questions: Question[], picks: Record<string, string[]>, freeText: Record<string, string>, sending: boolean) {
+  const answers = buildAnswers(questions, picks, freeText)
+  return !sending && questions.every((q) => Object.hasOwn(answers, q.question)) ? answers : null
 }
 
 // Electron이 붙이는 "Error invoking remote method ..." 머리말을 뗀다

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { FIELD_LABEL, KINDS, kindLabel, LOGIN_PROVIDER, type Field, type ProviderInput, type ProviderKind, type ProviderState, type ProviderView } from '../../shared/providers'
 import { errorText } from './chatLogic'
+import { ConfirmButton } from './ConfirmButton'
 
 type Kind = Exclude<ProviderKind, 'login'>
 type Draft = { id?: string; name: string; kind: Kind; values: Partial<Record<Exclude<Field, 'secret'>, string>>; secret: string; clearSecret: boolean; hadSecret: boolean }
@@ -112,7 +113,6 @@ export function ProviderSettings({ state, onChange }: { state: ProviderState; on
     setDraft(null)
   }
   const remove = (p: ProviderView) => {
-    if (!window.confirm(`${p.name}을(를) 지울까요? 저장된 키도 함께 지웁니다.`)) return
     setError(null)
     window.wwg.removeProvider(p.id).then(onChange, (err) => setError(errorText(err)))
   }
@@ -127,7 +127,7 @@ export function ProviderSettings({ state, onChange }: { state: ProviderState; on
             {p.id !== LOGIN_PROVIDER && (
               <>
                 <button className="button" onClick={() => setDraft(fromView(p))}>편집</button>
-                <button className="button" onClick={() => remove(p)}>삭제</button>
+                <ConfirmButton label={`${p.name} 삭제`} title="저장된 키도 함께 지웁니다." onConfirm={() => remove(p)}>삭제</ConfirmButton>
               </>
             )}
           </li>
