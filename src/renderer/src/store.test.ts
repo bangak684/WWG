@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { SessionMeta, SessionView } from '../../shared/types'
-import { revealFolder, addNotice, resultNotice, requestLabel, folderLimit, forkId, openId, activeSessions, initialState, progressLabel, reducer, rowsFor, showActivePanel, titleOf, type AppState } from './store'
+import { rowDetails, sessionList, filePage, FILE_PAGE, goalToggle, fileRange, revealFolder, addNotice, resultNotice, requestLabel, folderLimit, forkId, openId, activeSessions, initialState, progressLabel, reducer, rowsFor, showActivePanel, titleOf, type AppState } from './store'
 
 const view = (over: Partial<SessionView> = {}): SessionView => ({
   key: 'k1', sessionId: null, agent: 'claude', dir: '/a', title: '제목', state: 'idle', entries: [], streamingText: '',
@@ -9,6 +9,76 @@ const view = (over: Partial<SessionView> = {}): SessionView => ({
 })
 const meta = (sessionId: string): SessionMeta => ({ sessionId, dir: '/a', title: `목록 ${sessionId}`, lastModified: 0, agent: 'claude' })
 const withViews = (...views: SessionView[]): AppState => views.reduce((s, v) => reducer(reducer(s, { type: 'opened', view: v }), { type: 'select', key: v.key }), initialState)
+
+test('대화만 바뀌면 목록 계산 기준을 유지하고 행 정보가 바뀌면 갱신한다', () => {
+  let s = withViews(view())
+  const version = s.rowVersion
+  s = reducer(s, { type: 'event', event: { type: 'delta', key: 'k1', text: '답' } })
+  s = reducer(s, { type: 'event', event: { type: 'ops', key: 'k1', ops: [{ op: 'add', entry: { kind: 'assistant', id: 'a', text: '답' } }] } })
+  s = reducer(s, { type: 'event', event: { type: 'patch', key: 'k1', patch: { streamingText: '', model: 'm', state: 'idle' } } })
+  expect(s.rowVersion).toBe(version)
+  for (const patch of [{ title: '변경' }, { agent: 'codex' }, { state: 'running' as const }, { sessionId: 's' },
+    { pending: [{ id: 'q', kind: 'question' as const, questions: [] }] }, { worktree: { branch: 'b', path: '/b' } }, { workspace: '/b' }, { dir: '/c' }]) {
+    const before = s.rowVersion
+    s = reducer(s, { type: 'event', event: { type: 'patch', key: 'k1', patch } })
+    expect(s.rowVersion).not.toBe(before)
+  }
+  expect(reducer(s, { type: 'event', event: { type: 'gone', key: 'k1' } }).rowVersion).not.toBe(s.rowVersion)
+  expect(version).not.toBe(initialState.rowVersion)
+})
+
+test('폴더·고정·상태 묶음은 같은 행을 쓰고 같은 기록은 폴더별로 처음 연 세션을 따른다', () => {
+  const s = withViews(view({ sessionId: 's', state: 'running' }), view({ sessionId: 's', key: 'k2' }),
+    view({ key: 'k3', state: 'requires_action' }), view({ key: 'k4', dir: '/b', sessionId: 's' }))
+  const state = { ...s, workspaces: ['/a', '/b'], lists: { '/a': [meta('s')], '/b': [meta('s')] } }
+  const list = sessionList(state, [], 'recent')
+  expect(list.working[0].row.key).toBe('k1')
+  expect(list.folders[0].rows[1]).toBe(list.working[0].row)
+  expect(list.folders[0].rows[0]).toBe(list.waiting[0].row)
+  expect(list.folders[1].rows[0].key).toBe('k4')
+  const pinned = sessionList(state, ['s'], 'recent')
+  expect(pinned.pinned[0].row).toBe(pinned.working[0].row)
+  expect(pinned.folders[0].rows.map((r) => r.key)).toEqual(['k3'])
+})
+
+test('묶음은 폴더와 CLI를 표시하고 일반 행은 필요한 부가 정보만 남긴다', () => {
+  const row = rowsFor(withViews(view()), '/a')[0]
+  expect(rowDetails(row, [])).toBe('')
+  expect(rowDetails(row, [], '폴더')).toBe('폴더 · Claude Code')
+  const other = { ...row, agent: 'oc', worktree: '긴 브랜치' }
+  expect(rowDetails(other, [{ id: 'oc', name: 'OpenCode' }], '폴더')).toBe('폴더 · OpenCode · 워크트리')
+  expect(rowDetails(other, [])).toBe('oc · 워크트리')
+})
+
+test('변경 파일은 50개씩 늘리고 전체 경로에서 대소문자 없이 찾는다', () => {
+  const files = Array.from({ length: 127 }, (_, i) => ({ path: `src/${i + 1}.ts`, added: i, deleted: 0 }))
+  expect(filePage(files, '', FILE_PAGE)).toMatchObject({ remaining: 77 })
+  expect(filePage(files, '', FILE_PAGE).shown).toHaveLength(50)
+  expect(filePage(files, '', 100).shown[50].path).toBe('src/51.ts')
+  expect(filePage(files, '', 150).remaining).toBe(0)
+  expect(filePage(files, ' SRC/127.TS ', 50).shown.map((f) => f.path)).toEqual(['src/127.ts'])
+  expect(filePage(files, '없음', 50)).toEqual({ shown: [], remaining: 0 })
+})
+
+test('같은 파일명은 검색과 표시 범위 밖의 경로까지 구별하고 폴더의 끝 빗금을 지킨다', () => {
+  const files = ['a/lib/index.ts', 'b/lib/index.ts', 'src/new/'].map((path) => ({ path, added: null, deleted: null }))
+  expect(filePage(files, 'a/', 1).shown[0]).toMatchObject({ dir: 'a/lib/', name: 'index.ts', duplicate: true })
+  expect(filePage(files, '', 1).shown[0].duplicate).toBe(true)
+  expect(filePage(files, '', 3).shown[2]).toMatchObject({ dir: 'src/', name: 'new/', duplicate: false })
+})
+
+test('파일을 더 보면 검색어를 유지하고 검색어를 바꾸거나 지우면 처음 50개로 돌아간다', () => {
+  const expanded = fileRange({ query: 'src', limit: 50 })
+  expect(expanded).toEqual({ query: 'src', limit: 100 })
+  expect(fileRange(expanded, 'lib')).toEqual({ query: 'lib', limit: 50 })
+  expect(fileRange(expanded, '')).toEqual({ query: '', limit: 50 })
+})
+
+test('두 줄을 넘는 목표만 더 볼 수 있고 펼친 뒤에는 접을 수 있다', () => {
+  expect(goalToggle(false, 40, 40)).toBeNull()
+  expect(goalToggle(false, 60, 40)).toBe('더 보기')
+  expect(goalToggle(true, 60, 60)).toBe('접기')
+})
 
 test('patch 이벤트는 얕게 합친다', () => {
   const before = withViews(view({ entries: [{ kind: 'user', id: 'u', text: '안녕' }] }))
@@ -68,9 +138,9 @@ test('requires_action인 세션은 needsAnswer가 참이다', () => {
 })
 
 test('활성 세션이 둘 이상일 때만 실행 중인 세션 영역을 보인다', () => {
-  expect(showActivePanel(withViews(view({ key: 'k1', state: 'running' })))).toBe(false)
+  expect(showActivePanel(activeSessions(withViews(view({ key: 'k1', state: 'running' }))))).toBe(false)
   const two = withViews(view({ key: 'k1', state: 'running' }), view({ key: 'k2', state: 'requires_action' }), view({ key: 'k3', state: 'idle' }), view({ key: 'k4', state: 'error' }))
-  expect(showActivePanel(two)).toBe(true)
+  expect(showActivePanel(activeSessions(two))).toBe(true)
   expect(activeSessions(two).map((v) => v.key)).toEqual(['k1', 'k2'])
 })
 

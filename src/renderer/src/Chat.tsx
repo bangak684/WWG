@@ -3,7 +3,7 @@ import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { imageProblem } from '../../shared/attachments'
 import { CLAUDE, type Entry, type SessionView } from '../../shared/types'
-import { workOpen, readingRange, requestJump, restoreTop, threadStart, editDraft, draftAfterSend, initialDraft, type Draft, clip, elapsed, errorText, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary } from './chatLogic'
+import { inputGuide, showStart, workOpen, readingRange, requestJump, restoreTop, threadStart, editDraft, draftAfterSend, initialDraft, type Draft, clip, elapsed, errorText, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary } from './chatLogic'
 import { FindBar } from './Find'
 import { focusRequest, RequestCard } from './RequestCard'
 import { OpenError, STATE_LABEL, StateDot } from './SessionList'
@@ -141,7 +141,7 @@ type Reading = {
   anchor?: { id: string; offset: number }
 }
 
-function Thread({ view, rewinds }: { view: SessionView; rewinds?: Rewinds }) {
+function Thread({ view, cli, rewinds }: { view: SessionView; cli: string; rewinds?: Rewinds }) {
   const box = useRef<HTMLDivElement>(null)
   const user = view.entries.findLast((entry) => entry.kind === 'user')?.id
   const saved = useRef<Reading | null>(null)
@@ -233,6 +233,16 @@ function Thread({ view, rewinds }: { view: SessionView; rewinds?: Rewinds }) {
       }}
     >
       <div className="thread-inner">
+        {showStart(view) && !streaming && (
+          <section className="chat-start" aria-label="새 세션">
+            <h2>{cli}로 시작합니다</h2>
+            <p title={view.dir}>{view.dir.split('/').filter(Boolean).at(-1) ?? view.dir}{view.git?.branch && ` · ${view.git.branch}`}</p>
+            <p>{view.model ?? '모델 이름을 아직 받지 못했습니다.'}</p>
+            <p className="start-hint">메시지를 입력하면 이 폴더에서 작업합니다.</p>
+            <p>{inputGuide(view.agent, 0).hint}</p>
+            <p>Enter 전송 · Shift+Enter 줄바꿈</p>
+          </section>
+        )}
         {hidden > 0 && <button className="quiet" onClick={more}>이전 대화 더 보기 ({hidden})</button>}
         {items.map((item) => {
           if (item.kind === 'entry') return <EntryView key={item.entry.id} entry={item.entry} rewinds={rewinds} tools={reading.tools} />
@@ -303,9 +313,10 @@ export function NoticeBar({ item, onClose }: { item: Notice; onClose: (item: Not
   )
 }
 
-function Composer({ view, notice }: { view: SessionView; notice: ReactNode }) {
+function Composer({ view, cli, notice }: { view: SessionView; cli: string; notice: ReactNode }) {
   const current = () => drafts.get(view.key) ?? emptyDraft
   const { text, images, sending, error } = useSyncExternalStore(subscribe, current)
+  const guide = inputGuide(view.agent, images.length)
   const update = (patch: Partial<Draft>) => saveDraft(view.key, { ...current(), ...patch })
   const setText = (text: string) => saveDraft(view.key, editDraft(current(), text))
   const setError = (error: string | null) => update({ error })
@@ -322,7 +333,7 @@ function Composer({ view, notice }: { view: SessionView; notice: ReactNode }) {
         if (path) paths.push(path)
         continue
       }
-      const problem = view.agent !== CLAUDE ? '이미지는 Claude 세션에서만 보낼 수 있습니다.' : imageProblem(file, current().images.length)
+      const problem = view.agent !== CLAUDE ? '이미지는 Claude Code 세션에서만 보낼 수 있습니다.' : imageProblem(file, current().images.length)
       if (problem) {
         setError(problem)
         continue
@@ -341,7 +352,7 @@ function Composer({ view, notice }: { view: SessionView; notice: ReactNode }) {
 
   const submit = async () => {
     const draft = current()
-    if ((!draft.text.trim() && !draft.images.length) || draft.sending) return
+    if ((!draft.text.trim() && !draft.images.length) || draft.sending || guide.blocked) return
     update({ sending: true, error: null })
     try {
       const payload = draft.images.map(({ mediaType, data }) => ({ mediaType, data }))
@@ -369,6 +380,7 @@ function Composer({ view, notice }: { view: SessionView; notice: ReactNode }) {
       }}
     >
       {error ? <NoticeBar item={{ kind: 'error', text: error }} onClose={() => setError(null)} /> : notice}
+      {guide.blocked && <p className="hint" role="status">첨부한 이미지를 빼거나 사용 CLI를 Claude Code로 바꿔 주세요.</p>}
       {images.length > 0 && (
         <ul className="attached" aria-label="붙인 이미지">
           {images.map((img) => (
@@ -392,10 +404,11 @@ function Composer({ view, notice }: { view: SessionView; notice: ReactNode }) {
             void attach(files)
           }}
         />
-        <button type="button" className="button composer-add" aria-label="이미지나 파일 첨부" title="이미지나 파일 첨부" onClick={() => picker.current?.click()}>+</button>
+        <button type="button" className="button composer-add" aria-label={guide.attach} title={guide.attach} onClick={() => picker.current?.click()}>+</button>
         <textarea
           aria-label="메시지"
-          placeholder="메시지 입력 (Enter 전송, Shift+Enter 줄바꿈, ↑ 지난 글, 이미지 붙여넣기)"
+          placeholder={`${cli}에 메시지 보내기`}
+          title="Enter 전송 · Shift+Enter 줄바꿈 · ↑ 지난 글"
           rows={1}
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -424,7 +437,7 @@ function Composer({ view, notice }: { view: SessionView; notice: ReactNode }) {
             중단<kbd>⌘.</kbd>
           </button>
         )}
-        <button type="submit" className="button button-primary" disabled={sending || (!text.trim() && !images.length)}>{sending ? '전송 중…' : '보내기'}</button>
+        <button type="submit" className="button button-primary" disabled={sending || guide.blocked || (!text.trim() && !images.length)}>{sending ? '전송 중…' : '보내기'}</button>
       </div>
     </form>
   )
@@ -441,7 +454,7 @@ function Elapsed({ since }: { since: number }) {
 }
 
 // findAt: ⌘F를 누른 때(0이면 찾기 줄을 닫는다). onRewind, onFork는 App이 만들어 둔 것이라 바뀌지 않는다
-export function Chat({ notice, view, opening, title, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork }: { notice: ReactNode; view: SessionView; opening: AppState['opening']; title: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
+export function Chat({ notice, cli, view, opening, title, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork }: { notice: ReactNode; cli: string; view: SessionView; opening: AppState['opening']; title: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
   const key = view.key
   const can = view.agent === CLAUDE && view.sessionId !== null
   const rewinds = useMemo(() => (key && can ? { status: (id: string) => opening[forkId(key, id)], files: (id: string) => onRewind(key, id), fork: (id: string) => onFork(key, id) } : undefined), [key, can, opening, onRewind, onFork])
@@ -456,7 +469,7 @@ export function Chat({ notice, view, opening, title, findAt, onCloseFind, list, 
         </button>
         <div className="chat-title">
           <h1>{title}</h1>
-          <p title={view.dir}>{view.dir}</p>
+          <p title={`${cli} · ${view.dir}`}>{cli} · {view.dir}</p>
         </div>
         {view.contextPercent !== null && <span className={view.contextPercent >= 80 ? 'chat-context chat-context-high' : 'chat-context'} title={view.agent === CLAUDE ? '컨텍스트 사용량. 길어지면 설정의 자동 압축이 줄입니다' : 'CLI가 알려 준 컨텍스트 사용량'}>컨텍스트 {Math.round(view.contextPercent)}%</span>}
         <span className="chat-state">
@@ -473,8 +486,8 @@ export function Chat({ notice, view, opening, title, findAt, onCloseFind, list, 
         </button>
       </header>
       {findAt > 0 && <FindBar key={`find:${view.key}`} at={findAt} onClose={onCloseFind} />}
-      <Thread key={`thread:${view.key}`} view={view} rewinds={rewinds} />
-      <Composer notice={notice} key={`composer:${view.key}`} view={view} />
+      <Thread cli={cli} key={`thread:${view.key}`} view={view} rewinds={rewinds} />
+      <Composer cli={cli} notice={notice} key={`composer:${view.key}`} view={view} />
     </main>
   )
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { ProviderState } from '../../shared/providers'
 import { DEFAULT_MULTI, type MultiSettings } from '../../shared/multi'
 import type { AgentChoice, LibraryItem, OpenOptions, SessionView } from '../../shared/types'
@@ -6,6 +6,7 @@ import { totalOf, type Usage } from '../../shared/usage'
 import { ActiveSessions } from './ActiveSessions'
 import { Chat, NoticeBar, seedDraft } from './Chat'
 import { errorText } from './chatLogic'
+import { cliChoices, cliValue } from './cli'
 import { Home } from './Home'
 import { Palette } from './Palette'
 import { Rail, type RailMode } from './Rail'
@@ -17,7 +18,7 @@ import { applyLook, onSystemChange } from './applyLook'
 import type { Look } from '../../shared/themes'
 import { permissionTarget, repeatedPermissionKey, shortcutOf } from './shortcuts'
 import { useStored } from './stored'
-import { revealFolder, addNotice, resultNotice, type Notice, activeSessions, archivePreview, archiveResult, attention, forkId, initialState, newSessionTarget, openId, reducer, staleSessions, stepRow, titleOf, visibleRows, workspaceOf, type Found, type Sort } from './store'
+import { revealFolder, addNotice, resultNotice, type Notice, activeSessions, archivePreview, archiveResult, sessionList, forkId, initialState, newSessionTarget, openId, reducer, staleSessions, stepRow, titleOf, visibleRows, workspaceOf, type Found, type Sort } from './store'
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
@@ -143,6 +144,8 @@ export function App() {
     else open(dir, row.sessionId)
   }, [open])
 
+  const rows = useMemo(() => sessionList(state, pins, sort), [state.rowVersion, state.lists, state.workspaces, state.opening, state.unread, pins, sort])
+
   // 단축키. 대화 상자가 떠 있을 때는 받지 않는다
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -162,7 +165,7 @@ export function App() {
         if (!view) return
         setFindAt(Date.now())
       } else if (shortcut.type === 'step') {
-        const target = stepRow(visibleRows(s, pins, closed, sort), s.selected, shortcut.delta)
+        const target = stepRow(visibleRows(rows, closed), s.selected, shortcut.delta)
         if (target) pickSession(target)
       }
       else if (shortcut.type === 'list') {
@@ -191,15 +194,18 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [run, open, pickSession, toggleRail, toggleList, pins, closed, sort, picked, worktree])
+  }, [run, open, pickSession, toggleRail, toggleList, rows, closed, picked, worktree])
 
   const view = state.selected ? (state.views[state.selected] ?? null) : null
+  const title = useMemo(() => view ? titleOf(state, view) : '', [state.selected, state.rowVersion, state.lists])
+  const clis = useMemo(() => cliChoices(agents, providers.providers), [agents, providers.providers])
+  const cli = view && clis.find((c) => c.value === cliValue(view))
   const select = (key: string) => dispatch({ type: 'select', key })
   const listOpen = list || !view // 세션을 고르기 전에는 목록이 있어야 한다
   const refreshAll = () => state.workspaces.forEach(refreshList)
 
   // Dock 아이콘에 확인할 세션 수를 적는다(승인·질문 대기, 보지 않은 결과)
-  const waitingCount = attention(state).waiting.length
+  const waitingCount = rows.waiting.length
   useEffect(() => {
     window.wwg.setBadge(Math.min(waitingCount, 999)).catch(() => {})
   }, [waitingCount])
@@ -231,6 +237,7 @@ export function App() {
     <div className={listOpen ? 'app' : 'app app-nolist'} style={{ gridTemplateColumns: `${listOpen ? `${listWidth}px ` : ''}minmax(0, 1fr)${rail ? (railMode === 'diff' ? ' clamp(380px, 42vw, 760px)' : ' 300px') : ''}` }}>
       <SessionList
         state={state}
+        rows={rows}
         agents={agents}
         providers={providers}
         onFolderProvider={folderProvider}
@@ -256,10 +263,10 @@ export function App() {
         onRemoveWorkspace={removeWorkspace}
       />
       {!view && <Home notice={!settingsAt && notice} state={state} onOpen={open} options={multi.worktree ? { worktree: true } : undefined} onSelect={select} onAddWorkspace={addWorkspace} />}
-      {view && <Chat notice={!settingsAt && notice} view={view} opening={state.opening} title={titleOf(state, view)} findAt={findAt} onCloseFind={closeFind} list={listOpen} onToggleList={toggleList} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />}
+      {view && <Chat cli={cli?.label ?? view.agent} notice={!settingsAt && notice} view={view} opening={state.opening} title={title} findAt={findAt} onCloseFind={closeFind} list={listOpen} onToggleList={toggleList} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />}
       <aside className="rail" aria-label="세션 요약" hidden={!rail}>
         {/* 세션을 바꾸면 모델 목록과 오류 표시를 새로 시작한다 */}
-        <Rail key={view?.key ?? ''} view={view} providers={providers.providers} agents={agents} mode={railMode} onMode={setRailMode} onResult={report} />
+        <Rail key={view?.key ?? ''} view={view} clis={clis} mode={railMode} onMode={setRailMode} onResult={report} />
         <ActiveSessions state={state} onSelect={select} />
       </aside>
       {showPalette && (

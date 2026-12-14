@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { SessionView } from '../../shared/types'
-import { needsArchiveConfirmation, archivePreview, archiveResult, newSessionTarget, openId, ago, attention, initialState, pinnedRows, recentRows, reducer, rowsFor, sortRows, staleSessions, stepRow, titleOf, visibleRows, type AppState } from './store'
+import { allRows, sessionList, needsArchiveConfirmation, archivePreview, archiveResult, newSessionTarget, openId, ago, attention, initialState, pinnedRows, recentRows, reducer, rowsFor, sortRows, staleSessions, stepRow, titleOf, visibleRows, type AppState } from './store'
 import { toRepeat } from './Schedules'
 
 const view = (over: Partial<SessionView>): SessionView => ({
@@ -76,8 +76,8 @@ test('고정한 세션은 고정한 순서대로 따로 모으고, 없어진 세
   const meta = (sessionId: string, dir: string, lastModified: number) => ({ sessionId, dir, title: `제목 ${sessionId}`, lastModified, agent: 'claude' })
   let s: AppState = { ...initialState, workspaces: ['/a', '/b'], lists: { '/a': [meta('a1', '/a', 5), meta('a2', '/a', 3)], '/b': [meta('b1', '/b', 9)] } }
   s = reducer(s, { type: 'opened', view: view({ key: 'new', dir: '/a' }) }) // 기록이 없는 새 세션은 고정할 수 없다
-  expect(pinnedRows(s, ['b1', 'gone', 'a2']).map((f) => [f.dir, f.row.sessionId])).toEqual([['/b', 'b1'], ['/a', 'a2']])
-  expect(pinnedRows(s, [])).toEqual([])
+  expect(pinnedRows(allRows(s), ['b1', 'gone', 'a2']).map((f) => [f.dir, f.row.sessionId])).toEqual([['/b', 'b1'], ['/a', 'a2']])
+  expect(pinnedRows(allRows(s), [])).toEqual([])
   // 목록의 줄은 마지막 활동 시각을 가진다
   expect(rowsFor(s, '/a').map((r) => r.lastModified)).toEqual([undefined, 5, 3])
 })
@@ -114,14 +114,14 @@ test('목록을 이름순이나 상태순으로 늘어놓고, 최근 활동순�
 
 test('확인이 필요한 세션과 작업 중인 세션을 따로 모은다', () => {
   let s = busyState()
-  expect(attention(s).working.map((f) => f.row.title)).toEqual(['나'])
-  expect(attention(s).waiting).toEqual([])
+  expect(attention(allRows(s)).working.map((f) => f.row.title)).toEqual(['나'])
+  expect(attention(allRows(s)).waiting).toEqual([])
   // 승인을 기다리면 "확인 필요"로 옮겨 가고, 보지 않는 사이 끝나도 거기에 남는다
   s = reducer(s, { type: 'event', event: { type: 'patch', key: 'k2', patch: { state: 'requires_action' } } })
-  expect(attention(s)).toMatchObject({ waiting: [{ dir: '/a', row: { title: '나' } }], working: [] })
+  expect(attention(allRows(s))).toMatchObject({ waiting: [{ dir: '/a', row: { title: '나' } }], working: [] })
   s = reducer(s, { type: 'event', event: { type: 'patch', key: 'k2', patch: { state: 'idle' } } })
-  expect(attention(s).waiting.map((f) => f.row.unread)).toEqual([true])
-  expect(attention(reducer(s, { type: 'select', key: 'k2' }))).toEqual({ waiting: [], working: [] })
+  expect(attention(allRows(s)).waiting.map((f) => f.row.unread)).toEqual([true])
+  expect(attention(allRows(reducer(s, { type: 'select', key: 'k2' })))).toEqual({ waiting: [], working: [] })
 })
 
 test('자동 보관할 세션은 오래 쓰지 않았고, 열려 있지 않고, 고정하지 않은 것만이다', () => {
@@ -148,14 +148,14 @@ test('시작 화면의 최근 세션은 모든 폴더에서 최근 순으로 몇
 
 test('목록에 보이는 차례는 고정, 폴더 순이고 접은 폴더는 건너뛴다', () => {
   const s = twoFolders()
-  expect(visibleRows(s, ['s3'], [], 'recent').map((f) => f.row.title)).toEqual(['다', '가', '나'])
-  expect(visibleRows(s, [], ['/a'], 'recent').map((f) => f.row.title)).toEqual(['다'])
-  expect(visibleRows(s, [], [], 'name').map((f) => f.row.title)).toEqual(['가', '나', '다'])
+  expect(visibleRows(sessionList(s, ['s3'], 'recent'), []).map((f) => f.row.title)).toEqual(['다', '가', '나'])
+  expect(visibleRows(sessionList(s, [], 'recent'), ['/a']).map((f) => f.row.title)).toEqual(['다'])
+  expect(visibleRows(sessionList(s, [], 'name'), []).map((f) => f.row.title)).toEqual(['가', '나', '다'])
 })
 
 test('다음·이전 세션으로 옮기고, 끝에서는 반대쪽 끝으로 돈다', () => {
   const s = twoFolders()
-  const rows = visibleRows(s, [], [], 'recent') // 가, 나(열림), 다
+  const rows = visibleRows(sessionList(s, [], 'recent'), []) // 가, 나(열림), 다
   expect(stepRow(rows, 'k2', 1)?.row.title).toBe('다')
   expect(stepRow(rows, 'k2', -1)?.row.title).toBe('가')
   expect(stepRow(rows.slice(0, 2), 'k2', 1)?.row.title).toBe('가')
