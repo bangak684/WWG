@@ -1,6 +1,8 @@
 import { isCompactSettings, type CompactSettings } from '../shared/compaction'
 import type { CliLimits } from '../shared/limits'
 import { isMultiSettings, type MultiSettings } from '../shared/multi'
+import { isSubagentSettings, type SubagentSettings } from '../shared/subagents'
+import { CLAUDE } from '../shared/types'
 import { isLook, type Look } from '../shared/themes'
 import type { SessionManager } from './sessions'
 import { isScheduleInput, type Scheduler } from './schedules'
@@ -26,6 +28,7 @@ export function registerLaterIpc(deps: {
   ask: (message: string, yes: string) => Promise<boolean>
   compact: { get: () => CompactSettings; set: (settings: CompactSettings) => void }
   multi: { get: () => MultiSettings; set: (settings: MultiSettings) => void }
+  subagents: { get: () => SubagentSettings; set: (settings: SubagentSettings) => void }
   setLook: (look: Look) => void // 저장하고 창과 시스템 대화 상자의 밝기를 맞춘다
   limits: (force: boolean) => Promise<CliLimits[]> // CLI별 구독 한도. force면 기억해 둔 것을 버리고 새로 읽는다
   setBadge: (count: number) => void // Dock 아이콘의 숫자. 0이면 지운다
@@ -91,6 +94,20 @@ export function registerLaterIpc(deps: {
     if (!isMultiSettings(s)) bad()
     deps.multi.set({ notify: s.notify, groups: s.groups, worktree: s.worktree, archiveDays: s.archiveDays })
     return deps.multi.get()
+  })
+
+  const pickSubagents = (s: SubagentSettings): SubagentSettings => {
+    const agents = Object.fromEntries(Object.entries(s.agents)
+      .filter(([id]) => id !== CLAUDE && deps.agents.includes(id))
+      .map(([id, { enabled, role, model }]) => [id, { enabled, role, model }]))
+    return { mode: s.mode, limit: s.limit, agents }
+  }
+  on('subagentSettings', async () => pickSubagents(deps.subagents.get()))
+  on('setSubagentSettings', async (s) => {
+    if (!isSubagentSettings(s)) bad()
+    const next = pickSubagents(s)
+    deps.subagents.set(next)
+    return next
   })
 
   on('setLook', async (look) => {

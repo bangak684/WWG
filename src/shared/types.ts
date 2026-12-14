@@ -5,6 +5,7 @@ import type { ImageInput } from './attachments'
 import type { ProviderInput, ProviderState } from './providers'
 import type { CliLimits } from './limits'
 import type { MultiSettings } from './multi'
+import type { SubagentSettings } from './subagents'
 import type { Usage, UsageReport } from './usage'
 
 export type SessionState = 'running' | 'requires_action' | 'idle' | 'error'
@@ -45,7 +46,7 @@ export type RequestAnswer =
 export type AllowRule = { id: string; agent: string; dir: string; toolName: string; ruleContent: string | null; createdAt: number }
 
 export const CLAUDE = 'claude' // 기본 에이전트의 id. 그 밖의 id는 ACP로 붙는 에이전트다
-export type AgentChoice = { id: string; name: string }
+export type AgentChoice = { id: string; name: string; subagent?: boolean }
 // dir은 세션이 도는 폴더다. 워크트리 세션은 워크트리 안의 폴더이고, 목록에서는 원래 작업공간 아래에 묶인다
 export type WorktreeRef = { path: string; branch: string }
 export type SessionMeta = { sessionId: string; dir: string; title: string; lastModified: number; agent: string; worktree?: WorktreeRef }
@@ -135,6 +136,8 @@ export interface WwgApi {
   setBadge(count: number): Promise<void> // Dock 아이콘에 확인할 세션 수를 적는다
   multiSettings(): Promise<MultiSettings> // 알림 수준, 상태 묶음, 기본 워크트리, 자동 보관
   setMultiSettings(settings: MultiSettings): Promise<MultiSettings>
+  subagentSettings(): Promise<SubagentSettings>
+  setSubagentSettings(settings: SubagentSettings): Promise<SubagentSettings>
   fork(key: string, entryId: string): Promise<{ view: SessionView; text: string }> // 그 글 앞까지의 대화로 새 세션을 연다. text는 입력창에 채울 글
   renameSession(sessionId: string, title: string): Promise<void>
   archiveSession(sessionId: string): Promise<void> // 목록에서 숨긴다. 14일 뒤 기록까지 지운다

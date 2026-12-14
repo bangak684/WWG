@@ -54,6 +54,8 @@ const api: WwgApi = {
   setBadge: call('setBadge'),
   multiSettings: call('multiSettings'),
   setMultiSettings: call('setMultiSettings'),
+  subagentSettings: call('subagentSettings'),
+  setSubagentSettings: call('setSubagentSettings'),
   schedules: call('schedules'),
   addSchedule: call('addSchedule'),
   removeSchedule: call('removeSchedule'),

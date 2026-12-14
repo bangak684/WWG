@@ -87,7 +87,7 @@ type Deps = {
   providers?: Pick<ProviderStore, 'forSession' | 'remember' | 'has' | 'kind' | 'env' | 'redact'> // 없으면 모든 Claude 세션이 셸 환경 그대로 뜬다
   worktrees?: { list: (workspace: string) => WorktreeRecord[]; create: (workspace: string) => Promise<WorktreeRecord> }
   // Claude 세션에 붙이는 하위 에이전트 도구. ask는 이 세션의 권한 카드로 묻는다
-  subagents?: (ctx: { dir: string; env: Record<string, string>; ask: PendingRequests['ask'] }) => Options['mcpServers']
+  subagents?: (ctx: { dir: string; env: Record<string, string>; ask: PendingRequests['ask'] }) => Pick<LibraryOptions, 'append' | 'mcpServers'>
   usage?: Pick<UsageStore, 'record' | 'of'> // 없으면 세션 요약에만 보이고 합계는 쌓지 않는다
   compact?: () => CompactSettings // 자동 압축 설정. 없으면 압축하지 않는다
   archive?: ArchiveStore // 보관한 세션. 없으면 보관할 수 없다
@@ -564,13 +564,13 @@ export class SessionManager {
       canUseTool: (name, input, o) => pending.ask(name, input, o),
     }
     const library = this.deps.library?.(s.view.agent) ?? {}
-    if (library.append) options.systemPrompt = { type: 'preset', preset: 'claude_code', append: library.append }
-    if (library.mcpServers) options.mcpServers = library.mcpServers
+    const subagents = s.view.agent === CLAUDE ? this.deps.subagents?.({ dir: s.view.dir, env: options.env as Record<string, string>, ask: (n, i, o) => pending.ask(n, i, o) }) : undefined
+    const append = [library.append, subagents?.append].filter(Boolean).join('\n\n')
+    if (append) options.systemPrompt = { type: 'preset', preset: 'claude_code', append }
+    if (library.mcpServers || subagents?.mcpServers) options.mcpServers = { ...library.mcpServers, ...subagents?.mcpServers }
     if (library.allowedTools?.length) options.allowedTools = library.allowedTools
     if (s.startMode) options.permissionMode = s.startMode
     if (s.startModel) options.model = s.startModel
-    const subagents = s.view.agent === CLAUDE ? this.deps.subagents?.({ dir: s.view.dir, env: options.env as Record<string, string>, ask: (n, i, o) => pending.ask(n, i, o) }) : undefined
-    if (subagents && Object.keys(subagents).length) options.mcpServers = { ...options.mcpServers, ...subagents }
     if (this.deps.claudePath) options.pathToClaudeCodeExecutable = this.deps.claudePath
     // 프로세스가 죽은 뒤 다시 띄우는 경우다. 처음 열 때(load)는 대화가 비어 있어서 다시 받은 기록을 그대로 쓴다
     const replaying = s.view.agent !== CLAUDE && options.resume !== undefined && s.view.entries.length > 0

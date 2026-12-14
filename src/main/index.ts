@@ -19,12 +19,13 @@ import { Notifier, type Notice } from './notify'
 import { packagedClaudePath } from './paths'
 import { createProviderStore, type Vault } from './providers'
 import { SessionManager } from './sessions'
-import { subagentServer } from './subagent'
+import { subagentOptions } from './subagent'
 import { loginShellEnv } from './shell-env'
 import { Scheduler } from './schedules'
 import { createUsageStore } from './usage'
 import { DEFAULT_COMPACT, isCompactSettings } from '../shared/compaction'
 import { DEFAULT_MULTI, isMultiSettings } from '../shared/multi'
+import { DEFAULT_SUBAGENTS, isSubagentSettings } from '../shared/subagents'
 import { DEFAULT_LOOK, isLook, tokensOf, type Look } from '../shared/themes'
 import { loadJson, saveJson } from './json-file'
 import { cliSources, createLimits } from './limits'
@@ -142,6 +143,8 @@ app.whenReady().then(async () => {
   let compact = loadJson(compactFile, isCompactSettings, DEFAULT_COMPACT)
   const multiFile = join(app.getPath('userData'), 'multi.json')
   let multi = loadJson(multiFile, isMultiSettings, DEFAULT_MULTI)
+  const subagentFile = join(app.getPath('userData'), 'subagents.json')
+  let subagents = loadJson(subagentFile, isSubagentSettings, DEFAULT_SUBAGENTS)
   const lookFile = join(app.getPath('userData'), 'look.json')
   look = loadJson(lookFile, isLook, DEFAULT_LOOK)
   nativeTheme.themeSource = look.mode // 확인 창 같은 시스템 화면과 prefers-color-scheme이 이 밝기를 따른다
@@ -180,10 +183,9 @@ app.whenReady().then(async () => {
       },
     },
     rules: createRuleStore(join(app.getPath('userData'), 'allow-rules.json')),
-    // subagent가 켜진 에이전트를 Claude 세션의 하위 에이전트 도구(mcp__<id>__delegate)로 붙인다. 권한 요청은 AI가 검토한다
     subagents: ({ dir, ask, env }) => {
       const review = createClaudeReviewer(query, { env, ...(app.isPackaged ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}) })
-      return Object.fromEntries(agentDefs.filter((def) => def.subagent).map((def) => [def.id, subagentServer({ def, index: agentSessions, cwd: dir, env, review, ask })]))
+      return subagentOptions(agentDefs, subagents, { index: agentSessions, cwd: dir, env, review, ask })
     },
     ...(app.isPackaged ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}),
   })
@@ -220,7 +222,7 @@ app.whenReady().then(async () => {
     manager,
     providers,
     // 자동 허용이 켜진 에이전트는 이름 옆에 보인다
-    agents: [{ id: CLAUDE, name: 'Claude' }, ...agentDefs.map(({ id, name, approval }) => ({ id, name: approval === 'auto' ? `${name} · 자동 허용` : name }))],
+    agents: [{ id: CLAUDE, name: 'Claude' }, ...agentDefs.map(({ id, name, approval, subagent }) => ({ id, subagent, name: approval === 'auto' ? `${name} · 자동 허용` : name }))],
     getWorkspaces: () => workspaces,
     setWorkspaces: (dirs) => {
       workspaces = dirs
@@ -242,6 +244,7 @@ app.whenReady().then(async () => {
     usage: () => usage.report(Date.now()),
   })
   registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, openPath: (dir) => shell.openPath(dir), setBadge: (count) => { app.setBadgeCount(count) }, limits: (force) => limits.read(force), git, confirm: (message) => ask(message, '지우기'), ask, compact: { get: () => compact, set: (next) => { saveJson(compactFile, next); compact = next } }, multi: { get: () => multi, set: (next) => { saveJson(multiFile, next); multi = next } },
+    subagents: { get: () => subagents, set: (next) => { saveJson(subagentFile, next); subagents = next } },
     setLook: (next) => {
       saveJson(lookFile, next)
       look = next

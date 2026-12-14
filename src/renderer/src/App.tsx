@@ -324,6 +324,7 @@ export function App() {
           onRemoveLibrary={(name) => run(window.wwg.removeLibrary(name).then(setLibrary))}
           onSessionsChanged={refreshAll}
           notice={notice}
+          run={run}
           onClose={() => setSettingsAt(null)}
         />
       )}

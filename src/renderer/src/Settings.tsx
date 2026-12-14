@@ -9,10 +9,12 @@ import { Library } from './Library'
 import { LookPicker } from './Look'
 import { MultiSettingsForm } from './Multi'
 import { ProviderSettings } from './Providers'
+import { Recover } from './Recover'
+import { SubagentSettingsForm } from './Subagents'
 import { KEYS } from './shortcuts'
 import { UsageReportView } from './Usage'
 
-const SECTIONS = [['look', '모양'], ['providers', '사용 CLI'], ['folders', '폴더'], ['multi', '여러 세션'], ['library', '스킬·플러그인'], ['archive', '보관함'], ['compact', '자동 압축'], ['usage', '사용량'], ['keys', '단축키']] as const
+const SECTIONS = [['look', '모양'], ['providers', '사용 CLI'], ['folders', '폴더'], ['multi', '여러 세션'], ['subagents', '하위 에이전트'], ['library', '스킬·플러그인'], ['archive', '보관함'], ['compact', '자동 압축'], ['usage', '사용량'], ['keys', '단축키']] as const
 export type Section = (typeof SECTIONS)[number][0]
 let lastSection: Section = 'look' // 다시 열면 보던 구획부터 보인다
 
@@ -47,11 +49,12 @@ type Props = {
   onMulti: (next: MultiSettings, confirmed?: Set<string>) => void
   start?: Section // 이 구획부터 보인다. 없으면 지난번에 보던 구획
   notice: ReactNode
+  run: (work: Promise<unknown>) => void
   onClose: () => void
 }
 
 // 설정 화면. 창 전체를 덮고, 왼쪽에서 구획을 고른다. 모달 대화 상자라 Esc로 돌아가고 뒤의 화면은 그대로 남는다
-export function Settings({ look, onLook, agents, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, library, onInstallLibrary, onRemoveLibrary, onSessionsChanged, multi, savingMulti, archivePreview, onMulti, start, notice, onClose }: Props) {
+export function Settings({ look, onLook, agents, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, library, onInstallLibrary, onRemoveLibrary, onSessionsChanged, multi, savingMulti, archivePreview, onMulti, start, notice, run, onClose }: Props) {
   const box = useRef<HTMLDialogElement>(null)
   const [section, setSection] = useState<Section>(start ?? lastSection)
   lastSection = section
@@ -97,6 +100,11 @@ export function Settings({ look, onLook, agents, providers, onProviders, workspa
             </>
           )}
           {section === 'multi' && <MultiSettingsForm settings={multi} saving={savingMulti} preview={archivePreview} onChange={onMulti} />}
+          {section === 'subagents' && (
+            <Recover title="하위 에이전트 설정을 그리지 못했습니다">
+              <SubagentSettingsForm agents={agents} run={run} />
+            </Recover>
+          )}
           {section === 'library' && <Library items={library} onInstall={onInstallLibrary} onRemove={onRemoveLibrary} />}
           {section === 'archive' && <ArchiveList onChanged={onSessionsChanged} />}
           {section === 'compact' && <CompactSettingsForm />}

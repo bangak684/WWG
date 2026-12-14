@@ -20,18 +20,20 @@ function setup(over: { busy?: boolean; dirty?: boolean; confirm?: boolean } = {}
   const compact = { get: () => saved, set: vi.fn((next: typeof saved) => { saved = next }) }
   let multiSaved: unknown = { notify: 'all', groups: true, worktree: false, archiveDays: null }
   const multi = { get: () => multiSaved as never, set: vi.fn((next: unknown) => { multiSaved = next }) }
+  let savedSubagents: unknown = { mode: 'request', limit: 3, agents: {} }
+  const subagents = { get: () => savedSubagents as never, set: vi.fn((next: unknown) => { savedSubagents = next }) }
   const setLook = vi.fn()
   const setBadge = vi.fn()
   const limits = vi.fn(async (_force: boolean) => [{ id: 'claude' }])
   const ask = vi.fn(async (_message: string, _yes: string) => over.confirm ?? true)
   const openPath = vi.fn(async (_dir: string) => '')
-  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: manager as never, worktrees, scheduler: scheduler as never, agents: ['claude'], getWorkspaces: () => ['/a'], git, confirm, ask, compact, multi, setLook, setBadge, limits: limits as never, openPath })
+  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: manager as never, worktrees, scheduler: scheduler as never, agents: ['claude', 'codex'], getWorkspaces: () => ['/a'], git, confirm, ask, compact, multi, subagents, setLook, setBadge, limits: limits as never, openPath })
   const call = (channel: string, ...args: unknown[]) => handlers.get(`wwg:${channel}`)!(...args)
-  return { call, handlers, manager, worktrees, scheduler, git, confirm, ask, compact, multi, setLook, setBadge, limits, openPath }
+  return { call, handlers, manager, worktrees, scheduler, git, confirm, ask, compact, multi, subagents, setLook, setBadge, limits, openPath }
 }
 
 test('채널 목록', () => {
-  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'archiveSession', 'archived', 'compactSettings', 'deleteSession', 'fork', 'limits', 'mergeWorktree', 'multiSettings', 'openWorkspace', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'rewindFiles', 'runScheduleNow', 'schedules', 'setBadge', 'setCompactSettings', 'setLook', 'setMultiSettings', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
+  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'archiveSession', 'archived', 'compactSettings', 'deleteSession', 'fork', 'limits', 'mergeWorktree', 'multiSettings', 'openWorkspace', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'rewindFiles', 'runScheduleNow', 'schedules', 'setBadge', 'setCompactSettings', 'setLook', 'setMultiSettings', 'setScheduleEnabled', 'setSubagentSettings', 'subagentSettings'].map((n) => `wwg:${n}`))
 })
 
 test('WWG가 만든 워크트리만, 도는 세션이 없을 때만 지운다', async () => {
@@ -175,4 +177,22 @@ test('구독 한도는 새로 읽을지만 받는다', async () => {
   expect(await t.call('limits')).toEqual([{ id: 'claude' }])
   await t.call('limits', true)
   expect(t.limits.mock.calls).toEqual([[false], [true]])
+})
+
+test('하위 에이전트 설정은 잘못된 값을 거절하고 등록한 CLI의 설정만 저장한다', async () => {
+  const t = setup()
+  const settings = { mode: 'active', limit: 2, agents: {} }
+  const row = { enabled: true, role: '검토', model: 'a/one' }
+  for (const bad of [null, { ...settings, limit: 7 }, { ...settings, agents: { codex: { ...row, enabled: 'yes' } } }]) {
+    await expect(t.call('setSubagentSettings', bad)).rejects.toThrow('잘못된 요청')
+  }
+  expect(t.subagents.set).not.toHaveBeenCalled()
+  const next = { ...settings, agents: { codex: row } }
+  expect(await t.call('setSubagentSettings', { ...settings, extra: true, agents: {
+    codex: { ...row, command: 'sh', args: ['-c'], approval: 'auto' }, claude: row, unknown: row,
+  } })).toEqual(next)
+  expect(t.subagents.set).toHaveBeenCalledWith(next)
+  expect(await t.call('subagentSettings')).toEqual(next)
+  t.subagents.set({ ...settings, agents: { codex: row, removed: row } })
+  expect(await t.call('subagentSettings')).toEqual(next)
 })
