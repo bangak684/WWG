@@ -667,3 +667,11 @@ test('스스로 띄운 세션도 차례의 결과가 오기 전에는 쉬는 상
   await flush()
   expect(runs[0].close).toHaveBeenCalledTimes(1)
 })
+
+test('글을 보내면 그 차례가 시작한 때를 알린다', async () => {
+  const { manager } = setup()
+  const view = await manager.open(DIR, null)
+  expect(view.turnStartedAt).toBeUndefined()
+  await manager.send(view.key, '안녕')
+  expect(view.turnStartedAt).toBe(NOW)
+})

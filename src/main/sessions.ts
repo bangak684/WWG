@@ -190,7 +190,7 @@ export class SessionManager {
       : text
     s.errored = false
     s.sdkState = 'running'
-    this.sync(s)
+    this.sync(s, { turnStartedAt: (this.deps.now ?? Date.now)() })
     const reason = await this.shouldCompact(s, run)
     if (s.run !== run) return // 묻는 사이에 실행이 죽었다. 오류는 pump가 이미 보였다
     if (reason && !s.compacting) {

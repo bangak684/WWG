@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { deleteSession, forkSession, getSessionMessages, listSessions, query, renameSession } from '@anthropic-ai/claude-agent-sdk'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, safeStorage, screen, shell } from 'electron'
 import { isSafeExternalUrl } from '../shared/links'
 import { CLAUDE, type WwgEvent } from '../shared/types'
 import { acpSdk } from './acp'
@@ -27,6 +27,8 @@ import { DEFAULT_COMPACT, isCompactSettings } from '../shared/compaction'
 import { DEFAULT_MULTI, isMultiSettings } from '../shared/multi'
 import { DEFAULT_LOOK, isLook, tokensOf, type Look } from '../shared/themes'
 import { loadJson, saveJson } from './json-file'
+import { cliSources, createLimits } from './limits'
+import { isBounds, MIN_HEIGHT, MIN_WIDTH, usable, type Bounds } from './window-state'
 import { createWorktree, createWorktreeStore, git } from './worktrees'
 import { loadWorkspaces, saveWorkspaces } from './workspaces'
 
@@ -46,11 +48,15 @@ let look: Look = DEFAULT_LOOK // 테마와 밝기. 준비되면 파일에서 읽
 const windowBg = () => tokensOf(look.theme, nativeTheme.shouldUseDarkColors).bg
 
 function createWindow(): void {
+  // 지난번의 자리와 크기로 연다
+  const boundsFile = join(app.getPath('userData'), 'window.json')
+  const saved = usable(loadJson<Bounds | null>(boundsFile, (v): v is Bounds | null => isBounds(v), null), screen.getAllDisplays().map((d) => d.workArea))
   win = new BrowserWindow({
     width: 1280,
     height: 800,
-    minWidth: 960,
-    minHeight: 600,
+    ...saved,
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT,
     title: 'WWG',
     // 제목 줄 없이 신호등 단추만 왼쪽 목록 위에 둔다. 창은 목록 위쪽과 대화 머리를 잡고 옮긴다
     titleBarStyle: 'hiddenInset',
@@ -72,6 +78,11 @@ function createWindow(): void {
   })
   // 창을 닫아도 세션은 계속 돈다. 화면 상태를 잃지 않게 닫지 않고 숨긴다
   win.on('close', (event) => {
+    try {
+      if (win) saveJson(boundsFile, win.getNormalBounds())
+    } catch (err) {
+      console.error('WWG: 창 자리 저장 실패', err)
+    }
     if (quitting === 'yes') return
     event.preventDefault()
     win?.hide()
@@ -141,6 +152,9 @@ app.whenReady().then(async () => {
     describe: (key) => manager.describe(key),
     level: () => multi.notify,
   })
+  const shellEnv = await loginShellEnv()
+  // 각 CLI가 자기 로그인으로 조회한 구독 한도. 설정의 사용량에서 본다
+  const limits = createLimits({ sources: cliSources({ query: query as never, env: shellEnv, cwd: app.getPath('userData'), ...(app.isPackaged ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}) }) })
   const manager = new SessionManager({
     sdk: { query, listSessions, getSessionMessages, forkSession, renameSession, deleteSession },
     archive: createArchive(join(app.getPath('userData'), 'archive.json')),
@@ -151,7 +165,7 @@ app.whenReady().then(async () => {
       return { append: library.catalog('tool'), mcpServers: { wwg: libraryServer(library) }, allowedTools: LIBRARY_TOOLS }
     },
     agents: Object.fromEntries(agentDefs.map((def) => [def.id, acpSdk(def, agentSessions)])),
-    env: await loginShellEnv(),
+    env: shellEnv,
     emit: send,
     readGit,
     providers,
@@ -227,7 +241,7 @@ app.whenReady().then(async () => {
     readDiff,
     usage: () => usage.report(Date.now()),
   })
-  registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, openPath: (dir) => shell.openPath(dir), git, confirm: (message) => ask(message, '지우기'), ask, compact: { get: () => compact, set: (next) => { saveJson(compactFile, next); compact = next } }, multi: { get: () => multi, set: (next) => { saveJson(multiFile, next); multi = next } },
+  registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, openPath: (dir) => shell.openPath(dir), setBadge: (count) => { app.setBadgeCount(count) }, limits: (force) => limits.read(force), git, confirm: (message) => ask(message, '지우기'), ask, compact: { get: () => compact, set: (next) => { saveJson(compactFile, next); compact = next } }, multi: { get: () => multi, set: (next) => { saveJson(multiFile, next); multi = next } },
     setLook: (next) => {
       saveJson(lookFile, next)
       look = next

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { SessionView } from '../../shared/types'
-import { ago, attention, initialState, pinnedRows, reducer, rowsFor, sortRows, staleSessions, titleOf, type AppState } from './store'
+import { ago, attention, initialState, pinnedRows, recentRows, reducer, rowsFor, sortRows, staleSessions, stepRow, titleOf, visibleRows, type AppState } from './store'
 import { toRepeat } from './Schedules'
 
 const view = (over: Partial<SessionView>): SessionView => ({
@@ -130,4 +130,36 @@ test('자동 보관할 세션은 오래 쓰지 않았고, 열려 있지 않고, 
   s = reducer(s, { type: 'opened', view: view({ key: 'k', sessionId: 'open' }) })
   expect(staleSessions(s, ['pin'], 7, 10 * DAY)).toEqual(['old'])
   expect(staleSessions(s, [], 30, 10 * DAY)).toEqual([])
+})
+
+// 폴더 둘: /a에 가(20)·나(10), /b에 다(30). '나'는 열려 있다
+function twoFolders(): AppState {
+  let s = reducer(initialState, { type: 'workspaces', dirs: ['/a', '/b'] })
+  s = reducer(s, { type: 'list', dir: '/a', sessions: [meta('s1', '가', 20), meta('s2', '나', 10)] })
+  s = reducer(s, { type: 'list', dir: '/b', sessions: [{ ...meta('s3', '다', 30), dir: '/b' }] })
+  return reducer(s, { type: 'opened', view: view({ key: 'k2', sessionId: 's2' }) })
+}
+
+test('시작 화면의 최근 세션은 모든 폴더에서 최근 순으로 몇 개만 고른다', () => {
+  expect(recentRows(twoFolders(), 2).map((f) => [f.dir, f.row.title])).toEqual([['/b', '다'], ['/a', '가']])
+  expect(recentRows(initialState, 5)).toEqual([])
+})
+
+test('목록에 보이는 차례는 고정, 폴더 순이고 접은 폴더는 건너뛴다', () => {
+  const s = twoFolders()
+  expect(visibleRows(s, ['s3'], [], 'recent').map((f) => f.row.title)).toEqual(['다', '가', '나'])
+  expect(visibleRows(s, [], ['/a'], 'recent').map((f) => f.row.title)).toEqual(['다'])
+  expect(visibleRows(s, [], [], 'name').map((f) => f.row.title)).toEqual(['가', '나', '다'])
+})
+
+test('다음·이전 세션으로 옮기고, 끝에서는 반대쪽 끝으로 돈다', () => {
+  const s = twoFolders()
+  const rows = visibleRows(s, [], [], 'recent') // 가, 나(열림), 다
+  expect(stepRow(rows, 'k2', 1)?.row.title).toBe('다')
+  expect(stepRow(rows, 'k2', -1)?.row.title).toBe('가')
+  expect(stepRow(rows.slice(0, 2), 'k2', 1)?.row.title).toBe('가')
+  // 고른 것이 없으면 처음이나 끝에서 시작한다
+  expect(stepRow(rows, null, 1)?.row.title).toBe('가')
+  expect(stepRow(rows, null, -1)?.row.title).toBe('다')
+  expect(stepRow([], null, 1)).toBeNull()
 })

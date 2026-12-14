@@ -396,3 +396,52 @@ kbd { display: inline-block; margin-left: 6px; padding: 0 4px; border: 1px solid
 .foot-usage { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-variant-numeric: tabular-nums; }
 .provider-form label.check { flex-direction: row; margin-top: 6px; font-size: inherit; }
 .provider-form .check + small { margin: -5px 0 4px 21px; }
+
+/* 시작 화면 */
+.home { display: flex; flex-direction: column; gap: 24px; width: min(540px, 100%); margin: auto; padding: 24px; }
+.home h1 { margin: 0; font-size: 18px; font-weight: 600; text-wrap: balance; }
+.home h2 { margin: 0 0 8px; color: var(--muted); font-size: 12px; font-weight: 500; }
+.home .none { margin: 0 0 14px; }
+.home-new { display: flex; flex-wrap: wrap; gap: 8px; }
+.home .rows { margin-inline: -8px; }
+.home .keys { color: var(--muted); }
+
+/* 대화 머리의 곁 정보 */
+.chat-context, .chat-elapsed { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.chat-context-high { color: var(--wait); font-weight: 600; }
+.chat-elapsed::before { content: '· '; }
+.chat-copy { flex: none; -webkit-app-region: no-drag; }
+.chat-copy .quiet { width: auto; font-size: 12px; }
+
+/* 대화 안에서 찾기 */
+.chat { position: relative; }
+.findbar { position: absolute; top: 58px; right: 20px; z-index: 3; display: flex; align-items: center; gap: 2px; padding: 4px 4px 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); box-shadow: var(--shadow-dialog); }
+.findbar input { width: 200px; height: 26px; border: 0; background: none; color: inherit; font: inherit; outline: none; }
+.find-count { min-width: 44px; padding-right: 4px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
+.findbar .icon-button { display: grid; place-items: center; width: 24px; height: 24px; }
+.findbar .icon-button:disabled { opacity: 0.4; }
+::highlight(find) { background: color-mix(in srgb, var(--wait) 34%, transparent); }
+::highlight(find-now) { background: var(--wait); color: var(--wait-ink); }
+.list-foot .list-sort { margin: 0; }
+.list-foot .foot-add { margin-bottom: 6px; }
+.list-foot .foot-add + .quiet { box-shadow: 0 -1px 0 var(--line); }
+
+/* 구독 한도 */
+.limits { margin-bottom: 28px; }
+.limits-head { display: flex; align-items: center; justify-content: space-between; }
+.limits-head .quiet { width: auto; }
+.limits h2, .usage-title { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+.limit-cli { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.limit-cli h3 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.limit-plan { color: var(--muted); font-size: 12px; font-weight: 400; }
+.limit-cli .none { margin: 0; }
+.limit { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(80px, 1fr) 76px 92px; align-items: center; gap: 12px; height: 26px; font-variant-numeric: tabular-nums; }
+.limit-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.limit-left { text-align: right; }
+.limit-reset { color: var(--muted); font-size: 12px; text-align: right; }
+.limit meter { width: 100%; height: 6px; appearance: none; border-radius: 3px; background: var(--hover); }
+.limit meter::-webkit-meter-bar { height: 6px; border: 0; border-radius: 3px; background: var(--hover); }
+.limit meter::-webkit-meter-optimum-value { border-radius: 3px; background: var(--run); }
+.limit-low meter::-webkit-meter-optimum-value { background: var(--err); }
+.limit-low .limit-left { color: var(--err); font-weight: 600; }
+.limits > .none:last-child { margin-top: 10px; font-size: 12px; }

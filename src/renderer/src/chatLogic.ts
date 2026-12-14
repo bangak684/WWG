@@ -75,3 +75,37 @@ export function errorText(err: unknown): string {
 export function clip(text: string, limit: number): string {
   return text.length > limit ? text.slice(0, limit) + '\n… (잘림)' : text
 }
+
+// 찾는 말이 나오는 자리들. 대소문자를 가리지 않고, 겹치지 않게 센다
+export function findIn(text: string, query: string): number[] {
+  if (!query) return []
+  const hay = text.toLowerCase()
+  const needle = query.toLowerCase()
+  const found: number[] = []
+  for (let i = hay.indexOf(needle); i !== -1; i = hay.indexOf(needle, i + needle.length)) found.push(i)
+  return found
+}
+
+// 대화를 다른 곳에 붙여 넣을 Markdown으로 옮긴다. 도구 기록과 알림은 뺀다
+export function toMarkdown(title: string, entries: Entry[]): string {
+  const parts = [`# ${title}`]
+  for (const e of entries) {
+    if (e.kind === 'user') parts.push('## 나', ...(e.text.trim() ? [e.text.trim()] : []), ...(e.images ? [`(이미지 ${e.images}장)`] : []))
+    else if (e.kind === 'assistant') parts.push('## 답', e.text.trim())
+    else if (e.kind === 'error') parts.push(`> 오류: ${e.text.trim()}`)
+  }
+  return parts.join('\n\n') + '\n'
+}
+
+export function lastUserText(entries: Entry[]): string {
+  const last = entries.findLast((e) => e.kind === 'user')
+  return last?.kind === 'user' ? last.text : ''
+}
+
+// 걸린 시간을 짧게
+export function elapsed(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000))
+  if (sec < 60) return `${sec}초`
+  const min = Math.floor(sec / 60)
+  return min < 60 ? `${min}분 ${sec % 60}초` : `${Math.floor(min / 60)}시간 ${min % 60}분`
+}

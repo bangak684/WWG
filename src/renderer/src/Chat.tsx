@@ -3,10 +3,10 @@ import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { imageProblem, type ImageInput } from '../../shared/attachments'
 import { CLAUDE, type Entry, type SessionView } from '../../shared/types'
-import { clip, errorText, groupTurns, shouldSend, toolSummary, workSummary } from './chatLogic'
+import { clip, elapsed, errorText, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary } from './chatLogic'
+import { FindBar } from './Find'
 import { RequestCard } from './RequestCard'
 import { STATE_LABEL, StateDot } from './SessionList'
-import { KEYS } from './shortcuts'
 
 const PAGE = 200 // 한 번에 그리는 대화 항목 수. 아주 긴 세션을 열어도 화면이 멈추지 않게 한다
 const DETAIL_LIMIT = 20_000
@@ -271,7 +271,7 @@ function Composer({ view, seed }: { view: SessionView; seed: string }) {
       <div className="composer-row">
         <textarea
           aria-label="메시지"
-          placeholder="메시지 입력 (Enter 전송, Shift+Enter 줄바꿈, 이미지 붙여넣기)"
+          placeholder="메시지 입력 (Enter 전송, Shift+Enter 줄바꿈, ↑ 지난 글, 이미지 붙여넣기)"
           rows={1}
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -282,6 +282,14 @@ function Composer({ view, seed }: { view: SessionView; seed: string }) {
             void attach([...e.clipboardData.files])
           }}
           onKeyDown={(e) => {
+            // 빈 칸에서 ↑를 누르면 마지막으로 보낸 글을 다시 불러와 고쳐 보낼 수 있다
+            if (e.key === 'ArrowUp' && !text && !e.nativeEvent.isComposing) {
+              const last = lastUserText(view.entries)
+              if (!last) return
+              e.preventDefault()
+              setText(last)
+              return
+            }
             if (!shouldSend(e.nativeEvent)) return
             e.preventDefault()
             void submit()
@@ -298,23 +306,21 @@ function Composer({ view, seed }: { view: SessionView; seed: string }) {
   )
 }
 
-// seed: 갈라낸 세션의 입력창에 처음 채울 글. onRewind, onFork는 App이 만들어 둔 것이라 바뀌지 않는다
-export function Chat({ view, title, seed, list, onToggleList, rail, onToggleRail, onRewind, onFork }: { view: SessionView | null; title: string; seed: string; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
-  const key = view?.key
-  const can = view?.agent === CLAUDE && view.sessionId !== null
+// 실행 중에 걸린 시간. 1초마다 다시 그린다
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return <span className="chat-elapsed">{elapsed(now - since)}</span>
+}
+
+// seed: 갈라낸 세션의 입력창에 처음 채울 글. findAt: ⌘F를 누른 때(0이면 찾기 줄을 닫는다). onRewind, onFork는 App이 만들어 둔 것이라 바뀌지 않는다
+export function Chat({ view, title, seed, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork }: { view: SessionView; title: string; seed: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
+  const key = view.key
+  const can = view.agent === CLAUDE && view.sessionId !== null
   const rewinds = useMemo(() => (key && can ? { files: (id: string) => onRewind(key, id), fork: (id: string) => onFork(key, id) } : undefined), [key, can, onRewind, onFork])
-  if (!view) {
-    return (
-      <main className="chat">
-        <div className="empty">
-          <h1>세션을 고르거나 새로 시작하세요</h1>
-          <dl className="keys">
-            {KEYS.slice(0, 4).map(([keys, does]) => <div key={keys}><dt><kbd>{keys}</kbd></dt><dd>{does}</dd></div>)}
-          </dl>
-        </div>
-      </main>
-    )
-  }
   return (
     <main className="chat">
       <header className="chat-head">
@@ -328,10 +334,13 @@ export function Chat({ view, title, seed, list, onToggleList, rail, onToggleRail
           <h1>{title}</h1>
           <p title={view.dir}>{view.dir}</p>
         </div>
+        {view.contextPercent !== null && <span className={view.contextPercent >= 80 ? 'chat-context chat-context-high' : 'chat-context'} title="컨텍스트 사용량. 길어지면 설정의 자동 압축이 줄입니다">컨텍스트 {Math.round(view.contextPercent)}%</span>}
         <span className="chat-state">
           <StateDot state={view.state} />
           <span aria-hidden="true">{view.compacting ? '압축 중' : STATE_LABEL[view.state]}</span>
+          {view.state === 'running' && view.turnStartedAt !== undefined && <Elapsed key={view.turnStartedAt} since={view.turnStartedAt} />}
         </span>
+        <span className="chat-copy" title="대화 전체를 Markdown으로 복사합니다(도구 기록은 뺍니다)"><Copy text={() => toMarkdown(title, view.entries)} label="대화 복사" /></span>
         <button className="icon-button" aria-label="오른쪽 요약" aria-pressed={rail} title={`오른쪽 요약 ${rail ? '접기' : '펴기'} (⌘⇧B)`} onClick={onToggleRail}>
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
             <rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2" />
@@ -339,6 +348,7 @@ export function Chat({ view, title, seed, list, onToggleList, rail, onToggleRail
           </svg>
         </button>
       </header>
+      {findAt > 0 && <FindBar key={`find:${view.key}`} at={findAt} version={view.entries.length} onClose={onCloseFind} />}
       {/* 세션을 바꾸면 스크롤 위치와 쓰던 글을 새로 시작한다 */}
       <Thread key={`thread:${view.key}`} view={view} rewinds={rewinds} />
       <Composer key={`composer:${view.key}`} view={view} seed={seed} />
