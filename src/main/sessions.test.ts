@@ -630,3 +630,40 @@ test('압축하는 동안에는 화면 상태에 압축 중이라고 알린다',
   await flush()
   expect(view.compacting).toBe(false)
 })
+
+const turnEnd = [{ type: 'result', subtype: 'success', is_error: false, result: '끝' }, { type: 'system', subtype: 'session_state_changed', state: 'idle' }]
+
+test('WWG가 스스로 띄운 세션은 일이 끝나면 프로세스를 닫고, 글을 보내면 같은 세션을 다시 띄운다', async () => {
+  const { manager, runs } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '정리해줘', [], true)
+  runs[0].emit(init)
+  runs[0].emit({ type: 'system', subtype: 'task_started', task_id: 't1', description: '빌드' })
+  turnEnd.forEach(runs[0].emit)
+  await flush()
+  expect(runs[0].close).not.toHaveBeenCalled() // 그 세션이 띄운 작업이 아직 돈다
+  runs[0].emit({ type: 'system', subtype: 'task_notification', task_id: 't1', status: 'completed' })
+  await flush()
+  expect(runs[0].close).toHaveBeenCalledTimes(1)
+  expect(view.state).toBe('idle')
+  // 사용자가 이어서 보낸 글은 닫지 않는다
+  await manager.send(view.key, '고마워')
+  expect(runs[1].params.options.resume).toBe('s1')
+  runs[1].emit(init)
+  turnEnd.forEach(runs[1].emit)
+  await flush()
+  expect(runs[1].close).not.toHaveBeenCalled()
+})
+
+test('스스로 띄운 세션도 차례의 결과가 오기 전에는 쉬는 상태만으로 닫지 않는다', async () => {
+  const { manager, runs } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '정리해줘', [], true)
+  runs[0].emit(init)
+  runs[0].emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' }) // 결과 없이 쉬는 상태만 왔다
+  await flush()
+  expect(runs[0].close).not.toHaveBeenCalled()
+  runs[0].emit(turnEnd[0])
+  await flush()
+  expect(runs[0].close).toHaveBeenCalledTimes(1)
+})

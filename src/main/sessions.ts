@@ -50,7 +50,8 @@ export function isRecentExternal(lastModified: number, now: number): boolean {
 type Patch = Partial<Omit<SessionView, 'key' | 'entries'>>
 // replaying: ACP 에이전트는 이어 할 때 session/load로 지난 대화를 처음부터 다시 보낸다. 이미 화면에 있는 대화면 init이 올 때까지 버린다
 // fresh: 이어 하기가 아니라 새로 시작한 실행. 사용량의 첫 누적값을 그대로 세도 되는지 가른다
-type Run = { query: AgentRun; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests; replaying: boolean; fresh: boolean }
+// owed: 보냈지만 아직 결과가 오지 않은 글의 수
+type Run = { query: AgentRun; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests; replaying: boolean; fresh: boolean; owed: number }
 type Session = {
   view: SessionView
   run: Run | null // 실행 중인 SDK 프로세스. Claude는 첫 전송 때, ACP 에이전트의 지난 세션은 열 때 띄운다
@@ -63,6 +64,7 @@ type Session = {
   lastTurnAt: number | null // 이번 앱 실행에서 마지막 차례가 끝난 때. 쉰 시간을 잰다
   compacting: CompactReason | null // 보내 둔 자동 압축. 끝나기 전에는 또 보내지 않는다
   compactFloor: number | null // 마지막 압축 직후의 길이
+  autoClose: boolean // 예약처럼 WWG가 스스로 보낸 글이다. 일이 끝나면 프로세스를 닫는다
 }
 
 // 새 실행마다 라이브러리 요약과 도구를 받는다. Claude는 시스템 프롬프트 뒤에 붙이고, ACP 에이전트는 첫 글 앞에 붙인다
@@ -161,9 +163,11 @@ export class SessionManager {
     return !s.started && meta !== undefined && isRecentExternal(meta.lastModified, (this.deps.now ?? Date.now)())
   }
 
-  async send(key: string, text: string, images: ImageInput[] = []): Promise<void> {
+  // auto: 사용자가 아니라 WWG가 스스로 보내는 글(예약 실행). 그 일이 끝나면 프로세스를 닫는다. 사용자가 이어서 보내면 풀린다
+  async send(key: string, text: string, images: ImageInput[] = [], auto = false): Promise<void> {
     const s = this.get(key)
     if (!text.trim() && !images.length) return
+    s.autoClose = auto
     if (images.length && s.view.agent !== CLAUDE) throw new Error(IMAGES_CLAUDE_ONLY)
     // 기록에 같은 uuid로 남아서 되돌리기와 갈라내기가 이 글을 가리킬 수 있다
     const uuid = randomUUID()
@@ -191,8 +195,10 @@ export class SessionManager {
     if (s.run !== run) return // 묻는 사이에 실행이 죽었다. 오류는 pump가 이미 보였다
     if (reason && !s.compacting) {
       s.compacting = reason
+      run.owed++
       run.queue.push({ type: 'user', message: { role: 'user', content: '/compact' }, parent_tool_use_id: null })
     }
+    run.owed++
     run.queue.push({ type: 'user', uuid, message: { role: 'user', content }, parent_tool_use_id: null })
   }
 
@@ -306,14 +312,7 @@ export class SessionManager {
     if (!this.deps.providers?.has(provider)) throw new Error('모르는 프로바이더입니다')
     if (s.view.state === 'running' || s.view.state === 'requires_action') throw new Error('실행 중에는 바꿀 수 없습니다. 끝나거나 멈춘 뒤에 바꿔 주세요')
     if (s.view.provider === provider) return
-    const run = s.run
-    if (run) {
-      s.run = null
-      s.sdkState = null
-      run.pending.cancelAll()
-      run.queue.end()
-      run.query.close()
-    }
+    this.park(s)
     if (s.view.sessionId) this.deps.providers.remember(s.view.sessionId, provider)
     // 모델 이름은 프로바이더마다 달라서 새 프로세스가 알려 줄 때까지 비운다
     this.sync(s, { provider, model: null })
@@ -446,15 +445,27 @@ export class SessionManager {
     for (const timer of this.gitTimers.values()) clearTimeout(timer)
     this.gitTimers.clear()
     for (const s of this.sessions.values()) {
-      const run = s.run
-      if (!run) continue
-      s.run = null
-      s.sdkState = null
-      run.pending.cancelAll()
-      run.queue.end()
-      run.query.close()
-      this.sync(s)
+      if (this.park(s)) this.sync(s)
     }
+  }
+
+  // 프로세스만 닫는다. 대화는 화면에 남고, 다음 전송에서 같은 세션을 이어서 다시 띄운다
+  private park(s: Session): boolean {
+    const run = s.run
+    if (!run) return false
+    s.run = null
+    s.sdkState = null
+    run.pending.cancelAll()
+    run.queue.end()
+    run.query.close()
+    return true
+  }
+
+  // 스스로 띄운 세션은 차례의 결과가 오고, 쉬는 상태가 되고, 그 세션이 띄운 작업까지 끝나면 닫는다
+  private settle(s: Session, run: Run): void {
+    if (!s.autoClose || s.run !== run || run.owed > 0 || s.sdkState !== 'idle' || s.view.pending.length || s.view.tasks.some((t) => t.status === 'running')) return
+    s.autoClose = false
+    this.park(s)
   }
 
   private sdkOf(agent: string): Sdk {
@@ -473,7 +484,7 @@ export class SessionManager {
     // 워크트리 세션은 원래 작업공간의 기본 프로바이더를 따른다
     const provider = agent === CLAUDE ? (this.deps.providers?.forSession(sessionId, place?.workspace ?? dir) ?? LOGIN_PROVIDER) : null
     const view: SessionView = { key, sessionId, agent, provider, dir, ...place, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null, usage: (sessionId && this.deps.usage?.of(sessionId)) || null, allowRules: this.rules.list(agent, dir) }
-    const s: Session = { view, run: null, sdkState: null, errored: false, started: false, startMode: null, seq, sawContext: false, lastTurnAt: null, compacting: null, compactFloor: null }
+    const s: Session = { view, run: null, sdkState: null, errored: false, started: false, startMode: null, seq, sawContext: false, lastTurnAt: null, compacting: null, compactFloor: null, autoClose: false }
     this.sessions.set(key, s)
     return s
   }
@@ -513,7 +524,7 @@ export class SessionManager {
     if (this.deps.claudePath) options.pathToClaudeCodeExecutable = this.deps.claudePath
     // 프로세스가 죽은 뒤 다시 띄우는 경우다. 처음 열 때(load)는 대화가 비어 있어서 다시 받은 기록을 그대로 쓴다
     const replaying = s.view.agent !== CLAUDE && options.resume !== undefined && s.view.entries.length > 0
-    const run: Run = { query: this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options }), queue, pending, replaying, fresh: options.resume === undefined }
+    const run: Run = { query: this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options }), queue, pending, replaying, fresh: options.resume === undefined, owed: 0 }
     s.run = run
     s.started = true
     void this.pump(s, run)
@@ -617,8 +628,10 @@ export class SessionManager {
         } else if (msg.subtype === 'session_state_changed') {
           s.sdkState = msg.state
           this.sync(s)
+          this.settle(s, run)
         } else if (msg.subtype === 'task_started' || msg.subtype === 'background_tasks_changed' || msg.subtype === 'task_notification') {
           this.patch(s, { tasks: applyTaskMessage(s.view.tasks, msg) })
+          this.settle(s, run)
         }
         return
       case 'stream_event':
@@ -655,6 +668,8 @@ export class SessionManager {
         s.sawContext = false
         this.recordUsage(s, run, msg)
         if (msg.is_error) this.addError(s, msg.subtype === 'success' ? msg.result : msg.errors.join('\n') || msg.subtype)
+        run.owed = Math.max(0, run.owed - 1)
+        this.settle(s, run)
         return
     }
   }

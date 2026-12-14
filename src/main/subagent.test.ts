@@ -8,7 +8,7 @@ import { AGENT_PRESETS, createSessionIndex, type AgentDef } from './agents'
 import type { Reviewer } from './approval'
 import type { AskResult } from './permissions'
 import { SessionManager, type Sdk } from './sessions'
-import { subagentTool, type Ask } from './subagent'
+import { runSubagent, subagentTool, type Ask } from './subagent'
 
 const FAKE_AGY = fileURLToPath(new URL('./fixtures/fake-agy.mjs', import.meta.url))
 const dirs: string[] = []
@@ -128,4 +128,12 @@ test('세션 관리: Claude 세션에만 하위 에이전트 도구를 붙이고
   expect(hook).toHaveBeenCalledTimes(1)
   expect(optionsSeen[1].mcpServers).toBeUndefined()
   await manager.closeAll()
+})
+
+test('하위 에이전트: 답을 받으면 그 세션의 프로세스를 닫는다', async () => {
+  const close = vi.fn()
+  const sdk = { query: () => ({ close, async *[Symbol.asyncIterator]() { yield { type: 'system', subtype: 'init', session_id: 'x1' }; yield { type: 'assistant', message: { content: [{ type: 'text', text: '끝' }] } }; yield { type: 'result' } } }) }
+  const result = await runSubagent({ sdk: sdk as unknown as Sdk, task: '해줘', cwd: '/', env: {}, ask: async () => ({ behavior: 'deny', message: '' }) as AskResult, name: '하위' })
+  expect(result).toEqual({ text: '끝', sessionId: 'x1', error: null })
+  expect(close).toHaveBeenCalled()
 })

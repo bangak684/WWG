@@ -20,8 +20,8 @@ export function applyTaskMessage(tasks: BgTask[], msg: Record<string, unknown>):
     // 목록에 없다고 지우지 않는다. 끝난 작업은 task_notification이 알려 준다.
     next = msg.tasks.reduce<BgTask[]>(upsertRunning, tasks)
   } else if (msg.subtype === 'task_notification' && typeof msg.status === 'string' && ENDED.includes(msg.status)) {
-    const status = msg.status as BgTask['status']
-    next = tasks.map((x) => (x.id === msg.task_id ? { ...x, status } : x))
+    // 잘 끝났거나 멈춘 작업은 바로 뺀다. 실패한 것만 남겨 놓치지 않게 한다
+    next = msg.status === 'failed' ? tasks.map((x) => (x.id === msg.task_id ? { ...x, status: 'failed' as const } : x)) : tasks.filter((x) => x.id !== msg.task_id)
   }
   return next.length > KEEP ? next.slice(-KEEP) : next
 }
