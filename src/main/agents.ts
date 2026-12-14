@@ -45,7 +45,7 @@ export function loadAgents(file: string): AgentDef[] {
 }
 
 export type AgentSession = { agent: string; sessionId: string; dir: string; title: string; lastModified: number }
-export type SessionIndex = { list(agent: string, dir: string): AgentSession[]; touch(session: AgentSession): void }
+export type SessionIndex = { list(agent: string, dir: string): AgentSession[]; touch(session: AgentSession): void; rename(agent: string, sessionId: string, title: string): void; remove(agent: string, sessionId: string): void }
 
 const INDEX_LIMIT = 500
 
@@ -63,16 +63,27 @@ export function createSessionIndex(file: string): SessionIndex {
     }
     return sessions
   }
+  const save = (next: AgentSession[]) => {
+    sessions = next
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(`${file}.tmp`, JSON.stringify({ sessions }, null, 2))
+    renameSync(`${file}.tmp`, file)
+  }
+  const find = (agent: string, sessionId: string) => all().find((s) => s.agent === agent && s.sessionId === sessionId)
   return {
     list: (agent, dir) => all().filter((s) => s.agent === agent && s.dir === dir),
     touch(session) {
-      const old = all().find((s) => s.agent === session.agent && s.sessionId === session.sessionId)
-      // 제목은 첫 글로 정한 것을 지킨다
+      const old = find(session.agent, session.sessionId)
+      // 제목은 첫 글로 정한 것(또는 사용자가 바꾼 것)을 지킨다
       const next = { ...session, title: old?.title || session.title }
-      sessions = [next, ...all().filter((s) => s !== old)].slice(0, INDEX_LIMIT)
-      mkdirSync(dirname(file), { recursive: true })
-      writeFileSync(`${file}.tmp`, JSON.stringify({ sessions }, null, 2))
-      renameSync(`${file}.tmp`, file)
+      save([next, ...all().filter((s) => s !== old)].slice(0, INDEX_LIMIT))
     },
+    rename(agent, sessionId, title) {
+      const old = find(agent, sessionId)
+      if (!old) throw new Error('모르는 세션입니다')
+      save(all().map((s) => (s === old ? { ...s, title } : s)))
+    },
+    // 이 목록에서만 뺀다. 그 에이전트가 자기 자리에 둔 기록은 건드리지 않는다
+    remove: (agent, sessionId) => save(all().filter((s) => !(s.agent === agent && s.sessionId === sessionId))),
   }
 }

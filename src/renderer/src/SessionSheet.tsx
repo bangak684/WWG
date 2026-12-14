@@ -1,0 +1,44 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { ARCHIVE_DAYS } from '../../shared/archive'
+import { errorText } from './chatLogic'
+
+// 세션 하나의 이름 바꾸기, 보관, 영구 삭제. 영구 삭제는 메인 프로세스가 한 번 더 묻는다
+export function SessionSheet({ sessionId, title, onChanged, onClose }: { sessionId: string; title: string; onChanged: () => void; onClose: () => void }) {
+  const box = useRef<HTMLDialogElement>(null)
+  const [name, setName] = useState(title)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    box.current?.showModal()
+  }, [])
+  // 끝나면 목록을 다시 읽고 닫는다. done이 false면(삭제 취소) 그대로 둔다
+  const run = (work: Promise<unknown>) => {
+    setError(null)
+    work.then((done) => {
+      if (done === false) return
+      onChanged()
+      box.current?.close()
+    }, (err) => setError(errorText(err)))
+  }
+  const rename = (e: FormEvent) => {
+    e.preventDefault()
+    if (name.trim() === title) box.current?.close()
+    else run(window.wwg.renameSession(sessionId, name))
+  }
+  return (
+    <dialog ref={box} className="sheet" aria-label="세션 관리" onClose={onClose} onClick={(e) => e.target === box.current && box.current.close()}>
+      <form className="provider-form" onSubmit={rename}>
+        <label>
+          <span>세션 이름</span>
+          <input type="text" value={name} maxLength={120} required onChange={(e) => setName(e.target.value)} />
+        </label>
+        {error && <p className="notice" role="alert">{error}</p>}
+        <div className="provider-actions">
+          <button type="button" className="button" title={`목록에서 숨깁니다. ${ARCHIVE_DAYS}일 뒤 기록까지 지워지고, 그 전에는 설정의 보관함에서 되살릴 수 있습니다`} onClick={() => run(window.wwg.archiveSession(sessionId))}>보관</button>
+          <button type="button" className="button button-danger" title="대화 기록 파일을 지웁니다. 되돌릴 수 없습니다" onClick={() => run(window.wwg.deleteSession(sessionId))}>영구 삭제</button>
+          <span className="spacer" />
+          <button type="submit" className="button button-primary">이름 저장</button>
+        </div>
+      </form>
+    </dialog>
+  )
+}

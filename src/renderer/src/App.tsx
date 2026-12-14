@@ -7,6 +7,7 @@ import { errorText } from './chatLogic'
 import { Palette } from './Palette'
 import { Rail } from './Rail'
 import { SessionList } from './SessionList'
+import { SessionSheet } from './SessionSheet'
 import { Settings } from './Settings'
 import { applyLook, onSystemChange } from './applyLook'
 import type { Look } from '../../shared/themes'
@@ -19,6 +20,7 @@ export function App() {
   const [agents, setAgents] = useState<AgentChoice[]>([])
   const [providers, setProviders] = useState<ProviderState>({ providers: [], folders: {}, secretsAvailable: false })
   const [showSettings, setShowSettings] = useState(false)
+  const [managing, setManaging] = useState<{ sessionId: string; title: string } | null>(null)
   const [library, setLibrary] = useState<LibraryItem[]>([])
   const [showPalette, setShowPalette] = useState(false)
   const [look, setLook] = useState<Look>(window.wwg.look)
@@ -118,6 +120,7 @@ export function App() {
 
   const view = state.selected ? (state.views[state.selected] ?? null) : null
   const select = (key: string) => dispatch({ type: 'select', key })
+  const refreshAll = () => state.workspaces.forEach(refreshList)
   // 왼쪽 목록과 설정 화면이 같이 쓴다
   const addWorkspace = () => run(window.wwg.addWorkspace().then(setWorkspaces))
   const removeWorkspace = (dir: string) => run(window.wwg.removeWorkspace(dir).then(setWorkspaces))
@@ -134,6 +137,7 @@ export function App() {
         onShowSettings={() => setShowSettings(true)}
         onOpen={open}
         onFind={() => setShowPalette(true)}
+        onManage={(sessionId, title) => setManaging({ sessionId, title })}
         run={run}
         onSelect={select}
         onAddWorkspace={addWorkspace}
@@ -146,6 +150,7 @@ export function App() {
         <ActiveSessions state={state} onSelect={select} />
       </aside>
       {showPalette && <Palette state={state} onPick={({ dir, row }) => (row.key ? select(row.key) : open(dir, row.sessionId))} onClose={() => setShowPalette(false)} />}
+      {managing && <SessionSheet key={managing.sessionId} sessionId={managing.sessionId} title={managing.title} onChanged={refreshAll} onClose={() => setManaging(null)} />}
       {showSettings && (
         <Settings
           look={look}
@@ -159,6 +164,7 @@ export function App() {
           library={library}
           onInstallLibrary={() => run(window.wwg.installLibrary().then((items) => items && setLibrary(items)))}
           onRemoveLibrary={(name) => run(window.wwg.removeLibrary(name).then(setLibrary))}
+          onSessionsChanged={refreshAll}
           notice={notice}
           onClose={() => setShowSettings(false)}
         />

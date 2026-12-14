@@ -1,3 +1,4 @@
+import type { Archived } from './archive'
 import type { CompactSettings } from './compaction'
 import type { Look } from './themes'
 import type { ImageInput } from './attachments'
@@ -127,6 +128,11 @@ export interface WwgApi {
   compactSettings(): Promise<CompactSettings>
   setCompactSettings(settings: CompactSettings): Promise<CompactSettings> // 범위를 벗어나면 거절한다
   fork(key: string, entryId: string): Promise<{ view: SessionView; text: string }> // 그 글 앞까지의 대화로 새 세션을 연다. text는 입력창에 채울 글
+  renameSession(sessionId: string, title: string): Promise<void>
+  archiveSession(sessionId: string): Promise<void> // 목록에서 숨긴다. 14일 뒤 기록까지 지운다
+  archived(): Promise<Archived[]>
+  restoreSession(sessionId: string): Promise<Archived[]>
+  deleteSession(sessionId: string): Promise<boolean> // 기록 파일을 지운다. 확인 창에서 취소하면 false
   schedules(): Promise<Schedule[]>
   addSchedule(input: ScheduleInput): Promise<Schedule[]>
   removeSchedule(id: string): Promise<Schedule[]>

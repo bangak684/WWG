@@ -11,7 +11,7 @@ const input = { workspace: '/a', agent: 'claude', prompt: '정리해줘', repeat
 
 function setup(over: { busy?: boolean; dirty?: boolean; confirm?: boolean } = {}) {
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
-  const manager = { worktreeOf: vi.fn((key: string) => (key === 'k' ? { path: REC.path, branch: REC.branch } : key === 'foreign' ? { path: '/elsewhere', branch: 'x' } : null)), busyIn: vi.fn(() => over.busy ?? false), dropWorktree: vi.fn(async () => {}), rewind: vi.fn(async (_key: string, _id: string, ask: (m: string) => Promise<boolean>) => ((await ask('되돌릴까요?')) ? '되돌렸습니다' : null)), fork: vi.fn(async () => ({ view: { key: 'f1' }, text: '글' })) }
+  const manager = { worktreeOf: vi.fn((key: string) => (key === 'k' ? { path: REC.path, branch: REC.branch } : key === 'foreign' ? { path: '/elsewhere', branch: 'x' } : null)), busyIn: vi.fn(() => over.busy ?? false), dropWorktree: vi.fn(async () => {}), rewind: vi.fn(async (_key: string, _id: string, ask: (m: string) => Promise<boolean>) => ((await ask('되돌릴까요?')) ? '되돌렸습니다' : null)), fork: vi.fn(async () => ({ view: { key: 'f1' }, text: '글' })), rename: vi.fn(async () => {}), archive: vi.fn(), restore: vi.fn(), archived: vi.fn(() => [{ sessionId: 's1' }]), remove: vi.fn(async (_id: string, ask: (m: string) => Promise<boolean>) => ask('지울까요?')) }
   const worktrees = { find: vi.fn((p: string) => (p === REC.path ? REC : undefined)), remove: vi.fn() }
   const scheduler = { all: vi.fn(() => []), add: vi.fn(() => []), remove: vi.fn(() => []), setEnabled: vi.fn(() => []), runNow: vi.fn(async () => []) }
   const git = vi.fn(async (_dir: string, args: string[]): Promise<string> => (args[0] === 'status' ? (over.dirty ? '?? x\n' : '') : ''))
@@ -26,7 +26,7 @@ function setup(over: { busy?: boolean; dirty?: boolean; confirm?: boolean } = {}
 }
 
 test('채널 목록', () => {
-  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'compactSettings', 'fork', 'mergeWorktree', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'rewindFiles', 'runScheduleNow', 'schedules', 'setCompactSettings', 'setLook', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
+  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'archiveSession', 'archived', 'compactSettings', 'deleteSession', 'fork', 'mergeWorktree', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'rewindFiles', 'runScheduleNow', 'schedules', 'setCompactSettings', 'setLook', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
 })
 
 test('WWG가 만든 워크트리만, 도는 세션이 없을 때만 지운다', async () => {
@@ -117,4 +117,20 @@ test('모양 설정은 아는 테마와 밝기일 때만 바꾼다', async () =>
   expect(t.setLook).not.toHaveBeenCalled()
   expect(await t.call('setLook', { theme: 'claude', mode: 'dark', extra: 1 })).toEqual({ theme: 'claude', mode: 'dark' })
   expect(t.setLook).toHaveBeenCalledWith({ theme: 'claude', mode: 'dark' })
+})
+
+test('세션 이름 바꾸기·보관·삭제는 글자 값만 받고, 삭제는 "영구 삭제" 확인 창을 거친다', async () => {
+  const t = setup({ confirm: false })
+  await expect(t.call('renameSession', 's1', 3)).rejects.toThrow('잘못된 요청')
+  await expect(t.call('archiveSession', { id: 's1' })).rejects.toThrow('잘못된 요청')
+  await expect(t.call('deleteSession', null)).rejects.toThrow('잘못된 요청')
+  await t.call('renameSession', 's1', '새 이름')
+  expect(t.manager.rename).toHaveBeenCalledWith('s1', '새 이름')
+  await t.call('archiveSession', 's1')
+  expect(t.manager.archive).toHaveBeenCalledWith('s1')
+  expect(await t.call('deleteSession', 's1')).toBe(false)
+  expect(t.ask).toHaveBeenCalledWith('지울까요?', '영구 삭제')
+  expect(await t.call('restoreSession', 's1')).toEqual([{ sessionId: 's1' }])
+  expect(t.manager.restore).toHaveBeenCalledWith('s1')
+  expect(await t.call('archived')).toEqual([{ sessionId: 's1' }])
 })

@@ -11,10 +11,10 @@ function bad(): never {
 }
 const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 
-// 워크트리 정리·합치기, 되돌리기·갈라내기, 자동 압축과 모양 설정, 예약 실행의 채널. 화면에서 온 값은 믿지 않는다
+// 워크트리 정리·합치기, 되돌리기·갈라내기, 세션 이름 바꾸기·보관·삭제, 자동 압축과 모양 설정, 예약 실행의 채널. 화면에서 온 값은 믿지 않는다
 export function registerLaterIpc(deps: {
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void
-  manager: Pick<SessionManager, 'worktreeOf' | 'busyIn' | 'dropWorktree' | 'rewind' | 'fork'>
+  manager: Pick<SessionManager, 'worktreeOf' | 'busyIn' | 'dropWorktree' | 'rewind' | 'fork' | 'rename' | 'archive' | 'archived' | 'restore' | 'remove'>
   worktrees: Pick<WorktreeStore, 'find' | 'remove'>
   scheduler: Pick<Scheduler, 'all' | 'add' | 'remove' | 'setEnabled' | 'runNow'>
   agents: string[]
@@ -47,6 +47,16 @@ export function registerLaterIpc(deps: {
   // 글이 그 세션의 사용자 글인지는 manager가 확인한다
   on('rewindFiles', async (key, entryId) => deps.manager.rewind(str(key), str(entryId), (message) => deps.ask(message, '되돌리기')))
   on('fork', async (key, entryId) => deps.manager.fork(str(key), str(entryId)))
+
+  // 세션 이름 바꾸기·보관·영구 삭제. 목록에서 본 세션인지는 manager가 확인한다
+  on('renameSession', async (sessionId, title) => deps.manager.rename(str(sessionId), str(title)))
+  on('archiveSession', async (sessionId) => deps.manager.archive(str(sessionId)))
+  on('archived', async () => deps.manager.archived())
+  on('restoreSession', async (sessionId) => {
+    deps.manager.restore(str(sessionId))
+    return deps.manager.archived()
+  })
+  on('deleteSession', async (sessionId) => deps.manager.remove(str(sessionId), (message) => deps.ask(message, '영구 삭제')))
 
   on('compactSettings', async () => deps.compact.get())
   on('setCompactSettings', async (settings) => {

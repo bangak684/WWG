@@ -134,6 +134,8 @@ const state = (value: 'idle' | 'running'): SDKMessage => ({ type: 'system', subt
 export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefined = def.approval === 'auto' ? autoGate : undefined): Sdk {
   return {
     listSessions: async ({ dir }) => index.list(def.id, dir).map((s) => ({ sessionId: s.sessionId, summary: s.title, lastModified: s.lastModified })),
+    renameSession: async (sessionId, title) => index.rename(def.id, sessionId, title),
+    deleteSession: async (sessionId) => index.remove(def.id, sessionId),
     // 기록 파일을 직접 읽지 않는다. 세션을 열면 에이전트가 session/load로 기록을 다시 보내 준다
     getSessionMessages: async () => [],
     query({ prompt, options }) {
