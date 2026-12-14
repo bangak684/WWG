@@ -163,7 +163,7 @@ export async function createProviderStore(opts: { file: string; secretsFile: str
     }
   }
 
-  const config = (id: string): ProviderConfig => (id === LOGIN_PROVIDER ? LOGIN_CONFIG : (providers.find((p) => p.id === id) ?? fail('모르는 프로바이더입니다')))
+  const config = (id: string): ProviderConfig => (id === LOGIN_PROVIDER ? LOGIN_CONFIG : (providers.find((p) => p.id === id) ?? fail('모르는 사용 CLI입니다')))
   const saveConfig = () => writeJson(file, { providers, folders, sessions })
   const saveSecrets = () => writeJson(secretsFile, { secrets: Object.fromEntries(sealed) }, 0o600)
   const folderOf = (dir: string) => folders[dir] ?? LOGIN_PROVIDER
@@ -179,7 +179,7 @@ export async function createProviderStore(opts: { file: string; secretsFile: str
 
     async save(input: unknown): Promise<ProviderState> {
       const o = (typeof input === 'object' && input !== null ? input : fail('잘못된 요청')) as Record<string, unknown>
-      const editing = o.id === undefined ? null : typeof o.id === 'string' && o.id !== LOGIN_PROVIDER && providers.some((p) => p.id === o.id) ? o.id : fail('모르는 프로바이더입니다')
+      const editing = o.id === undefined ? null : typeof o.id === 'string' && o.id !== LOGIN_PROVIDER && providers.some((p) => p.id === o.id) ? o.id : fail('모르는 사용 CLI입니다')
       const id = editing ?? newId()
       const next = validateConfig(o, id)
       const secret = validateSecret((o as ProviderInput).secret)
@@ -206,7 +206,7 @@ export async function createProviderStore(opts: { file: string; secretsFile: str
     },
 
     remove(id: string): ProviderState {
-      if (id === LOGIN_PROVIDER || !providers.some((p) => p.id === id)) fail('지울 수 없는 프로바이더입니다')
+      if (id === LOGIN_PROVIDER || !providers.some((p) => p.id === id)) fail('지울 수 없는 사용 CLI입니다')
       providers.splice(providers.findIndex((p) => p.id === id), 1)
       for (const map of [folders, sessions]) for (const [k, v] of Object.entries(map)) if (v === id) delete map[k]
       sealed.delete(id)

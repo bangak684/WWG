@@ -107,8 +107,8 @@ test('키체인을 쓸 수 없으면 키를 저장하지 않는다', async () =>
 test('제어 문자가 섞인 키와 모르는 id는 거부한다', async () => {
   const store = await make()
   await expect(store.save({ name: 'A', kind: 'anthropic', secret: 'sk\nANTHROPIC_BASE_URL=x' })).rejects.toThrow('키의 모양')
-  await expect(store.save({ id: 'p-nope', name: 'A', kind: 'anthropic', secret: KEY })).rejects.toThrow('모르는 프로바이더')
-  await expect(store.save({ id: LOGIN_PROVIDER, name: 'A', kind: 'anthropic', secret: KEY })).rejects.toThrow('모르는 프로바이더')
+  await expect(store.save({ id: 'p-nope', name: 'A', kind: 'anthropic', secret: KEY })).rejects.toThrow('모르는 사용 CLI')
+  await expect(store.save({ id: LOGIN_PROVIDER, name: 'A', kind: 'anthropic', secret: KEY })).rejects.toThrow('모르는 사용 CLI')
   expect(() => store.remove(LOGIN_PROVIDER)).toThrow('지울 수 없는')
 })
 
@@ -123,7 +123,7 @@ test('폴더 기본값과 세션별 기억, 지우면 함께 정리한다', asyn
   expect(store.forSession('s1', '/a')).toBe(LOGIN_PROVIDER) // 그 세션을 시작한 프로바이더가 이긴다
   expect(store.forSession('s2', '/a')).toBe(id)
   store.remember('s2', id)
-  expect(() => store.setFolder('/a', 'p-nope')).toThrow('모르는 프로바이더')
+  expect(() => store.setFolder('/a', 'p-nope')).toThrow('모르는 사용 CLI')
 
   const again = await make(f)
   expect(again.forSession('s2', '/b')).toBe(id)

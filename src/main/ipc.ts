@@ -20,7 +20,7 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 // 화면에서 온 값은 믿지 않는다. 모든 핸들러가 자료형을 먼저 검사한다.
 export function registerIpc(deps: {
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void // ipcMain.handle에서 event 인자를 뗀 것
-  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'removeAllowRule' | 'models' | 'setModel' | 'setPermissionMode' | 'setProvider' | 'dirOf'>
+  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'removeAllowRule' | 'models' | 'setModel' | 'setPermissionMode' | 'setProvider' | 'setAgent' | 'dirOf'>
   providers: Pick<ProviderStore, 'state' | 'save' | 'remove' | 'setFolder'>
   agents: AgentChoice[] // 새 세션에 고를 수 있는 에이전트. 첫 항목이 Claude
   getWorkspaces: () => string[]
@@ -95,6 +95,7 @@ export function registerIpc(deps: {
   on('removeProvider', async (id) => deps.providers.remove(str(id)))
   on('setFolderProvider', async (dir, id) => deps.providers.setFolder(workspace(dir), str(id)))
   on('setProvider', async (key, id) => manager.setProvider(str(key), str(id)))
+  on('setAgent', async (key, agent) => manager.setAgent(str(key), deps.agents.some((a) => a.id === agent) ? (agent as string) : bad()))
   on('usage', async () => deps.usage())
   on('diff', async (key, path) => deps.readDiff(manager.dirOf(str(key)), str(path)))
 }

@@ -30,7 +30,9 @@ export type Sdk = {
   deleteSession?: (sessionId: string, options: { dir: string }) => Promise<void> // 그 컴퓨터에 있는 기록 파일을 지운다
 }
 export const NOT_LOGGED_IN_HINT = '터미널에서 `claude`를 실행해 로그인한 뒤 다시 시도하세요.'
-export const PROVIDER_HINT = '오른쪽 정보의 프로바이더 설정(키, 주소, 지역)을 확인한 뒤 다시 시도하세요.'
+export const PROVIDER_HINT = '설정의 사용 CLI에서 키, 주소, 지역을 확인한 뒤 다시 시도하세요.'
+
+const toChoices = (models: Awaited<ReturnType<Query['supportedModels']>>): ModelChoice[] => models.map((m) => ({ value: m.value, displayName: m.displayName, supportsAutoMode: m.supportsAutoMode === true }))
 export const NEW_SESSION_TITLE = '새 세션'
 export const RECENT_EXTERNAL_MS = 120_000
 export const IMAGES_CLAUDE_ONLY = '이미지는 Claude 세션에서만 보낼 수 있습니다.'
@@ -59,6 +61,7 @@ type Session = {
   errored: boolean
   started: boolean // 이번 앱 실행에서 SDK를 띄운 적이 있는가
   startMode: PermissionModeChoice | null
+  startModel: string | null // 프로세스가 없을 때 고른 모델. 다음에 띄울 때 그 모델로 시작한다
   seq: number
   sawContext: boolean // 이번 차례에 context_usage를 받았는가
   lastTurnAt: number | null // 이번 앱 실행에서 마지막 차례가 끝난 때. 쉰 시간을 잰다
@@ -286,16 +289,56 @@ export class SessionManager {
   }
 
   async models(key: string): Promise<ModelChoice[]> {
-    const run = this.get(key).run
-    if (!run) return []
-    return (await run.query.supportedModels()).map((m) => ({ value: m.value, displayName: m.displayName, supportsAutoMode: m.supportsAutoMode === true }))
+    const s = this.get(key)
+    if (s.run) return toChoices(await s.run.query.supportedModels())
+    return s.view.agent === CLAUDE ? this.idleModels(s) : []
+  }
+
+  // 프로세스가 없는 Claude 세션의 모델 목록. 글을 보내지 않는 실행을 잠깐 띄워 묻고 닫는다(모델 요청도, 기록도 없다).
+  // 목록은 사용 CLI(프로바이더)마다 달라서 그 단위로 기억한다. 실패한 것은 기억하지 않아 다음에 다시 묻는다
+  private idleModels(s: Session): Promise<ModelChoice[]> {
+    const id = s.view.provider ?? LOGIN_PROVIDER
+    let list = this.modelLists.get(id)
+    if (!list) {
+      list = (async () => {
+        const never = (async function* (): AsyncGenerator<SDKUserMessage> {
+          await new Promise(() => {})
+        })()
+        const query = this.deps.sdk.query({ prompt: never, options: { cwd: s.view.dir, env: this.providerEnv(s), persistSession: false, ...(this.deps.claudePath ? { pathToClaudeCodeExecutable: this.deps.claudePath } : {}) } })
+        try {
+          return toChoices(await query.supportedModels())
+        } finally {
+          query.close()
+        }
+      })()
+      list.catch(() => this.modelLists.delete(id))
+      this.modelLists.set(id, list)
+    }
+    return list
   }
 
   async setModel(key: string, model: string): Promise<void> {
     const s = this.get(key)
-    if (!s.run) throw new Error('세션을 시작한 뒤에 바꿀 수 있습니다')
-    await s.run.query.setModel(model)
+    if (s.run) await s.run.query.setModel(model)
+    else if (s.view.agent !== CLAUDE) throw new Error('세션을 시작한 뒤에 바꿀 수 있습니다')
+    if (s.view.agent === CLAUDE) s.startModel = model // 프로세스가 없거나 죽은 뒤 다시 띄울 때도 고른 모델을 지킨다
     this.patch(s, { model })
+  }
+
+  // 아직 대화가 없는 새 세션만 다른 CLI로 바꾼다. 대화 기록은 CLI마다 따로 있어서 옮길 수 없다
+  setAgent(key: string, agent: string): void {
+    const s = this.get(key)
+    if (s.view.agent === agent) return
+    this.sdkOf(agent)
+    if (!key.startsWith('new:') || s.view.entries.length > 0 || s.view.state === 'running' || s.view.state === 'requires_action') throw new Error('대화를 시작한 세션은 다른 CLI로 바꿀 수 없습니다. 새 세션에서 골라 주세요.')
+    this.park(s)
+    s.started = false
+    s.errored = false
+    s.startMode = null
+    s.startModel = null
+    const provider = agent === CLAUDE ? (this.deps.providers?.forSession(null, s.view.workspace ?? s.view.dir) ?? LOGIN_PROVIDER) : null
+    this.sync(s, { agent, provider, sessionId: null, model: null, permissionMode: null, contextPercent: null, allowRules: this.rules.list(agent, s.view.dir) })
+    if (agent !== CLAUDE) this.start(s)
   }
 
   async setPermissionMode(key: string, mode: PermissionModeChoice): Promise<void> {
@@ -309,10 +352,11 @@ export class SessionManager {
   setProvider(key: string, provider: string): void {
     const s = this.get(key)
     if (s.view.agent !== CLAUDE) throw new Error('Claude 세션에서만 바꿀 수 있습니다')
-    if (!this.deps.providers?.has(provider)) throw new Error('모르는 프로바이더입니다')
+    if (!this.deps.providers?.has(provider)) throw new Error('모르는 사용 CLI입니다')
     if (s.view.state === 'running' || s.view.state === 'requires_action') throw new Error('실행 중에는 바꿀 수 없습니다. 끝나거나 멈춘 뒤에 바꿔 주세요')
     if (s.view.provider === provider) return
     this.park(s)
+    s.startModel = null
     if (s.view.sessionId) this.deps.providers.remember(s.view.sessionId, provider)
     // 모델 이름은 프로바이더마다 달라서 새 프로세스가 알려 줄 때까지 비운다
     this.sync(s, { provider, model: null })
@@ -468,9 +512,11 @@ export class SessionManager {
     this.park(s)
   }
 
+  private modelLists = new Map<string, Promise<ModelChoice[]>>()
+
   private sdkOf(agent: string): Sdk {
     const sdk = agent === CLAUDE ? this.deps.sdk : this.deps.agents?.[agent]
-    if (!sdk) throw new Error('모르는 에이전트입니다')
+    if (!sdk) throw new Error('모르는 CLI입니다')
     return sdk
   }
 
@@ -484,7 +530,7 @@ export class SessionManager {
     // 워크트리 세션은 원래 작업공간의 기본 프로바이더를 따른다
     const provider = agent === CLAUDE ? (this.deps.providers?.forSession(sessionId, place?.workspace ?? dir) ?? LOGIN_PROVIDER) : null
     const view: SessionView = { key, sessionId, agent, provider, dir, ...place, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null, usage: (sessionId && this.deps.usage?.of(sessionId)) || null, allowRules: this.rules.list(agent, dir) }
-    const s: Session = { view, run: null, sdkState: null, errored: false, started: false, startMode: null, seq, sawContext: false, lastTurnAt: null, compacting: null, compactFloor: null, autoClose: false }
+    const s: Session = { view, run: null, sdkState: null, errored: false, started: false, startMode: null, startModel: null, seq, sawContext: false, lastTurnAt: null, compacting: null, compactFloor: null, autoClose: false }
     this.sessions.set(key, s)
     // ACP 에이전트는 열 때 띄운다. 기록을 파일로 읽을 수 없어 띄워야 지난 대화를 다시 보내 주고, 새 세션도 첫 글 전에 모델을 고를 수 있다
     if (agent !== CLAUDE) this.start(s)
@@ -520,6 +566,7 @@ export class SessionManager {
     if (library.mcpServers) options.mcpServers = library.mcpServers
     if (library.allowedTools?.length) options.allowedTools = library.allowedTools
     if (s.startMode) options.permissionMode = s.startMode
+    if (s.startModel) options.model = s.startModel
     const subagents = s.view.agent === CLAUDE ? this.deps.subagents?.({ dir: s.view.dir, env: options.env as Record<string, string>, ask: (n, i, o) => pending.ask(n, i, o) }) : undefined
     if (subagents && Object.keys(subagents).length) options.mcpServers = { ...options.mcpServers, ...subagents }
     if (this.deps.claudePath) options.pathToClaudeCodeExecutable = this.deps.claudePath

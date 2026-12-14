@@ -118,7 +118,7 @@ export function ProviderSettings({ state, onChange }: { state: ProviderState; on
   }
   return (
     <>
-      <p className="none">Claude 세션이 모델을 부르는 곳입니다. 키는 키체인으로 암호화해 이 Mac에만 둡니다.</p>
+      <p className="none">Claude Code가 모델을 부르는 연결입니다. 키는 키체인으로 암호화해 이 Mac에만 둡니다. Codex, OpenCode 같은 다른 CLI는 각자의 로그인을 쓰며, 세션을 연 뒤 오른쪽 "정보"의 "사용 CLI"에서 고릅니다.</p>
       <ul className="provider-list">
         {state.providers.map((p) => (
           <li key={p.id}>
@@ -137,7 +137,7 @@ export function ProviderSettings({ state, onChange }: { state: ProviderState; on
       {draft ? (
         <Form key={draft.id ?? 'new'} draft={draft} secretsAvailable={state.secretsAvailable} onSave={save} onCancel={() => setDraft(null)} />
       ) : (
-        <button className="quiet" onClick={() => setDraft(emptyDraft())}>+ 프로바이더 추가</button>
+        <button className="quiet" onClick={() => setDraft(emptyDraft())}>+ 사용 CLI 추가</button>
       )}
     </>
   )

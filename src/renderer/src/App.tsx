@@ -8,7 +8,7 @@ import { Chat } from './Chat'
 import { errorText } from './chatLogic'
 import { Home } from './Home'
 import { Palette } from './Palette'
-import { Rail } from './Rail'
+import { Rail, type RailMode } from './Rail'
 import { SessionList } from './SessionList'
 import { SessionSheet } from './SessionSheet'
 import { Settings, type Section } from './Settings'
@@ -32,6 +32,7 @@ export function App() {
   const [look, setLook] = useState<Look>(window.wwg.look)
   // 화면 배치와 고정한 세션. 다음에 켤 때도 그대로다
   const [rail, setRail] = useStored('wwg.rail', true)
+  const [railMode, setRailMode] = useStored<RailMode>('wwg.railMode', 'summary')
   const [list, setList] = useStored('wwg.list', true)
   const [listWidth, setListWidth] = useStored('wwg.listWidth', 240)
   const [pins, setPins] = useStored<string[]>('wwg.pins', [])
@@ -181,7 +182,7 @@ export function App() {
   const folderProvider = (dir: string, id: string) => run(window.wwg.setFolderProvider(dir, id).then(setProviders))
 
   return (
-    <div className={listOpen ? 'app' : 'app app-nolist'} style={{ gridTemplateColumns: `${listOpen ? `${listWidth}px ` : ''}minmax(0, 1fr)${rail ? ' 300px' : ''}` }}>
+    <div className={listOpen ? 'app' : 'app app-nolist'} style={{ gridTemplateColumns: `${listOpen ? `${listWidth}px ` : ''}minmax(0, 1fr)${rail ? (railMode === 'diff' ? ' clamp(380px, 42vw, 760px)' : ' 300px') : ''}` }}>
       <SessionList
         state={state}
         notice={notice}
@@ -212,7 +213,7 @@ export function App() {
       {view && <Chat view={view} title={titleOf(state, view)} seed={seed?.key === view.key ? seed.text : ''} findAt={findAt} onCloseFind={() => setFindAt(0)} list={listOpen} onToggleList={toggleList} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />}
       <aside className="rail" aria-label="세션 요약" hidden={!rail}>
         {/* 세션을 바꾸면 모델 목록과 오류 표시를 새로 시작한다 */}
-        <Rail key={view?.key ?? ''} view={view} providers={providers.providers} agentName={agents.find((a) => a.id === view?.agent)?.name ?? view?.agent ?? ''} onNotice={setNotice} />
+        <Rail key={view?.key ?? ''} view={view} providers={providers.providers} agents={agents} mode={railMode} onMode={setRailMode} onNotice={setNotice} />
         <ActiveSessions state={state} onSelect={select} />
       </aside>
       {showPalette && <Palette state={state} onPick={({ dir, row }) => (row.key ? select(row.key) : open(dir, row.sessionId))} onClose={() => setShowPalette(false)} />}

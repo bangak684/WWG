@@ -12,7 +12,7 @@ import { ProviderSettings } from './Providers'
 import { KEYS } from './shortcuts'
 import { UsageReportView } from './Usage'
 
-const SECTIONS = [['look', '모양'], ['providers', '프로바이더'], ['folders', '폴더'], ['multi', '여러 세션'], ['library', '스킬·플러그인'], ['archive', '보관함'], ['compact', '자동 압축'], ['usage', '사용량'], ['keys', '단축키']] as const
+const SECTIONS = [['look', '모양'], ['providers', '사용 CLI'], ['folders', '폴더'], ['multi', '여러 세션'], ['library', '스킬·플러그인'], ['archive', '보관함'], ['compact', '자동 압축'], ['usage', '사용량'], ['keys', '단축키']] as const
 export type Section = (typeof SECTIONS)[number][0]
 let lastSection: Section = 'look' // 다시 열면 보던 구획부터 보인다
 
@@ -81,7 +81,7 @@ export function Settings({ look, onLook, providers, onProviders, workspaces, onA
                       <span className="provider-name">{name}</span>
                       <span className="provider-kind" title={dir}>{dir}</span>
                       {providers.providers.length > 1 && (
-                        <select className="settings-select" aria-label={`${name}의 기본 프로바이더`} title="새 Claude 세션의 프로바이더" value={providers.folders[dir] ?? LOGIN_PROVIDER} onChange={(e) => onFolderProvider(dir, e.target.value)}>
+                        <select className="settings-select" aria-label={`${name}의 기본 사용 CLI`} title="이 폴더에서 새로 여는 Claude Code 세션의 연결" value={providers.folders[dir] ?? LOGIN_PROVIDER} onChange={(e) => onFolderProvider(dir, e.target.value)}>
                           {providers.providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                         </select>
                       )}
