@@ -1,9 +1,11 @@
 import { useState } from 'react'
+import type { MultiSettings } from '../../shared/multi'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
+import { formatCost, formatTokens, type Usage } from '../../shared/usage'
 import { CLAUDE, type AgentChoice, type OpenOptions, type Schedule, type SessionState } from '../../shared/types'
 import { FolderSchedules } from './Schedules'
 import { Gear } from './Settings'
-import { ago, LIST_PAGE, pinnedRows, rowsFor, type AppState, type Row } from './store'
+import { ago, attention, LIST_PAGE, pinnedRows, rowsFor, SORTS, sortRows, type AppState, type Found, type Row, type Sort } from './store'
 
 export const STATE_LABEL: Record<SessionState, string> = { running: '실행 중', requires_action: '응답 대기', idle: '대기', error: '오류' }
 
@@ -18,6 +20,8 @@ type Handlers = {
   onRemoveWorkspace: (dir: string) => void
   onFolderProvider: (dir: string, id: string) => void
   onShowSettings: () => void
+  onShowUsage: () => void
+  onSort: (sort: Sort) => void
   onFind: () => void
   onManage: (sessionId: string, title: string) => void // 이름 바꾸기·고정·보관·삭제 창
   onToggleFolder: (dir: string) => void
@@ -55,9 +59,22 @@ function RowLine({ dir, row, selected, agents, folder, onOpen, onSelect, onManag
   )
 }
 
-function Folder({ dir, rows, open, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, onManage, onToggleFolder, run }: { dir: string; rows: Row[]; open: boolean; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
+// 폴더와 상관없이 맨 위에 모아 보이는 세션(확인 필요, 작업 중, 고정). 줄마다 폴더 이름이 붙는다
+function Group({ name, found, selected, agents, onOpen, onSelect, onManage }: { name: string; found: Found[]; selected: string | null; agents: AgentChoice[] } & Pick<Handlers, 'onOpen' | 'onSelect' | 'onManage'>) {
+  if (!found.length) return null
+  return (
+    <section className="folder" aria-label={`${name} 세션`}>
+      <div className="folder-head"><span className="folder-name">{name}</span></div>
+      <ul className="rows">
+        {found.map(({ dir, row }) => <RowLine key={row.key ?? row.sessionId} dir={dir} row={row} selected={selected} agents={agents} folder={dir.split('/').filter(Boolean).at(-1)} onOpen={onOpen} onSelect={onSelect} onManage={onManage} />)}
+      </ul>
+    </section>
+  )
+}
+
+function Folder({ dir, rows, open, worktreeDefault, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, onManage, onToggleFolder, run }: { dir: string; rows: Row[]; open: boolean; worktreeDefault: boolean; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
   const [all, setAll] = useState(false)
-  const [worktree, setWorktree] = useState(false)
+  const [worktree, setWorktree] = useState(worktreeDefault)
   const options = worktree ? { worktree: true } : undefined
   const shown = all ? rows : rows.slice(0, LIST_PAGE)
   const name = dir.split('/').filter(Boolean).at(-1) ?? dir
@@ -105,37 +122,52 @@ function Folder({ dir, rows, open, selected, agents, providers, schedules, onOpe
   )
 }
 
+function Bars() {
+  return (
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+      <path d="M6 20v-6M12 20V5M18 20v-9" />
+    </svg>
+  )
+}
+
 export const LIST_MIN = 200
 export const LIST_MAX = 400
 const clampWidth = (w: number) => Math.round(Math.min(LIST_MAX, Math.max(LIST_MIN, w)))
 
-export function SessionList({ state, notice, agents, providers, pins, closed, width, onWidth, hidden, ...handlers }: { state: AppState; notice: string | null; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; width: number; onWidth: (width: number) => void; hidden: boolean } & Handlers) {
-  const pinned = pinnedRows(state, pins)
+export function SessionList({ state, notice, agents, providers, pins, closed, sort, multi, usage, width, onWidth, hidden, ...handlers }: { state: AppState; notice: string | null; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; onWidth: (width: number) => void; hidden: boolean } & Handlers) {
+  const { waiting, working } = multi.groups ? attention(state) : { waiting: [], working: [] }
+  const group = { selected: state.selected, agents, onOpen: handlers.onOpen, onSelect: handlers.onSelect, onManage: handlers.onManage }
   return (
     <nav className="list" aria-label="세션 목록" hidden={hidden}>
       {/* 창의 신호등 단추가 놓이는 자리. 여기를 잡고 창을 옮긴다 */}
       <div className="drag" />
       <button className="quiet find" onClick={handlers.onFind}>세션 찾기<kbd>⌘K</kbd></button>
+      <label className="list-sort">
+        정렬
+        <select value={sort} onChange={(e) => handlers.onSort(e.target.value as Sort)}>
+          {SORTS.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      </label>
       {/* 목록만 스크롤한다. 아래 줄은 늘 보인다 */}
       <div className="list-scroll">
         {notice && <p className="notice" role="alert">{notice}</p>}
         {state.workspaces.length === 0 && <p className="hint">폴더를 추가하면 그 폴더의 세션이 여기에 나옵니다.</p>}
-        {pinned.length > 0 && (
-          <section className="folder" aria-label="고정한 세션">
-            <div className="folder-head"><span className="folder-name">고정</span></div>
-            <ul className="rows">
-              {pinned.map(({ dir, row }) => <RowLine key={row.sessionId} dir={dir} row={row} selected={state.selected} agents={agents} folder={dir.split('/').filter(Boolean).at(-1)} onOpen={handlers.onOpen} onSelect={handlers.onSelect} onManage={handlers.onManage} />)}
-            </ul>
-          </section>
-        )}
+        {/* 상태 묶음의 세션은 잠깐 머물다 가므로 폴더에도 그대로 둔다 */}
+        <Group name="확인 필요" found={waiting} {...group} />
+        <Group name="작업 중" found={working} {...group} />
+        <Group name="고정" found={pinnedRows(state, pins)} {...group} />
         {state.workspaces.map((dir) => (
           // 고정한 세션은 위에 모아 보이므로 폴더에서는 뺀다
-          <Folder key={dir} dir={dir} rows={rowsFor(state, dir).filter((r) => !r.sessionId || !pins.includes(r.sessionId))} open={!closed.includes(dir)} selected={state.selected} agents={agents} providers={providers} schedules={state.schedules ?? []} {...handlers} />
+          <Folder key={`${dir}:${multi.worktree}`} dir={dir} rows={sortRows(rowsFor(state, dir).filter((r) => !r.sessionId || !pins.includes(r.sessionId)), sort)} open={!closed.includes(dir)} worktreeDefault={multi.worktree} selected={state.selected} agents={agents} providers={providers} schedules={state.schedules ?? []} {...handlers} />
         ))}
         <button className="quiet" onClick={handlers.onAddWorkspace}>+ 폴더 추가</button>
       </div>
-      {/* 프로바이더, 스킬·플러그인, 사용량 같은 것은 모두 설정 화면에 있다 */}
+      {/* 사용량은 합계만 여기 두고, 누르면 설정의 사용량 표가 열린다. 나머지는 모두 설정 화면에 있다 */}
       <div className="list-foot">
+        <button className="quiet" title={usage ? `오늘 ${formatTokens(usage.today.inputTokens + usage.today.outputTokens)} 토큰 · 이번 달 ${formatTokens(usage.month.inputTokens + usage.month.outputTokens)} 토큰 (추정)` : '폴더별, 프로바이더별 사용량'} onClick={handlers.onShowUsage}>
+          <Bars />사용량
+          {usage && <span className="foot-usage">오늘 {formatCost(usage.today.costUsd)} · 이번 달 {formatCost(usage.month.costUsd)}</span>}
+        </button>
         <button className="quiet" onClick={handlers.onShowSettings}><Gear />설정<kbd>⌘,</kbd></button>
       </div>
       {/* 목록과 대화 사이의 경계를 끌어 폭을 바꾼다. 글쇠로는 ← → */}

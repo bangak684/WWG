@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { SessionView } from '../../shared/types'
-import { ago, initialState, pinnedRows, reducer, rowsFor, titleOf, type AppState } from './store'
+import { ago, attention, initialState, pinnedRows, reducer, rowsFor, sortRows, staleSessions, titleOf, type AppState } from './store'
 import { toRepeat } from './Schedules'
 
 const view = (over: Partial<SessionView>): SessionView => ({
@@ -91,4 +91,43 @@ test('마지막 활동을 짧게 적는다', () => {
   expect(ago(0, 21 * 24 * 60 * MIN)).toBe('3주')
   expect(ago(0, 400 * 24 * 60 * MIN)).toBe('1년')
   expect(ago(5000, 1000)).toBe('방금') // 시계가 어긋나도 음수를 내지 않는다
+})
+
+const meta = (sessionId: string, title: string, lastModified: number) => ({ sessionId, dir: '/a', title, lastModified, agent: 'claude' })
+// /a에 지난 세션 셋(다 · 가 · 나, 최근 순)과 그중 '나'를 열어 실행 중인 상태
+function busyState(): AppState {
+  let s = reducer(initialState, { type: 'workspaces', dirs: ['/a'] })
+  s = reducer(s, { type: 'list', dir: '/a', sessions: [meta('s3', '다', 30), meta('s1', '가', 20), meta('s2', '나', 10)] })
+  s = reducer(s, { type: 'opened', view: view({ key: 'k2', sessionId: 's2', state: 'running' }) })
+  return reducer(s, { type: 'select', key: null })
+}
+
+test('목록을 이름순이나 상태순으로 늘어놓고, 최근 활동순은 받은 순서 그대로다', () => {
+  const rows = rowsFor(busyState(), '/a')
+  expect(sortRows(rows, 'recent').map((r) => r.title)).toEqual(['다', '가', '나'])
+  expect(sortRows(rows, 'name').map((r) => r.title)).toEqual(['가', '나', '다'])
+  // 실행 중인 것이 위로, 나머지는 최근 순 그대로
+  expect(sortRows(rows, 'state').map((r) => r.title)).toEqual(['나', '다', '가'])
+  expect(rows.map((r) => r.title)).toEqual(['다', '가', '나']) // 원래 배열은 건드리지 않는다
+})
+
+test('확인이 필요한 세션과 작업 중인 세션을 따로 모은다', () => {
+  let s = busyState()
+  expect(attention(s).working.map((f) => f.row.title)).toEqual(['나'])
+  expect(attention(s).waiting).toEqual([])
+  // 승인을 기다리면 "확인 필요"로 옮겨 가고, 보지 않는 사이 끝나도 거기에 남는다
+  s = reducer(s, { type: 'event', event: { type: 'patch', key: 'k2', patch: { state: 'requires_action' } } })
+  expect(attention(s)).toMatchObject({ waiting: [{ dir: '/a', row: { title: '나' } }], working: [] })
+  s = reducer(s, { type: 'event', event: { type: 'patch', key: 'k2', patch: { state: 'idle' } } })
+  expect(attention(s).waiting.map((f) => f.row.unread)).toEqual([true])
+  expect(attention(reducer(s, { type: 'select', key: 'k2' }))).toEqual({ waiting: [], working: [] })
+})
+
+test('자동 보관할 세션은 오래 쓰지 않았고, 열려 있지 않고, 고정하지 않은 것만이다', () => {
+  const DAY = 86_400_000
+  let s = reducer(initialState, { type: 'workspaces', dirs: ['/a'] })
+  s = reducer(s, { type: 'list', dir: '/a', sessions: [meta('new', '어제', 9 * DAY), meta('old', '오래됨', 1 * DAY), meta('pin', '고정', 1 * DAY), meta('open', '열림', 1 * DAY)] })
+  s = reducer(s, { type: 'opened', view: view({ key: 'k', sessionId: 'open' }) })
+  expect(staleSessions(s, ['pin'], 7, 10 * DAY)).toEqual(['old'])
+  expect(staleSessions(s, [], 30, 10 * DAY)).toEqual([])
 })

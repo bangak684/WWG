@@ -1,16 +1,18 @@
 import { expect, test } from 'vitest'
+import type { NotifyLevel } from '../shared/multi'
 import type { PendingRequest, WwgEvent } from '../shared/types'
 import { Notifier, requestBody, type Notice } from './notify'
 
 const KEY = 'k1'
 
-function setup(over: { focused?: boolean } = {}) {
+function setup(over: { focused?: boolean; level?: NotifyLevel } = {}) {
   const shown: Notice[] = []
   let focused = over.focused ?? false
   const notifier = new Notifier({
     isFocused: () => focused,
     show: (n) => shown.push(n),
     describe: (key) => (key === KEY ? { title: '목록 제목', dir: '/Users/me/n8n' } : null),
+    level: () => over.level ?? 'all',
   })
   const send = (...events: WwgEvent[]) => events.forEach((e) => notifier.observe(e))
   const state = (s: 'running' | 'requires_action' | 'idle' | 'error', key = KEY): WwgEvent => ({ type: 'patch', key, patch: { state: s } })
@@ -128,4 +130,13 @@ test('예약 실행으로 열린 세션도 끝나면 알리고, 예약 목록과
   expect(shown).toEqual([{ key: KEY, kind: 'done', title: '작업 완료 · n8n / 예약', body: '정리 끝' }])
   send({ type: 'gone', key: KEY })
   expect(() => send(state('idle'))).not.toThrow()
+})
+
+test('알림 수준을 "확인이 필요할 때만"으로 두면 끝났다는 알림은 빼고, 끄면 아무것도 알리지 않는다', () => {
+  const some = setup({ level: 'requests' })
+  some.send(some.state('running'), pending(bash), pending(), some.state('idle'))
+  expect(some.shown.map((n) => n.kind)).toEqual(['request'])
+  const none = setup({ level: 'off' })
+  none.send(none.state('running'), pending(bash), pending(), none.state('idle'))
+  expect(none.shown).toEqual([])
 })

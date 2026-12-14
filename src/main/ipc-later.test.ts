@@ -18,16 +18,18 @@ function setup(over: { busy?: boolean; dirty?: boolean; confirm?: boolean } = {}
   const confirm = vi.fn(async () => over.confirm ?? true)
   let saved = { maxTokens: 100_000 as number | null, idleMinutes: 60 as number | null }
   const compact = { get: () => saved, set: vi.fn((next: typeof saved) => { saved = next }) }
+  let multiSaved: unknown = { notify: 'all', groups: true, worktree: false, archiveDays: null }
+  const multi = { get: () => multiSaved as never, set: vi.fn((next: unknown) => { multiSaved = next }) }
   const setLook = vi.fn()
   const ask = vi.fn(async (_message: string, _yes: string) => over.confirm ?? true)
   const openPath = vi.fn(async (_dir: string) => '')
-  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: manager as never, worktrees, scheduler: scheduler as never, agents: ['claude'], getWorkspaces: () => ['/a'], git, confirm, ask, compact, setLook, openPath })
+  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: manager as never, worktrees, scheduler: scheduler as never, agents: ['claude'], getWorkspaces: () => ['/a'], git, confirm, ask, compact, multi, setLook, openPath })
   const call = (channel: string, ...args: unknown[]) => handlers.get(`wwg:${channel}`)!(...args)
-  return { call, handlers, manager, worktrees, scheduler, git, confirm, ask, compact, setLook, openPath }
+  return { call, handlers, manager, worktrees, scheduler, git, confirm, ask, compact, multi, setLook, openPath }
 }
 
 test('채널 목록', () => {
-  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'archiveSession', 'archived', 'compactSettings', 'deleteSession', 'fork', 'mergeWorktree', 'openWorkspace', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'rewindFiles', 'runScheduleNow', 'schedules', 'setCompactSettings', 'setLook', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
+  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'archiveSession', 'archived', 'compactSettings', 'deleteSession', 'fork', 'mergeWorktree', 'multiSettings', 'openWorkspace', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'rewindFiles', 'runScheduleNow', 'schedules', 'setCompactSettings', 'setLook', 'setMultiSettings', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
 })
 
 test('WWG가 만든 워크트리만, 도는 세션이 없을 때만 지운다', async () => {
@@ -145,4 +147,15 @@ test('Finder에서는 등록한 폴더만 연다', async () => {
   expect(t.openPath).toHaveBeenCalledWith('/a')
   t.openPath.mockResolvedValueOnce('폴더가 없습니다')
   await expect(t.call('openWorkspace', '/a')).rejects.toThrow('폴더가 없습니다')
+})
+
+test('여러 세션 설정은 모양이 맞을 때만 바꾸고, 모르는 값은 버린다', async () => {
+  const t = setup()
+  expect(await t.call('multiSettings')).toEqual({ notify: 'all', groups: true, worktree: false, archiveDays: null })
+  await expect(t.call('setMultiSettings', { notify: 'loud', groups: true, worktree: false, archiveDays: null })).rejects.toThrow('잘못된 요청')
+  await expect(t.call('setMultiSettings', null)).rejects.toThrow('잘못된 요청')
+  expect(t.multi.set).not.toHaveBeenCalled()
+  const next = { notify: 'requests', groups: false, worktree: true, archiveDays: 14 }
+  expect(await t.call('setMultiSettings', { ...next, extra: 1 })).toEqual(next)
+  expect(await t.call('multiSettings')).toEqual(next)
 })

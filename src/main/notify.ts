@@ -1,4 +1,5 @@
 import { basename } from 'node:path'
+import { notifies, type NotifyLevel } from '../shared/multi'
 import type { PendingRequest, SessionState, WwgEvent } from '../shared/types'
 
 // 창을 보고 있지 않을 때 놓치면 안 되는 일을 macOS 알림으로 알린다.
@@ -11,6 +12,7 @@ type Deps = {
   isFocused: () => boolean // 창이 앞에 있고 포커스를 가졌는가. 그때는 화면에 이미 보이므로 알리지 않는다
   show: (notice: Notice) => void
   describe: (key: string) => { title: string; dir: string } | null // 알림 제목에 쓸 세션 이름과 폴더
+  level?: () => NotifyLevel // 설정에서 고른 알림 수준. 없으면 모두 알린다
 }
 
 const BODY_LIMIT = 120
@@ -97,7 +99,7 @@ export class Notifier {
   }
 
   private notify(key: string, kind: Notice['kind'], label: string, body: string): void {
-    if (!this.enabled || this.deps.isFocused()) return
+    if (!this.enabled || this.deps.isFocused() || !notifies(this.deps.level?.() ?? 'all', kind)) return
     const info = this.deps.describe(key)
     const name = this.sessions.get(key)?.title ?? info?.title ?? '세션'
     const folder = info ? basename(info.dir) : ''

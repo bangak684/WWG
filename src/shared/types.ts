@@ -3,6 +3,7 @@ import type { CompactSettings } from './compaction'
 import type { Look } from './themes'
 import type { ImageInput } from './attachments'
 import type { ProviderInput, ProviderState } from './providers'
+import type { MultiSettings } from './multi'
 import type { Usage, UsageReport } from './usage'
 
 export type SessionState = 'running' | 'requires_action' | 'idle' | 'error'
@@ -128,6 +129,8 @@ export interface WwgApi {
   setLook(look: Look): Promise<Look>
   compactSettings(): Promise<CompactSettings>
   setCompactSettings(settings: CompactSettings): Promise<CompactSettings> // 범위를 벗어나면 거절한다
+  multiSettings(): Promise<MultiSettings> // 알림 수준, 상태 묶음, 기본 워크트리, 자동 보관
+  setMultiSettings(settings: MultiSettings): Promise<MultiSettings>
   fork(key: string, entryId: string): Promise<{ view: SessionView; text: string }> // 그 글 앞까지의 대화로 새 세션을 연다. text는 입력창에 채울 글
   renameSession(sessionId: string, title: string): Promise<void>
   archiveSession(sessionId: string): Promise<void> // 목록에서 숨긴다. 14일 뒤 기록까지 지운다

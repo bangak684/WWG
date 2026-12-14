@@ -30,6 +30,11 @@ export function usageDelta(prev: Usage, next: Usage): Usage {
   return { costUsd: next.costUsd - prev.costUsd, inputTokens: Math.max(0, next.inputTokens - prev.inputTokens), outputTokens: Math.max(0, next.outputTokens - prev.outputTokens) }
 }
 
+// 왼쪽 목록에 한 줄로 보일 전체 합계
+export function totalOf(report: UsageReport): { today: Usage; month: Usage } {
+  return { today: report.folders.reduce((sum, r) => addUsage(sum, r.today), NO_USAGE), month: report.folders.reduce((sum, r) => addUsage(sum, r.month), NO_USAGE) }
+}
+
 const pad = (n: number) => String(n).padStart(2, '0')
 
 export function dayKey(ms: number): string {
