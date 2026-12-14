@@ -357,7 +357,7 @@ export function Chat({ view, opening, title, findAt, onCloseFind, list, onToggle
           <h1>{title}</h1>
           <p title={view.dir}>{view.dir}</p>
         </div>
-        {view.contextPercent !== null && <span className={view.contextPercent >= 80 ? 'chat-context chat-context-high' : 'chat-context'} title="컨텍스트 사용량. 길어지면 설정의 자동 압축이 줄입니다">컨텍스트 {Math.round(view.contextPercent)}%</span>}
+        {view.contextPercent !== null && <span className={view.contextPercent >= 80 ? 'chat-context chat-context-high' : 'chat-context'} title={view.agent === CLAUDE ? '컨텍스트 사용량. 길어지면 설정의 자동 압축이 줄입니다' : 'CLI가 알려 준 컨텍스트 사용량'}>컨텍스트 {Math.round(view.contextPercent)}%</span>}
         <span className="chat-state">
           <StateDot state={view.state} />
           <span aria-hidden="true">{view.compacting ? '압축 중' : STATE_LABEL[view.state]}</span>

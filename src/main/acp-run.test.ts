@@ -7,6 +7,7 @@ import type { GitInfo, SessionView, WwgEvent } from '../shared/types'
 import { acpSdk } from './acp'
 import { createSessionIndex, type AgentDef } from './agents'
 import { SessionManager, type Sdk } from './sessions'
+import { createUsageStore } from './usage'
 
 // 가짜 ACP 에이전트를 실제 자식 프로세스로 띄워, 세션 관리부터 끝까지 지나가 본다
 const FAKE = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
@@ -23,16 +24,18 @@ function setup(def: Partial<AgentDef> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'wwg-acp-'))
   dirs.push(dir)
   const index = createSessionIndex(join(dir, 'agent-sessions.json'))
+  const usage = createUsageStore(join(dir, 'usage.json'))
   const events: WwgEvent[] = []
   const manager = new SessionManager({
     sdk: {} as Sdk,
+    usage,
     agents: { fake: acpSdk({ id: 'fake', name: '가짜', command: process.execPath, args: [FAKE], ...def }, index) },
     env: Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined)),
     emit: (e) => events.push(e),
     readGit: vi.fn(async () => NO_GIT),
   })
   managers.push(manager)
-  return { dir, manager, index, events }
+  return { dir, manager, index, events, usage }
 }
 
 const lines = (view: SessionView) => view.entries.map((e) => (e.kind === 'tool' ? `${e.name}: ${e.result ?? '…'}` : `${e.kind}: ${e.text}`))
@@ -47,10 +50,57 @@ test('새 세션에서 대화하고, 권한은 이번 한 번만 허용하고, �
   manager.answer(view.key, view.pending[0].id, { kind: 'allow' })
   await vi.waitFor(() => expect(view.state).toBe('idle'))
   expect(view.sessionId).toBe('fake-1')
+  expect(view.usage).toBeNull()
+  expect(view.contextPercent).toBeNull()
   // 되울려 온 사용자 글은 다시 그리지 않는다
   expect(lines(view)).toEqual(['user: a.txt를 고쳐줘', 'assistant: 고치겠습니다.', 'Edit: 고름: once'])
   expect(index.list('fake', dir)).toMatchObject([{ sessionId: 'fake-1', title: 'a.txt를 고쳐줘' }])
   expect((await manager.list(dir)).map((m) => [m.agent, m.sessionId])).toEqual([['fake', 'fake-1']])
+})
+
+test('ACP의 차례별 토큰과 누적 비용을 사용 CLI별로 한 번씩 세고 컨텍스트를 표시한다', async () => {
+  const { dir, manager, usage } = setup()
+  const view = await manager.open(dir, null, 'fake')
+  for (const turn of [1, 2]) {
+    await manager.send(view.key, '사용량')
+    const total = { costUsd: 0.25 * turn, inputTokens: 11293 * turn, outputTokens: 5 * turn }
+    await vi.waitFor(() => expect(view.usage).toEqual(total))
+    expect(view.contextPercent).toBeCloseTo(5.649)
+    expect(usage.report(Date.now()).providers).toEqual([{ id: 'fake', today: total, month: total }])
+  }
+  await manager.send(view.key, '죽어')
+  await vi.waitFor(() => expect(view.state).toBe('error'))
+  await manager.send(view.key, '사용량')
+  await vi.waitFor(() => expect(view.usage?.inputTokens).toBe(33879))
+  expect(usage.report(Date.now()).providers[0].today).toEqual({ costUsd: 0.75, inputTokens: 33879, outputTokens: 15 })
+})
+
+test('ACP를 다시 띄워도 금액 미제공과 무료를 구별하고 새 토큰만 더한다', async () => {
+  const { dir, manager, usage } = setup()
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, '토큰만')
+  await vi.waitFor(() => expect(view.usage).toEqual({ costUsd: null, inputTokens: 23, outputTokens: 2 }))
+  for (const [prompt, inputTokens, outputTokens] of [['무료', 33, 3], ['사용량', 11326, 8]] as const) {
+    await manager.send(view.key, '죽어')
+    await vi.waitFor(() => expect(view.state).toBe('error'))
+    await manager.send(view.key, prompt)
+    const total = { costUsd: prompt === '무료' ? 0 : 0.25, inputTokens, outputTokens }
+    await vi.waitFor(() => expect(view.usage).toEqual(total))
+    expect(usage.report(Date.now()).folders).toEqual([{ id: dir, today: total, month: total }])
+  }
+})
+
+test('저장된 사용량이 없는 ACP 세션은 이어 한 첫 차례의 토큰부터 합산한다', async () => {
+  const { dir, manager, index, usage } = setup()
+  index.touch({ agent: 'fake', sessionId: 'fake-1', dir, title: '지난 질문', lastModified: Date.now() })
+  await manager.list(dir)
+  const view = await manager.open(dir, 'fake-1')
+  await manager.send(view.key, '사용량')
+  await vi.waitFor(() => expect(view.usage?.inputTokens).toBe(11293))
+  expect(usage.report(Date.now()).providers[0]?.today).toEqual({ costUsd: null, inputTokens: 11293, outputTokens: 5 })
+  await manager.send(view.key, '사용량')
+  await vi.waitFor(() => expect(view.usage?.inputTokens).toBe(22586))
+  expect(usage.report(Date.now()).providers[0]?.today).toEqual({ costUsd: 0.25, inputTokens: 22586, outputTokens: 10 })
 })
 
 test('에이전트가 알려 준 모델 목록을 보이고, 고르면 에이전트에 전한다', async () => {

@@ -16,6 +16,36 @@ function run(updates: unknown[], live = true) {
 
 const chunk = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
 
+test('ACP 결과는 모델별로 캐시 읽기와 쓰기를 누적하고 USD 비용은 마지막 값만 쓴다', () => {
+  const messages: SDKMessage[] = []
+  const tr = createTranslator((m) => messages.push(m), () => true)
+  const usage = { inputTokens: 10, outputTokens: 4, cachedReadTokens: 3, cachedWriteTokens: 2, totalTokens: 19 }
+  tr.update({ sessionUpdate: 'usage_update', cost: { currency: 'USD', amount: 0 } })
+  tr.result({ usage }, 'a')
+  tr.update({ sessionUpdate: 'usage_update', cost: { currency: 'USD', amount: 0.1 } })
+  tr.update({ sessionUpdate: 'usage_update', cost: { currency: 'USD', amount: 0.3 } })
+  tr.result({ usage }, 'a')
+  tr.result({ usage: { outputTokens: 1 } }, 'b')
+  expect(messages[0]).toMatchObject({ type: 'result', total_cost_usd: 0, modelUsage: { a: { inputTokens: 10, outputTokens: 4, cacheReadInputTokens: 3, cacheCreationInputTokens: 2 } } })
+  expect(messages[1]).toMatchObject({ total_cost_usd: 0.3 })
+  expect(messages[2]).toMatchObject({ modelUsage: {
+    a: { inputTokens: 20, outputTokens: 8, cacheReadInputTokens: 6, cacheCreationInputTokens: 4 },
+    b: { inputTokens: 0, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+  } })
+})
+
+test('USD가 아닌 비용과 잘못된 사용량은 무시하고 컨텍스트는 따로 읽는다', async () => {
+  const messages: SDKMessage[] = []
+  const tr = createTranslator((m) => messages.push(m), () => true)
+  tr.update({ sessionUpdate: 'usage_update', used: 1, size: 0, cost: { currency: 'USD', amount: NaN } })
+  await expect(tr.getContextUsage()).rejects.toThrow()
+  tr.update({ sessionUpdate: 'usage_update', used: 50, size: 200, cost: { currency: 'EUR', amount: 1 } })
+  tr.result({ usage: { inputTokens: -5, outputTokens: '3' } }, 'a')
+  expect(messages[0]).not.toHaveProperty('total_cost_usd')
+  expect(messages[0]).not.toHaveProperty('modelUsage')
+  await expect(tr.getContextUsage()).resolves.toMatchObject({ percentage: 25, totalTokens: 50, maxTokens: 200 })
+})
+
 test('ACP 알림이 글·도구·결과 항목이 된다', () => {
   const { messages, entries } = run([
     chunk('파일을 '),

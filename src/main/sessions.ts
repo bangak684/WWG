@@ -7,7 +7,7 @@ import { compactNote, compactReason, idleLong, type CompactReason, type CompactS
 import { applyOps, toOps, type RawMessage } from '../shared/entries'
 import { deriveState, summarize } from '../shared/summarize'
 import { applyTaskMessage } from '../shared/tasks'
-import { usageOfResult } from '../shared/usage'
+import { usageOfResult, type Usage } from '../shared/usage'
 import { LOGIN_PROVIDER } from '../shared/providers'
 import { CLAUDE, type Entry, type EntryOp, type GitInfo, type ModelChoice, type OpenOptions, type PermissionModeChoice, type RequestAnswer, type SessionMeta, type SessionView, type WorktreeRef, type WwgEvent } from '../shared/types'
 import { createRuleStore, type RuleStore } from './allow-rules'
@@ -20,7 +20,9 @@ import type { ArchiveStore } from './archive'
 import type { WorktreeRecord } from './worktrees'
 
 // 세션 관리가 실제로 쓰는 만큼만 적는다. Claude SDK가 그대로 맞고, ACP 에이전트는 acp.ts의 어댑터가 이 모양을 만든다
-export type AgentRun = AsyncIterable<SDKMessage> & Pick<Query, 'interrupt' | 'supportedModels' | 'setModel' | 'setPermissionMode' | 'getContextUsage' | 'close'> & Partial<Pick<Query, 'applyFlagSettings' | 'rewindFiles'>>
+export type AgentRun = AsyncIterable<SDKMessage> & Pick<Query, 'interrupt' | 'supportedModels' | 'setModel' | 'setPermissionMode' | 'close'> & Partial<Pick<Query, 'applyFlagSettings' | 'rewindFiles'>> & {
+  getContextUsage(): Promise<{ percentage: number; totalTokens: number }>
+}
 export type Sdk = {
   query: (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => AgentRun
   listSessions: (options: { dir: string; limit: number; includeWorktrees: boolean }) => Promise<Array<{ sessionId: string; summary?: string; firstPrompt?: string; lastModified: number }>>
@@ -53,7 +55,7 @@ type Patch = Partial<Omit<SessionView, 'key' | 'entries'>>
 // replaying: ACP 에이전트는 이어 할 때 session/load로 지난 대화를 처음부터 다시 보낸다. 이미 화면에 있는 대화면 init이 올 때까지 버린다
 // fresh: 이어 하기가 아니라 새로 시작한 실행. 사용량의 첫 누적값을 그대로 세도 되는지 가른다
 // owed: 보냈지만 아직 결과가 오지 않은 글의 수
-type Run = { query: AgentRun; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests; replaying: boolean; fresh: boolean; owed: number }
+type Run = { query: AgentRun; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests; replaying: boolean; fresh: boolean; owed: number; acpBase?: Usage }
 type Session = {
   view: SessionView
   run: Run | null // 실행 중인 SDK 프로세스. Claude는 첫 전송 때, ACP 에이전트의 지난 세션은 열 때 띄운다
@@ -573,6 +575,7 @@ export class SessionManager {
     // 프로세스가 죽은 뒤 다시 띄우는 경우다. 처음 열 때(load)는 대화가 비어 있어서 다시 받은 기록을 그대로 쓴다
     const replaying = s.view.agent !== CLAUDE && options.resume !== undefined && s.view.entries.length > 0
     const run: Run = { query: this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options }), queue, pending, replaying, fresh: options.resume === undefined, owed: 0 }
+    if (s.view.agent !== CLAUDE && s.view.usage) run.acpBase = s.view.usage
     s.run = run
     s.started = true
     void this.pump(s, run)
@@ -726,10 +729,17 @@ export class SessionManager {
   private recordUsage(s: Session, run: Run, msg: { total_cost_usd?: unknown; modelUsage?: unknown }): void {
     const total = usageOfResult(msg)
     if (!total) return
+    // ACP 토큰은 프로세스마다 0부터 세므로 첫 차례가 이전 합계보다 커도 이어 붙인다
+    if (run.acpBase) {
+      total.inputTokens += run.acpBase.inputTokens
+      total.outputTokens += run.acpBase.outputTokens
+      total.costUsd ??= run.acpBase.costUsd
+    }
     this.patch(s, { usage: total })
     if (!s.view.sessionId) return
     try {
-      this.deps.usage?.record({ sessionId: s.view.sessionId, workspace: s.view.workspace ?? s.view.dir, provider: s.view.provider ?? s.view.agent, total, fresh: run.fresh, now: (this.deps.now ?? Date.now)() })
+      const fresh = !run.fresh && s.view.agent !== CLAUDE ? 'tokens' : run.fresh
+      this.deps.usage?.record({ sessionId: s.view.sessionId, workspace: s.view.workspace ?? s.view.dir, provider: s.view.provider ?? s.view.agent, total, fresh, now: (this.deps.now ?? Date.now)() })
     } catch (err) {
       console.error('WWG: 사용량 저장 실패', err) // 합계에 빠질 뿐 대화는 계속한다
     }

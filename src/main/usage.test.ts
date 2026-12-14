@@ -6,7 +6,23 @@ import { createUsageStore } from './usage'
 
 const file = () => join(mkdtempSync(join(tmpdir(), 'wwg-usage-')), 'usage.json')
 const at = (month: number, day: number, hour = 12) => new Date(2026, month - 1, day, hour).getTime()
-const u = (costUsd: number, inputTokens = 0, outputTokens = 0) => ({ costUsd, inputTokens, outputTokens })
+const u = (costUsd: number | null, inputTokens = 0, outputTokens = 0) => ({ costUsd, inputTokens, outputTokens })
+
+test('금액 없는 사용량도 저장하고 폴더 합계에는 알려진 금액만 더한다', () => {
+  const f = file()
+  const store = createUsageStore(f)
+  const record = { sessionId: 's', workspace: '/w', provider: 'codex', fresh: true, now: at(12, 3) }
+  store.record({ ...record, total: u(null, 100, 5) })
+  store.record({ ...record, total: u(null, 120, 6) })
+  store.record({ ...record, total: u(null, 120, 6) })
+  const saved = createUsageStore(f)
+  expect(saved.of('s')).toEqual(u(null, 120, 6))
+  expect(saved.report(record.now).folders[0].today).toEqual(u(null, 120, 6))
+  saved.record({ ...record, sessionId: 's2', provider: 'login', total: u(1, 10, 1) })
+  const report = saved.report(record.now)
+  expect(report.folders[0].today).toEqual(u(1, 130, 7))
+  expect(report.providers.find((r) => r.id === 'codex')?.month).toEqual(u(null, 120, 6))
+})
 
 test('세션의 누적값에서 늘어난 만큼만 그날의 폴더·프로바이더에 더한다', () => {
   const store = createUsageStore(file())
