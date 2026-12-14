@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { Entry } from '../../shared/types'
-import { editDraft, draftAfterSend, initialDraft, buildAnswers, clip, elapsed, errorText, findIn, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary, type ThreadItem } from './chatLogic'
+import { workOpen, readingRange, threadStart, restoreTop, matchIndex, requestJump, sendAnswer, editDraft, draftAfterSend, initialDraft, buildAnswers, clip, elapsed, errorText, findIn, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary, type ThreadItem } from './chatLogic'
 
 test('Enter만 전송한다. 한글 조합 중과 Shift+Enter는 전송하지 않는다', () => {
   expect(shouldSend({ key: 'Enter', shiftKey: false, isComposing: false })).toBe(true)
@@ -153,4 +153,70 @@ test('보내는 동안 원문을 지웠다가 다시 쓴 글은 내용이 같아
   expect(draftAfterSend(retyped, sent, true).text).toBe('다시')
   const appended = editDraft({ ...sent, sending: true }, '다시 다음')
   expect(draftAfterSend(appended, sent, true).text).toBe(' 다음')
+})
+
+test('처음에는 최근 200개만 보이고 읽는 중에는 새 항목이 와도 시작 ID를 지킨다', () => {
+  const entries = Array.from({ length: 401 }, (_, i) => say(String(i)))
+  expect(threadStart(entries)).toBe(201)
+  expect(threadStart([...entries, say('새 글')], '201')).toBe(201)
+  expect(threadStart(entries, '201', true)).toBe(1)
+  expect(threadStart(entries, '1', true)).toBe(0)
+  expect(threadStart(entries, '사라짐')).toBe(201)
+  expect(threadStart([])).toBe(0)
+})
+
+test('앞에 대화를 추가하거나 세션에 돌아오면 항목 안의 상대 위치를 복원한다', () => {
+  expect(restoreTop(100, 380, -20)).toBe(500)
+  expect(restoreTop(0, 480, -20)).toBe(500)
+  expect(restoreTop(500, -20, -20)).toBe(500)
+})
+
+test('펼친 대화의 찾기 결과가 바뀌어도 같은 글과 위치를 유지한다', () => {
+  const node = {}
+  const hit = { node, offset: 7 }
+  expect(matchIndex([{ node, offset: 1 }, { node: {}, offset: 7 }, hit], hit, 0)).toBe(2)
+  expect(matchIndex([hit, hit], { node: {}, offset: 0 }, 1)).toBe(1)
+  expect(matchIndex([hit], undefined, 3)).toBe(0)
+  expect(matchIndex([], hit, 1)).toBe(0)
+})
+
+test('화면 밖 질문과 승인으로 이동하고 보이는 요청에는 이동 단추를 숨긴다', () => {
+  const q = { id: 'q', kind: 'question' as const, top: 410, bottom: 500 }
+  const a = { id: 'a', kind: 'permission' as const, top: 520, bottom: 620 }
+  expect(requestJump([q], 100, 400)).toEqual({ id: 'q', label: '질문 1건 보기 ↓' })
+  expect(requestJump([q, a], 100, 400)).toEqual({ id: 'q', label: '응답 2건 보기 ↓' })
+  expect(requestJump([q, a], 400, 510)).toEqual({ id: 'a', label: '승인 요청 보기 ↓' })
+  expect(requestJump([q, a], 510, 700)).toEqual({ id: 'q', label: '질문 1건 보기 ↑' })
+  expect(requestJump([q], 400, 510)).toBeNull()
+})
+
+test('같은 세션과 카드의 중복 응답만 막고 실패 뒤에는 다시 보낸다', async () => {
+  let calls = 0
+  const send = async () => { calls++ }
+  const first = sendAnswer('s', 'r', send)
+  expect(sendAnswer('s', 'r', send)).toBeNull()
+  await sendAnswer('다른 세션', 'r', send)
+  await first
+  expect(calls).toBe(2)
+  await expect(sendAnswer('s', 'r', async () => { throw new Error('실패') })).rejects.toThrow('실패')
+  await sendAnswer('s', 'r', send)
+  expect(calls).toBe(3)
+})
+
+test('아래로 돌아가면 최근 범위를 따라가고 직접 펼친 앞부분은 유지한다', () => {
+  expect(readingRange('첫 글', false, false)).toEqual({ first: undefined, away: false })
+  expect(readingRange('첫 글', true, false)).toEqual({ first: '첫 글', away: true })
+  expect(readingRange('첫 글', false, true)).toEqual({ first: '첫 글', away: false })
+})
+
+test('읽던 작업 기록이 접히면 다음 글로 건너뛰지 않고 묶음의 머리를 보인다', () => {
+  expect(restoreTop(0, 600, -200, 36)).toBe(600)
+  expect(restoreTop(0, 600, -200, 500)).toBe(800)
+})
+
+test('펼친 작업 기록은 앞쪽 항목이 같은 묶음에 들어와도 유지하고 실행이 끝나면 자동으로 접는다', () => {
+  const entries = [say('앞'), tool('기존'), tool('뒤')]
+  expect(workOpen(entries, false, new Set(['기존']))).toBe(true)
+  expect(workOpen(entries, true, new Set())).toBe(true)
+  expect(workOpen(entries, false, new Set())).toBe(false)
 })

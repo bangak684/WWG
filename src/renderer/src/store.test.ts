@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { SessionMeta, SessionView } from '../../shared/types'
-import { forkId, openId, activeSessions, initialState, progressLabel, reducer, rowsFor, showActivePanel, titleOf, type AppState } from './store'
+import { revealFolder, addNotice, resultNotice, requestLabel, folderLimit, forkId, openId, activeSessions, initialState, progressLabel, reducer, rowsFor, showActivePanel, titleOf, type AppState } from './store'
 
 const view = (over: Partial<SessionView> = {}): SessionView => ({
   key: 'k1', sessionId: null, agent: 'claude', dir: '/a', title: '제목', state: 'idle', entries: [], streamingText: '',
@@ -150,4 +150,58 @@ test('갈라내기 실패는 원래 세션의 해당 글에서만 다시 시도�
   expect(s.opening[forkId('k1', '다른 글')]).toBeUndefined()
   expect(s.opening[forkId('k2', '글')]).toBeUndefined()
   expect(reducer(s, { type: 'opening', id }).opening[id]).toBe(true)
+})
+
+test('공통 알림은 같은 종류를 한 건으로 묶고 다른 결과가 와도 오류를 남긴다', () => {
+  const error = { kind: 'error' as const, text: '실패' }
+  const success = { kind: 'success' as const, text: '완료' }
+  const next = addNotice([error], success)
+  expect(next).toEqual([success, error])
+  expect(addNotice(next, { ...success, text: '새 결과' })).toEqual([{ ...success, text: '새 결과' }, error])
+  expect(addNotice(next, null)).toBe(next)
+})
+
+test('작업 취소는 알리지 않고 바뀐 파일 없음과 성공을 구별한다', () => {
+  expect(resultNotice(null)).toBeNull()
+  expect(resultNotice('그 뒤로 바뀐 파일이 없습니다.')).toMatchObject({ kind: 'info' })
+  expect(resultNotice('파일 1개를 되돌렸습니다.')).toEqual({ kind: 'success', text: '파일 1개를 되돌렸습니다.' })
+})
+
+test('승인·질문·여러 요청을 구별하고 요청 정보가 늦으면 응답 대기로 표시한다', () => {
+  const a = { kind: 'permission' as const, id: 'a', toolName: 'Read', input: {} }
+  const q = { kind: 'question' as const, id: 'q', questions: [] }
+  const waiting = view({ state: 'requires_action' })
+  expect(requestLabel(waiting)).toBe('응답 대기')
+  expect(requestLabel(view())).toBeNull()
+  expect(requestLabel({ ...waiting, pending: [a] })).toBe('승인')
+  expect(requestLabel({ ...waiting, pending: [q] })).toBe('질문')
+  expect(requestLabel({ ...waiting, pending: [a, q, { ...q, id: 'q2' }] })).toBe('응답 3건')
+  const row = rowsFor(withViews(view({ state: 'running', pending: [q] })), '/a')[0]
+  expect(row).toMatchObject({ needsAnswer: true, badge: '질문' })
+})
+
+test('읽지 않은 오류는 오류 배지와 새 결과 표시를 함께 남긴다', () => {
+  const s = withViews(view({ state: 'running' }), view({ key: 'k2' }))
+  const failed = reducer(s, { type: 'event', event: { type: 'patch', key: 'k1', patch: { state: 'error' } } })
+  expect(rowsFor(failed, '/a')[1]).toMatchObject({ unread: true, badge: '오류', needsAnswer: false })
+})
+
+test('폴더는 선택하거나 여는 행까지 20개씩 늘리고 이미 펼친 범위를 줄이지 않는다', () => {
+  const sessions = Array.from({ length: 61 }, (_, i) => meta(String(i + 1)))
+  const s = reducer(withViews(view({ sessionId: '21' })), { type: 'list', dir: '/a', sessions })
+  const rows = rowsFor(s, '/a')
+  expect(folderLimit(rows, 20, null, null)).toBe(20)
+  expect(folderLimit(rows, 20, s.selected, null)).toBe(40)
+  expect(folderLimit(rows, 20, s.selected, openId('/a', '60'))).toBe(60)
+  expect(folderLimit(rows, 60, s.selected, null)).toBe(60)
+  expect(folderLimit(rows, 20, null, openId('/a', '20'))).toBe(20)
+  expect(folderLimit(rows, 20, null, openId('/a', null))).toBe(20)
+})
+
+test('검색에서 고른 폴더만 열고 고정 세션이나 이미 열린 폴더는 그대로 둔다', () => {
+  const closed = ['/a', '/b']
+  const row = rowsFor(withViews(view({ sessionId: 's' })), '/a')[0]
+  expect(revealFolder(closed, [], { dir: '/a', row })).toEqual(['/b'])
+  expect(revealFolder(closed, ['s'], { dir: '/a', row })).toBe(closed)
+  expect(revealFolder(closed, [], { dir: '/c', row })).toBe(closed)
 })

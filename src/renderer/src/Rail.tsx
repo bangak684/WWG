@@ -15,7 +15,7 @@ const FILE_LIMIT = 50
 // SDK의 모델 목록은 별칭('opus', 'claude-…[1m]')이고 세션이 알려 주는 모델은 풀린 이름이라 느슨하게 맞춘다
 const findModel = (models: ModelChoice[], model: string | null) => models.find((m) => m.value === model || m.value.replace(/\[.*\]$/, '') === model)
 
-function Info({ view, agents, providers, onNotice }: { view: SessionView; agents: AgentChoice[]; providers: ProviderView[]; onNotice: (text: string) => void }) {
+function Info({ view, agents, providers, onResult }: { view: SessionView; agents: AgentChoice[]; providers: ProviderView[]; onResult: (work: () => Promise<string | null>) => void }) {
   const [models, setModels] = useState<ModelChoice[]>([])
   const [error, setError] = useState<string | null>(null)
   // 모델 목록은 사용 CLI마다 다르다. CLI나 모델이 바뀔 때와 묶음을 열 때 다시 읽는다. 늦게 온 예전 답은 버린다
@@ -77,9 +77,9 @@ function Info({ view, agents, providers, onNotice }: { view: SessionView; agents
               <span title={view.worktree.path}>{view.worktree.path.split('/').at(-1)}</span>
               {/* 지우면 이 세션은 닫힌다. 변경이 남아 있으면 메인 프로세스가 한 번 더 묻는다 */}
               {/* 합치기와 푸시는 메인 프로세스가 확인 창으로 묻고 나서 한다 */}
-              <button className="quiet" disabled={busy} title="이 브랜치를 원래 폴더의 브랜치에 합친다" onClick={() => change(window.wwg.mergeWorktree(view.key).then((text) => { if (text) onNotice(text) }))}>합치기</button>
-              <button className="quiet" disabled={busy} title="이 브랜치를 원격 저장소에 보낸다" onClick={() => change(window.wwg.pushWorktree(view.key).then((text) => { if (text) onNotice(text) }))}>푸시</button>
-              <button className="quiet" disabled={busy} title="워크트리를 지운다. 병합되지 않은 브랜치는 남긴다" onClick={() => change(window.wwg.removeWorktree(view.key).then((text) => { if (text) onNotice(text) }))}>정리</button>
+              <button className="quiet" disabled={busy} title="이 브랜치를 원래 폴더의 브랜치에 합친다" onClick={() => onResult(() => window.wwg.mergeWorktree(view.key))}>합치기</button>
+              <button className="quiet" disabled={busy} title="이 브랜치를 원격 저장소에 보낸다" onClick={() => onResult(() => window.wwg.pushWorktree(view.key))}>푸시</button>
+              <button className="quiet" disabled={busy} title="워크트리를 지운다. 병합되지 않은 브랜치는 남긴다" onClick={() => onResult(() => window.wwg.removeWorktree(view.key))}>정리</button>
             </dd>
           </>
         )}
@@ -178,7 +178,7 @@ function FileBody({ sessionKey, path, git }: { sessionKey: string; path: string;
   return <div className="diff-body"><DiffLines {...useDiff(sessionKey, path, git)} /></div>
 }
 
-export function Rail({ view, agents, providers, mode, onMode, onNotice }: { view: SessionView | null; agents: AgentChoice[]; providers: ProviderView[]; mode: RailMode; onMode: (mode: RailMode) => void; onNotice: (text: string) => void }) {
+export function Rail({ view, agents, providers, mode, onMode, onResult }: { view: SessionView | null; agents: AgentChoice[]; providers: ProviderView[]; mode: RailMode; onMode: (mode: RailMode) => void; onResult: (work: () => Promise<string | null>) => void }) {
   const [diffPath, setDiffPath] = useState<string | null>(null) // diff를 띄운 파일. 세션을 바꾸면 App이 Rail을 새로 만들어 닫힌다
   if (!view) return <div className="rail-summary" />
   const { goal, todos, todoDone, todoTotal } = view.summary
@@ -253,7 +253,7 @@ export function Rail({ view, agents, providers, mode, onMode, onNotice }: { view
 
       {diffPath !== null && <DiffView sessionKey={view.key} path={diffPath} git={view.git} onClose={() => setDiffPath(null)} />}
 
-      <Info view={view} agents={agents} providers={providers} onNotice={onNotice} />
+      <Info view={view} agents={agents} providers={providers} onResult={onResult} />
 
       <AllowRules view={view} />
 

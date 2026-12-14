@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import type { OpenOptions } from '../../shared/types'
 import { OpenError, STATE_LABEL, StateDot } from './SessionList'
 import { KEYS } from './shortcuts'
@@ -6,7 +7,7 @@ import { ago, openId, recentRows, type AppState } from './store'
 const nameOf = (dir: string) => dir.split('/').filter(Boolean).at(-1) ?? dir
 
 // 세션을 고르기 전의 시작 화면. 하던 일을 잇거나 새로 시작하는 가장 짧은 길을 보인다
-export function Home({ state, options, onOpen, onSelect, onAddWorkspace }: { state: AppState; options?: OpenOptions; onOpen: (dir: string, sessionId: string | null, agent?: string, options?: OpenOptions) => void; onSelect: (key: string) => void; onAddWorkspace: () => void }) {
+export function Home({ notice, state, options, onOpen, onSelect, onAddWorkspace }: { notice: ReactNode; state: AppState; options?: OpenOptions; onOpen: (dir: string, sessionId: string | null, agent?: string, options?: OpenOptions) => void; onSelect: (key: string) => void; onAddWorkspace: () => void }) {
   const recent = recentRows(state, 6)
   return (
     <main className="chat">
@@ -58,6 +59,7 @@ export function Home({ state, options, onOpen, onSelect, onAddWorkspace }: { sta
           {KEYS.slice(0, 4).map(([keys, does]) => <div key={keys}><dt><kbd>{keys}</kbd></dt><dd>{does}</dd></div>)}
         </dl>
       </div>
+      {notice}
     </main>
   )
 }

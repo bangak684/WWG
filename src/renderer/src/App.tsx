@@ -4,11 +4,12 @@ import { DEFAULT_MULTI, type MultiSettings } from '../../shared/multi'
 import type { AgentChoice, LibraryItem, OpenOptions, SessionView } from '../../shared/types'
 import { totalOf, type Usage } from '../../shared/usage'
 import { ActiveSessions } from './ActiveSessions'
-import { Chat, seedDraft } from './Chat'
+import { Chat, NoticeBar, seedDraft } from './Chat'
 import { errorText } from './chatLogic'
 import { Home } from './Home'
 import { Palette } from './Palette'
 import { Rail, type RailMode } from './Rail'
+import { focusRequest, requestCard } from './RequestCard'
 import { SessionList } from './SessionList'
 import { SessionSheet } from './SessionSheet'
 import { Settings, type Section } from './Settings'
@@ -16,11 +17,14 @@ import { applyLook, onSystemChange } from './applyLook'
 import type { Look } from '../../shared/themes'
 import { permissionTarget, repeatedPermissionKey, shortcutOf } from './shortcuts'
 import { useStored } from './stored'
-import { activeSessions, archivePreview, archiveResult, attention, forkId, initialState, newSessionTarget, openId, reducer, staleSessions, stepRow, titleOf, visibleRows, workspaceOf, type Sort } from './store'
+import { revealFolder, addNotice, resultNotice, type Notice, activeSessions, archivePreview, archiveResult, attention, forkId, initialState, newSessionTarget, openId, reducer, staleSessions, stepRow, titleOf, visibleRows, workspaceOf, type Found, type Sort } from './store'
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notices, setNotices] = useState<Notice[]>([])
+  const notify = useCallback((item: Notice | null) => setNotices((old) => addNotice(old, item)), [])
+  const dismiss = useCallback((item: Notice) => setNotices((old) => old.filter((n) => n !== item)), [])
+  const notice = notices[0] && <NoticeBar item={notices[0]} onClose={dismiss} />
   const [agents, setAgents] = useState<AgentChoice[]>([])
   const [providers, setProviders] = useState<ProviderState>({ providers: [], folders: {}, secretsAvailable: false })
   const [settingsAt, setSettingsAt] = useState<Section | 'last' | null>(null) // 설정 화면과 처음 보일 구획
@@ -48,16 +52,22 @@ export function App() {
   }, [picked, state.workspaces])
   const target = newSessionTarget(state, picked, worktree)
   const [findAt, setFindAt] = useState(0) // 대화 안 찾기를 연 때. 0이면 닫힘
+  const closeFind = useCallback(() => setFindAt(0), [])
   const latest = useRef(state)
   latest.current = state
 
-  // 실패한 요청은 목록 위에 한 줄로 알린다
-  const run = useCallback((work: Promise<unknown>) => {
-    setNotice(null)
-    work.catch((err) => setNotice(errorText(err)))
-  }, [])
-  const refreshList = useCallback((dir: string) => run(window.wwg.sessions(dir).then((sessions) => dispatch({ type: 'list', dir, sessions }))), [run])
-  const refreshUsage = useCallback(() => run(window.wwg.usage().then((report) => setUsage(totalOf(report)))), [run])
+  const run = useCallback((work: Promise<unknown>, retry?: () => void) => {
+    work.catch((err) => notify({ kind: 'error', text: errorText(err), retry }))
+  }, [notify])
+  const report = useCallback(function report(work: () => Promise<string | null>) {
+    run(work().then((text) => notify(resultNotice(text))), () => report(work))
+  }, [run, notify])
+  const refreshList = useCallback(function refreshList(dir: string) {
+    run(window.wwg.sessions(dir).then((sessions) => dispatch({ type: 'list', dir, sessions })), () => refreshList(dir))
+  }, [run])
+  const refreshUsage = useCallback(function refreshUsage() {
+    run(window.wwg.usage().then((report) => setUsage(totalOf(report))), refreshUsage)
+  }, [run])
   const setWorkspaces = useCallback((dirs: string[]) => {
     dispatch({ type: 'workspaces', dirs })
     dirs.forEach(refreshList)
@@ -118,7 +128,7 @@ export function App() {
   const toggleList = useCallback(() => setList((on) => !on), [setList])
   const toggle = (id: string) => (ids: string[]) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id])
 
-  const rewind = useCallback((key: string, entryId: string) => run(window.wwg.rewindFiles(key, entryId).then((text) => { if (text) setNotice(text) })), [run])
+  const rewind = useCallback((key: string, entryId: string) => report(() => window.wwg.rewindFiles(key, entryId)), [report])
   const fork = useCallback((key: string, entryId: string) => {
     requestOpen(forkId(key, entryId), async () => {
       const { view, text } = await window.wwg.fork(key, entryId)
@@ -127,6 +137,11 @@ export function App() {
       return view
     })
   }, [requestOpen, refreshList])
+
+  const pickSession = useCallback(({ dir, row }: Found) => {
+    if (row.key) dispatch({ type: 'select', key: row.key })
+    else open(dir, row.sessionId)
+  }, [open])
 
   // 단축키. 대화 상자가 떠 있을 때는 받지 않는다
   useEffect(() => {
@@ -148,8 +163,7 @@ export function App() {
         setFindAt(Date.now())
       } else if (shortcut.type === 'step') {
         const target = stepRow(visibleRows(s, pins, closed, sort), s.selected, shortcut.delta)
-        if (target?.row.key) dispatch({ type: 'select', key: target.row.key })
-        else if (target) open(target.dir, target.row.sessionId)
+        if (target) pickSession(target)
       }
       else if (shortcut.type === 'list') {
         if (view) toggleList() // 세션을 고르기 전에는 목록을 접지 않는다
@@ -164,17 +178,20 @@ export function App() {
         if (view && (view.state === 'running' || view.state === 'requires_action')) run(window.wwg.interrupt(view.key))
       } else {
         if (!view) return
-        const focused = document.activeElement?.closest<HTMLElement>('[data-permission]')?.dataset.permission
+        const focused = document.activeElement?.closest<HTMLElement>('[data-request]')?.dataset.request
         const request = permissionTarget(view.pending, focused)
-        if (!request) return
-        if (request.focus) document.querySelector<HTMLElement>('[data-permission]')?.focus()
-        else run(window.wwg.answer(view.key, request.id, { kind: shortcut.type === 'approve' ? 'allow' : 'deny' }))
+        if (!request) {
+          if (focused !== undefined) e.preventDefault()
+          return
+        }
+        if (request.focus) focusRequest(request.id)
+        else requestCard(request.id)?.querySelector<HTMLButtonElement>(`[data-answer="${shortcut.type}"]`)?.click()
       }
       e.preventDefault()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [run, open, toggleRail, toggleList, pins, closed, sort, picked, worktree])
+  }, [run, open, pickSession, toggleRail, toggleList, pins, closed, sort, picked, worktree])
 
   const view = state.selected ? (state.views[state.selected] ?? null) : null
   const select = (key: string) => dispatch({ type: 'select', key })
@@ -199,9 +216,11 @@ export function App() {
     Promise.allSettled(ids.map((id) => window.wwg.archiveSession(id))).then((results) => {
       const { saved, failed, error } = archiveResult(results)
       if (saved) latest.current.workspaces.forEach(refreshList)
-      setNotice(failed ? `자동 보관 ${saved}개 성공, ${failed}개 실패. ${error}` : `오래 쓰지 않은 세션 ${saved}개를 보관함으로 옮겼습니다.`)
+      notify(failed
+        ? { kind: 'error', text: `자동 보관 ${saved}개 성공, ${failed}개 실패. ${error}` }
+        : { kind: 'success', text: `오래 쓰지 않은 세션 ${saved}개를 보관함으로 옮겼습니다.` })
     })
-  }, [state.lists, multi.archiveDays, pins, refreshList])
+  }, [state.lists, multi.archiveDays, pins, refreshList, notify])
 
   // 왼쪽 목록과 설정 화면이 같이 쓴다
   const addWorkspace = () => run(window.wwg.addWorkspace().then(setWorkspaces))
@@ -212,7 +231,6 @@ export function App() {
     <div className={listOpen ? 'app' : 'app app-nolist'} style={{ gridTemplateColumns: `${listOpen ? `${listWidth}px ` : ''}minmax(0, 1fr)${rail ? (railMode === 'diff' ? ' clamp(380px, 42vw, 760px)' : ' 300px') : ''}` }}>
       <SessionList
         state={state}
-        notice={notice}
         agents={agents}
         providers={providers}
         onFolderProvider={folderProvider}
@@ -237,14 +255,20 @@ export function App() {
         onAddWorkspace={addWorkspace}
         onRemoveWorkspace={removeWorkspace}
       />
-      {!view && <Home state={state} onOpen={open} options={multi.worktree ? { worktree: true } : undefined} onSelect={select} onAddWorkspace={addWorkspace} />}
-      {view && <Chat view={view} opening={state.opening} title={titleOf(state, view)} findAt={findAt} onCloseFind={() => setFindAt(0)} list={listOpen} onToggleList={toggleList} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />}
+      {!view && <Home notice={!settingsAt && notice} state={state} onOpen={open} options={multi.worktree ? { worktree: true } : undefined} onSelect={select} onAddWorkspace={addWorkspace} />}
+      {view && <Chat notice={!settingsAt && notice} view={view} opening={state.opening} title={titleOf(state, view)} findAt={findAt} onCloseFind={closeFind} list={listOpen} onToggleList={toggleList} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />}
       <aside className="rail" aria-label="세션 요약" hidden={!rail}>
         {/* 세션을 바꾸면 모델 목록과 오류 표시를 새로 시작한다 */}
-        <Rail key={view?.key ?? ''} view={view} providers={providers.providers} agents={agents} mode={railMode} onMode={setRailMode} onNotice={setNotice} />
+        <Rail key={view?.key ?? ''} view={view} providers={providers.providers} agents={agents} mode={railMode} onMode={setRailMode} onResult={report} />
         <ActiveSessions state={state} onSelect={select} />
       </aside>
-      {showPalette && <Palette state={state} onPick={({ dir, row }) => (row.key ? select(row.key) : open(dir, row.sessionId))} onClose={() => setShowPalette(false)} />}
+      {showPalette && (
+        <Palette state={state} onPick={(found) => {
+          const next = revealFolder(closed, pins, found)
+          if (next !== closed) setClosed(next)
+          pickSession(found)
+        }} onClose={() => setShowPalette(false)} />
+      )}
       {managing && <SessionSheet key={managing.sessionId} sessionId={managing.sessionId} title={managing.title} pinned={pins.includes(managing.sessionId)} onTogglePin={() => setPins(toggle(managing.sessionId))} onChanged={refreshAll} onClose={() => setManaging(null)} />}
       {settingsAt && (
         <Settings
