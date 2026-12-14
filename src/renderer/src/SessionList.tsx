@@ -1,11 +1,11 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { MultiSettings } from '../../shared/multi'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
 import { formatTotalCost, formatTokens, type Usage } from '../../shared/usage'
 import { CLAUDE, type AgentChoice, type OpenOptions, type Schedule, type SessionState } from '../../shared/types'
 import { FolderSchedules } from './Schedules'
 import { Gear } from './Settings'
-import { ago, attention, LIST_PAGE, pinnedRows, rowsFor, SORTS, sortRows, openId, type newSessionTarget, type AppState, type Found, type Row, type Sort } from './store'
+import { ago, attention, folderLimit, LIST_PAGE, pinnedRows, rowsFor, SORTS, sortRows, openId, type newSessionTarget, type AppState, type Found, type Row, type Sort } from './store'
 
 export const STATE_LABEL: Record<SessionState, string> = { running: '실행 중', requires_action: '응답 대기', idle: '대기', error: '오류' }
 
@@ -39,6 +39,7 @@ function RowLine({ dir, row, selected, agents, folder, onOpen, onSelect, onManag
       <button
         className="row"
         disabled={row.opening === true}
+        data-opening={row.opening === true ? openId(dir, row.sessionId) : undefined}
         aria-current={row.key !== null && row.key === selected ? 'true' : undefined}
         title={row.title}
         onClick={() => (row.key ? onSelect(row.key) : onOpen(dir, row.sessionId))}
@@ -55,7 +56,7 @@ function RowLine({ dir, row, selected, agents, folder, onOpen, onSelect, onManag
         {row.opening !== true && folder && <span className="row-agent">{folder}</span>}
         {row.opening !== true && row.agent !== CLAUDE && <span className="row-agent">{agents.find((a) => a.id === row.agent)?.name ?? row.agent}</span>}
         {row.worktree && <span className="row-agent" title={`워크트리 ${row.worktree}`}>⑂</span>}
-        {row.needsAnswer && <span className="badge">승인</span>}
+        {row.badge && <span className={row.state === 'error' ? 'badge badge-error' : 'badge'}>{row.badge}</span>}
         {/* 쉬고 있는 세션에만 마지막 활동을 적는다. 도는 세션은 점이 알려 준다 */}
         {row.opening !== true && !folder && row.state === 'idle' && row.lastModified !== undefined && <span className="row-time">{ago(row.lastModified, Date.now())}</span>}
       </button>
@@ -79,9 +80,13 @@ function Group({ name, found, selected, agents, onOpen, onSelect, onManage }: { 
   )
 }
 
-function Folder({ dir, rows, open, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, onManage, onToggleFolder, run }: { dir: string; rows: Row[]; open: boolean; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
-  const [all, setAll] = useState(false)
-  const shown = all ? rows : rows.slice(0, LIST_PAGE)
+function Folder({ dir, rows, wanted, open, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, onManage, onToggleFolder, run }: { dir: string; rows: Row[]; wanted: string | null; open: boolean; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
+  const [limit, setLimit] = useState(LIST_PAGE)
+  const count = folderLimit(rows, limit, selected, wanted)
+  useLayoutEffect(() => {
+    if (count > limit) setLimit(count)
+  }, [count, limit])
+  const shown = rows.slice(0, count)
   const name = dir.split('/').filter(Boolean).at(-1) ?? dir
   const waiting = rows.filter((r) => r.needsAnswer || r.unread).length // 접어 두어도 볼 것이 있으면 알린다
   return (
@@ -105,7 +110,7 @@ function Folder({ dir, rows, open, selected, agents, providers, schedules, onOpe
           <ul className="rows">
             {shown.map((row) => <RowLine key={row.key ?? row.sessionId} dir={dir} row={row} selected={selected} agents={agents} onOpen={onOpen} onSelect={onSelect} onManage={onManage} />)}
           </ul>
-          {rows.length > shown.length && <button className="quiet" onClick={() => setAll(true)}>더 보기 ({rows.length - shown.length})</button>}
+          {rows.length > shown.length && <button className="quiet" onClick={() => setLimit(count + LIST_PAGE)}>더 보기 ({rows.length - shown.length})</button>}
           <FolderSchedules dir={dir} schedules={schedules} agents={agents} run={run} />
         </>
       )}
@@ -168,7 +173,19 @@ export const LIST_MIN = 200
 export const LIST_MAX = 400
 const clampWidth = (w: number) => Math.round(Math.min(LIST_MAX, Math.max(LIST_MIN, w)))
 
-export function SessionList({ state, notice, agents, providers, pins, closed, sort, multi, usage, width, onWidth, hidden, newSession, ...handlers }: { state: AppState; notice: string | null; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; onWidth: (width: number) => void; hidden: boolean; newSession: NewSessionProps } & Handlers) {
+export function SessionList({ state, agents, providers, pins, closed, sort, multi, usage, width, onWidth, hidden, newSession, ...handlers }: { state: AppState; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; onWidth: (width: number) => void; hidden: boolean; newSession: NewSessionProps } & Handlers) {
+  const scroll = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (hidden || !state.selected) return
+    // 상태 묶음과 폴더에 같은 행이 있으면 단축키 순서에 쓰는 폴더 쪽을 따른다.
+    const matches = scroll.current!.querySelectorAll<HTMLElement>('.row[aria-current="true"]')
+    matches[matches.length - 1]?.scrollIntoView({ block: 'nearest' })
+  }, [hidden, state.selected, closed, sort, pins])
+  useLayoutEffect(() => {
+    // 열기에 실패해도 이전 선택으로 돌아가지 않고 다시 시도할 행을 남긴다.
+    if (hidden || !state.wanted) return
+    scroll.current!.querySelector(`[data-opening="${CSS.escape(state.wanted)}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [hidden, state.wanted])
   const { waiting, working } = multi.groups ? attention(state) : { waiting: [], working: [] }
   const group = { selected: state.selected, agents, onOpen: handlers.onOpen, onSelect: handlers.onSelect, onManage: handlers.onManage }
   return (
@@ -183,8 +200,7 @@ export function SessionList({ state, notice, agents, providers, pins, closed, so
         </select>
       </label>
       {/* 목록만 스크롤한다. 아래 줄은 늘 보인다 */}
-      <div className="list-scroll">
-        {notice && <p className="notice" role="alert">{notice}</p>}
+      <div className="list-scroll" ref={scroll}>
         {state.workspaces.length === 0 && <p className="hint">폴더를 추가하면 그 폴더의 세션이 여기에 나옵니다.</p>}
         {/* 상태 묶음의 세션은 잠깐 머물다 가므로 폴더에도 그대로 둔다 */}
         <Group name="확인 필요" found={waiting} {...group} />
@@ -192,7 +208,7 @@ export function SessionList({ state, notice, agents, providers, pins, closed, so
         <Group name="고정" found={pinnedRows(state, pins)} {...group} />
         {state.workspaces.map((dir) => (
           // 고정한 세션은 위에 모아 보이므로 폴더에서는 뺀다
-          <Folder key={dir} dir={dir} rows={sortRows(rowsFor(state, dir).filter((r) => !r.sessionId || !pins.includes(r.sessionId)), sort)} open={!closed.includes(dir)} selected={state.selected} agents={agents} providers={providers} schedules={state.schedules ?? []} {...handlers} />
+          <Folder key={dir} wanted={state.wanted} dir={dir} rows={sortRows(rowsFor(state, dir).filter((r) => !r.sessionId || !pins.includes(r.sessionId)), sort)} open={!closed.includes(dir)} selected={state.selected} agents={agents} providers={providers} schedules={state.schedules ?? []} {...handlers} />
         ))}
       </div>
       {/* 사용량은 합계만 여기 두고, 누르면 설정의 사용량 표가 열린다. 나머지는 모두 설정 화면에 있다 */}

@@ -2,6 +2,17 @@ import { applyOps } from '../../shared/entries'
 import { errorText } from './chatLogic'
 import type { OpenOptions, Schedule, SessionMeta, SessionState, SessionView, WwgEvent } from '../../shared/types'
 
+export type Notice = { kind: 'error' | 'success' | 'info'; text: string; retry?: () => void }
+
+export function addNotice(current: Notice[], next: Notice | null) {
+  return next ? [next, ...current.filter((item) => item.kind !== next.kind)] : current
+}
+
+// shortcut: 되돌리기에서 변경 없음은 문구로만 구별된다, 결과 종류가 늘면 메인에서 종류를 함께 받는다
+export function resultNotice(text: string | null): Notice | null {
+  return text ? { kind: text === '그 뒤로 바뀐 파일이 없습니다.' ? 'info' : 'success', text } : null
+}
+
 // unread: 보고 있지 않은 사이에 차례를 마친 세션. 고르면 지운다
 export type AppState = { opening: Record<string, true | string | undefined>; wanted: string | null; workspaces: string[]; lists: Record<string, SessionMeta[]>; views: Record<string, SessionView>; selected: string | null; unread: Record<string, true>; schedules?: Schedule[] }
 export const initialState: AppState = { opening: {}, wanted: null, workspaces: [], lists: {}, views: {}, selected: null, unread: {} }
@@ -69,10 +80,20 @@ export function openId(dir: string, sessionId: string | null, agent?: string, op
 
 export const forkId = (key: string, entryId: string) => JSON.stringify(['fork', key, entryId])
 
-export type Row = { opening?: true | string; key: string | null; sessionId: string | null; agent: string; title: string; state: SessionState; needsAnswer: boolean; unread: boolean; worktree?: string; lastModified?: number }
+export type Row = { badge?: string; opening?: true | string; key: string | null; sessionId: string | null; agent: string; title: string; state: SessionState; needsAnswer: boolean; unread: boolean; worktree?: string; lastModified?: number }
 
 const withWorktree = (branch: string | undefined) => (branch ? { worktree: branch } : {})
-const toRow = (view: SessionView, unread: boolean, title = view.title): Row => ({ key: view.key, sessionId: view.sessionId, agent: view.agent, title, state: view.state, needsAnswer: view.state === 'requires_action', unread, ...withWorktree(view.worktree?.branch) })
+export function requestLabel({ state, pending }: SessionView) {
+  if (!pending.length) return state === 'requires_action' ? '응답 대기' : null
+  if (pending.length > 1) return `응답 ${pending.length}건`
+  return pending[0].kind === 'question' ? '질문' : '승인'
+}
+
+function toRow(view: SessionView, unread: boolean, title = view.title): Row {
+  const request = requestLabel(view)
+  const badge = request ?? (unread && view.state === 'error' ? '오류' : undefined)
+  return { key: view.key, sessionId: view.sessionId, agent: view.agent, title, state: view.state, needsAnswer: !!request, badge, unread, ...withWorktree(view.worktree?.branch) }
+}
 
 // 워크트리 세션은 원래 작업공간 아래에 묶는다
 export const workspaceOf = (view: SessionView): string => view.workspace ?? view.dir
@@ -112,7 +133,7 @@ export function pinnedRows(state: AppState, pins: string[]): Found[] {
 // 목록 맨 위에 모아 보일 세션. waiting: 승인·질문을 기다리거나 보지 않은 결과가 있다. working: 실행 중
 export function attention(state: AppState): { waiting: Found[]; working: Found[] } {
   const all = allRows(state)
-  return { waiting: all.filter((f) => f.row.needsAnswer || f.row.unread), working: all.filter((f) => f.row.state === 'running') }
+  return { waiting: all.filter((f) => f.row.needsAnswer || f.row.unread), working: all.filter((f) => f.row.state === 'running' && !f.row.needsAnswer) }
 }
 
 // 시작 화면에 보일 최근 세션. 모든 폴더에서 최근 순으로
@@ -200,3 +221,14 @@ export function progressLabel(done: number, total: number): string {
 }
 
 export const LIST_PAGE = 20
+
+export function folderLimit(rows: Row[], limit: number, selected: string | null, wanted: string | null) {
+  const last = rows.findLastIndex((row) => (selected !== null && row.key === selected) ||
+    (wanted !== null && row.sessionId !== null && openId('', row.sessionId) === wanted))
+  return Math.max(limit, Math.ceil((last + 1) / LIST_PAGE) * LIST_PAGE)
+}
+
+export function revealFolder(closed: string[], pins: string[], { dir, row }: Found) {
+  if (!closed.includes(dir) || (row.sessionId && pins.includes(row.sessionId))) return closed
+  return closed.filter((folder) => folder !== dir)
+}

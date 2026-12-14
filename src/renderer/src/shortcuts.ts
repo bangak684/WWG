@@ -1,5 +1,5 @@
 import type { PendingRequest } from '../../shared/types'
-import { rowsFor, type AppState, type Row } from './store'
+import { rowsFor, type AppState, type Found } from './store'
 
 export type Shortcut = { type: 'find' } | { type: 'new' } | { type: 'jump'; index: number } | { type: 'interrupt' } | { type: 'approve' } | { type: 'deny' } | { type: 'settings' } | { type: 'list' } | { type: 'rail' } | { type: 'search' } | { type: 'step'; delta: 1 | -1 }
 
@@ -39,10 +39,9 @@ export function shortcutOf(e: KeyInput): Shortcut | null {
 }
 
 export function permissionTarget(pending: PendingRequest[], focused?: string) {
-  const permissions = pending.filter((p) => p.kind === 'permission')
-  if (!permissions.length) return null
-  const current = permissions.find((p) => p.id === focused)
-  return { id: (current ?? permissions[0]).id, focus: !current && permissions.length > 1 }
+  const current = pending.find((p) => p.id === focused)
+  if (current?.kind === 'question' || !pending.some((p) => p.kind === 'permission')) return null
+  return { id: (current ?? pending[0]).id, focus: !current && pending.length > 1 }
 }
 
 // 화면에 보여 주는 단축키 안내. 앞의 넷은 빈 화면에도 나온다
@@ -53,14 +52,12 @@ export const KEYS: Array<[keys: string, does: string]> = [
   ['⌘⌥↑↓', '목록의 이전·다음 세션으로'],
   ['⌘F', '대화 안에서 찾기'],
   ['⌘.', '중단'],
-  ['⌘↩', '기다리는 요청 승인'],
-  ['⌘⇧⌫', '기다리는 요청 거절'],
+  ['⌘↩', '권한 요청 승인'],
+  ['⌘⇧⌫', '권한 요청 거절'],
   ['⌘B', '왼쪽 목록 접기·펴기'],
   ['⌘⇧B', '오른쪽 요약 접기·펴기'],
   ['⌘,', '설정'],
 ]
-
-export type Found = { dir: string; row: Row }
 
 // 모든 폴더의 세션에서 찾는다. 낱말을 모두 가진 것만, 왼쪽 목록에 보이는 순서대로
 export function findSessions(state: AppState, query: string): Found[] {
@@ -71,4 +68,15 @@ export function findSessions(state: AppState, query: string): Found[] {
       .filter((row) => words.every((w) => row.title.toLowerCase().includes(w) || folder.includes(w)))
       .map((row) => ({ dir, row }))
   })
+}
+
+export const PALETTE_PAGE = 50
+export const foundId = ({ dir, row }: Found) => JSON.stringify([dir, row.sessionId ?? row.key])
+
+export function palettePage(results: Found[], limit: number, selected: string | null) {
+  const at = selected === null ? -1 : results.findIndex((item) =>
+    foundId(item) === selected || (item.row.key !== null && JSON.stringify([item.dir, item.row.key]) === selected))
+  const current = results.length ? Math.max(0, at) : -1
+  const shown = Math.max(limit, Math.ceil((current + 1) / PALETTE_PAGE) * PALETTE_PAGE)
+  return { found: results.slice(0, shown), current }
 }

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { SessionMeta, SessionView } from '../../shared/types'
-import { repeatedPermissionKey, permissionTarget, findSessions, shortcutOf } from './shortcuts'
+import { palettePage, foundId, repeatedPermissionKey, permissionTarget, findSessions, shortcutOf } from './shortcuts'
 import { initialState, type AppState } from './store'
 
 const key = (code: string, over: Partial<{ metaKey: boolean; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }> = {}) => ({ code, metaKey: true, shiftKey: false, altKey: false, ctrlKey: false, ...over })
@@ -73,7 +73,7 @@ test('질문은 승인하지 않고 권한이 여러 개면 초점이 없을 때
   const b = { ...a, id: 'b' }
   const q = { kind: 'question' as const, id: 'q', questions: [] }
   expect(permissionTarget([q])).toBeNull()
-  expect(permissionTarget([q, a])).toEqual({ id: 'a', focus: false })
+  expect(permissionTarget([q, a])).toEqual({ id: 'q', focus: true })
   expect(permissionTarget([a, b], 'b')).toEqual({ id: 'b', focus: false })
   expect(permissionTarget([a, b])).toEqual({ id: 'a', focus: true })
   expect(permissionTarget([a, b], 'gone')).toEqual({ id: 'a', focus: true })
@@ -86,4 +86,36 @@ test('길게 누른 권한 키의 기본 동작만 막아 단추 클릭과 글 �
   expect(repeatedPermissionKey({ ...key('Backspace'), repeat: true })).toBe(false)
   expect(repeatedPermissionKey({ ...key('Enter', { shiftKey: true }), repeat: true })).toBe(false)
   expect(repeatedPermissionKey(key('Enter'))).toBe(false)
+})
+
+test('질문에 초점을 둔 채 다른 권한을 승인하지 않고 혼합 요청은 첫 카드로 이동한다', () => {
+  const a = { kind: 'permission' as const, id: 'a', toolName: 'Read', input: {} }
+  const q = { kind: 'question' as const, id: 'q', questions: [] }
+  expect(permissionTarget([q, a], 'q')).toBeNull()
+  expect(permissionTarget([q, a], 'a')).toEqual({ id: 'a', focus: false })
+  expect(permissionTarget([a])).toEqual({ id: 'a', focus: false })
+  expect(permissionTarget([q, a, { ...a, id: 'b' }])).toEqual({ id: 'q', focus: true })
+})
+
+test('세션 찾기는 50개씩 늘리고 순서나 열림 상태가 바뀌어도 선택한 ID를 따라간다', () => {
+  const dir = '/w/shop'
+  const list = Array.from({ length: 127 }, (_, i) => meta(String(i), dir, String(i)))
+  const results = findSessions({ ...state, workspaces: [dir], lists: { [dir]: list } }, '')
+  const id = foundId(results[2])
+  expect(palettePage(results, 50, null).found).toHaveLength(50)
+  expect(palettePage(results, 100, id).found).toHaveLength(100)
+  const moved = palettePage([...results].reverse(), 50, id)
+  expect(moved.current).toBe(124)
+  expect(moved.found).toHaveLength(127)
+  expect(foundId({ dir, row: { ...results[2].row, key: '열림' } })).toBe(id)
+  expect(palettePage(results.slice(3), 50, id).current).toBe(0)
+  expect(palettePage([], 50, id).current).toBe(-1)
+})
+
+test('새 세션에 기록 ID가 생겨도 세션 찾기의 선택을 유지한다', () => {
+  const results = findSessions(state, '')
+  const current = results.findIndex(({ row }) => row.key === 'k1')
+  const selected = foundId(results[current])
+  results[current].row.sessionId = '저장됨'
+  expect(palettePage(results, 50, selected).current).toBe(current)
 })

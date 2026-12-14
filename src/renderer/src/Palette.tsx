@@ -1,20 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
 import { StateDot } from './SessionList'
-import { findSessions, type Found } from './shortcuts'
-import type { AppState } from './store'
-
-const SHOWN = 50
+import { findSessions, foundId, palettePage, PALETTE_PAGE } from './shortcuts'
+import type { AppState, Found } from './store'
 
 // ⌘K: 모든 폴더의 세션을 제목으로 찾아 연다
 export function Palette({ state, onPick, onClose }: { state: AppState; onPick: (found: Found) => void; onClose: () => void }) {
   const box = useRef<HTMLDialogElement>(null)
   const [query, setQuery] = useState('')
-  const [at, setAt] = useState(0)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [limit, setLimit] = useState(PALETTE_PAGE)
   useEffect(() => {
     box.current?.showModal()
   }, [])
-  const found = findSessions(state, query).slice(0, SHOWN)
-  const current = Math.min(at, found.length - 1)
+  const results = findSessions(state, query)
+  const { found, current } = palettePage(results, limit, selected)
+  const id = found[current] && foundId(found[current])
+  useEffect(() => {
+    if (id) setSelected(id)
+    box.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [id, current])
   const pick = (f: Found | undefined) => {
     if (!f) return
     onPick(f)
@@ -33,13 +37,17 @@ export function Palette({ state, onPick, onClose }: { state: AppState; onPick: (
         value={query}
         onChange={(e) => {
           setQuery(e.target.value)
-          setAt(0)
+          setLimit(PALETTE_PAGE)
         }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return // 한글 조합 중의 Enter는 글자를 확정할 뿐이다
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault()
-            if (found.length) setAt((current + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length)
+            if (results.length) {
+              const next = (current + (e.key === 'ArrowDown' ? 1 : results.length - 1)) % results.length
+              setSelected(foundId(results[next]))
+              if (next >= found.length) setLimit(Math.ceil((next + 1) / PALETTE_PAGE) * PALETTE_PAGE)
+            }
           } else if (e.key === 'Enter') {
             e.preventDefault()
             pick(found[current])
@@ -49,12 +57,11 @@ export function Palette({ state, onPick, onClose }: { state: AppState; onPick: (
       <ul id="palette-list" role="listbox" aria-label="찾은 세션">
         {found.map((f, i) => (
           <li
-            key={`${f.dir}:${f.row.key ?? f.row.sessionId}`}
+            key={foundId(f)}
             id={`palette-${i}`}
             role="option"
             aria-selected={i === current}
-            ref={i === current ? (el) => el?.scrollIntoView({ block: 'nearest' }) : undefined}
-            onMouseMove={() => setAt(i)}
+            onMouseMove={() => setSelected(foundId(f))}
             onClick={() => pick(f)}
           >
             <StateDot state={f.row.state} />
@@ -63,7 +70,16 @@ export function Palette({ state, onPick, onClose }: { state: AppState; onPick: (
           </li>
         ))}
       </ul>
-      {found.length === 0 && <p className="none">찾은 세션이 없습니다</p>}
+      <div className="palette-foot">
+        <span role="status">{found.length ? `총 ${results.length}개 중 ${found.length}개 표시` : '찾은 세션이 없습니다'}</span>
+        {found.length < results.length && (
+          <button className="button" onClick={() => {
+            setLimit(found.length + PALETTE_PAGE)
+            setSelected(foundId(results[found.length]))
+            box.current?.querySelector('input')?.focus()
+          }}>더 보기</button>
+        )}
+      </div>
     </dialog>
   )
 }

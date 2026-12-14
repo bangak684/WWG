@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
 import type { Look } from '../../shared/themes'
 import type { MultiSettings } from '../../shared/multi'
@@ -46,7 +46,7 @@ type Props = {
   archivePreview: (days: number) => SessionMeta[] | null
   onMulti: (next: MultiSettings, confirmed?: Set<string>) => void
   start?: Section // 이 구획부터 보인다. 없으면 지난번에 보던 구획
-  notice: string | null
+  notice: ReactNode
   onClose: () => void
 }
 
@@ -70,7 +70,7 @@ export function Settings({ look, onLook, agents, providers, onProviders, workspa
       <div className="settings-body">
         <div className="settings-page">
           <h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1>
-          {notice && <p className="notice" role="alert">{notice}</p>}
+          {notice}
           {section === 'look' && <LookPicker look={look} onChange={onLook} />}
           {section === 'providers' && <ProviderSettings state={providers} onChange={onProviders} />}
           {section === 'folders' && (

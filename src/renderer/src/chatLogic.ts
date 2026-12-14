@@ -1,5 +1,51 @@
 import type { ImageInput } from '../../shared/attachments'
-import type { Entry, Question } from '../../shared/types'
+import type { Entry, PendingRequest, Question } from '../../shared/types'
+
+const PAGE = 200
+
+export function threadStart(entries: Entry[], first?: string, more = false) {
+  const index = first === undefined ? -1 : entries.findIndex((entry) => entry.id === first)
+  return Math.max(0, (index < 0 ? entries.length - PAGE : index) - (more ? PAGE : 0))
+}
+
+export function readingRange(first: string | undefined, away: boolean, expanded: boolean) {
+  return { first: away || expanded ? first : undefined, away }
+}
+
+export function restoreTop(scrollTop: number, offset: number, saved: number, height = Infinity) {
+  return scrollTop + offset - (saved <= -height ? 0 : saved)
+}
+
+type Match = { node: object; offset: number }
+
+export function matchIndex(found: Match[], previous: Match | undefined, index: number) {
+  const same = previous && found.findIndex((hit) => hit.node === previous.node && hit.offset === previous.offset)
+  return same !== undefined && same >= 0 ? same : index < found.length ? index : 0
+}
+
+type CardPosition = Pick<PendingRequest, 'id' | 'kind'> & { top: number; bottom: number }
+
+export function requestJump(cards: CardPosition[], top: number, bottom: number) {
+  const below = cards.filter((card) => card.top >= bottom)
+  const hidden = below.length ? below : cards.filter((card) => card.bottom <= top)
+  if (!hidden.length) return null
+  const questions = hidden.filter((card) => card.kind === 'question').length
+  const label = questions === hidden.length ? `질문 ${questions}건` : hidden.length === 1 ? '승인 요청' : `응답 ${hidden.length}건`
+  return { id: hidden[0].id, label: `${label} 보기 ${below.length ? '↓' : '↑'}` }
+}
+
+// 보내는 동안 다른 세션에 다녀오면 같은 카드가 다시 만들어질 수 있다.
+const answering = new Set<string>()
+export function sendAnswer(session: string, request: string, send: () => Promise<void>) {
+  const id = JSON.stringify([session, request])
+  if (answering.has(id)) return null
+  answering.add(id)
+  return send().finally(() => answering.delete(id))
+}
+
+export function workOpen(entries: Entry[], live: boolean, opened: ReadonlySet<string>) {
+  return live || entries.some((entry) => opened.has(entry.id))
+}
 
 export type ThreadItem = { kind: 'entry'; entry: Entry } | { kind: 'work'; id: string; entries: Entry[]; current: boolean }
 

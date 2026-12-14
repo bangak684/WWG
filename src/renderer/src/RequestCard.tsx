@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import type { PendingRequest, Question, RequestAnswer } from '../../shared/types'
-import { buildAnswers, clip, errorText, toolSummary } from './chatLogic'
+import { buildAnswers, clip, errorText, sendAnswer, toolSummary } from './chatLogic'
 
 const DETAIL_LIMIT = 20_000
 
 type QuestionRequest = Extract<PendingRequest, { kind: 'question' }>
 
-function QuestionCard({ request, answer }: { request: QuestionRequest; answer: (a: RequestAnswer) => void }) {
+function QuestionCard({ request, sending, answer }: { request: QuestionRequest; sending: boolean; answer: (a: RequestAnswer) => void }) {
   const [picks, setPicks] = useState<Record<string, string[]>>({})
   const [freeText, setFreeText] = useState<Record<string, string>>({})
   const answers = buildAnswers(request.questions, picks, freeText)
@@ -20,7 +20,7 @@ function QuestionCard({ request, answer }: { request: QuestionRequest; answer: (
     <>
       <h2>질문</h2>
       {request.questions.map((q, i) => (
-        <fieldset key={i}>
+        <fieldset key={i} disabled={sending}>
           <legend>
             {q.header && <span className="chip">{q.header}</span>}
             {q.question}
@@ -46,39 +46,58 @@ function QuestionCard({ request, answer }: { request: QuestionRequest; answer: (
         </fieldset>
       ))}
       <div className="card-actions">
-        <button className="button button-primary" disabled={!complete} onClick={() => answer({ kind: 'answers', answers })}>답변 보내기</button>
-        <button className="button" onClick={() => answer({ kind: 'deny' })}>닫기</button>
+        <button className="button button-primary" disabled={!complete || sending} onClick={() => answer({ kind: 'answers', answers })}>답변 보내기</button>
+        <button className="button" disabled={sending} onClick={() => answer({ kind: 'deny' })}>닫기</button>
       </div>
     </>
   )
 }
 
+export function requestCard(id: string) {
+  return document.querySelector<HTMLElement>(`[data-request="${CSS.escape(id)}"]`)
+}
+
+export function focusRequest(id: string) {
+  const card = requestCard(id)
+  card?.scrollIntoView({ block: 'start' })
+  card?.focus({ preventScroll: true })
+}
+
 export function RequestCard({ sessionKey, request }: { sessionKey: string; request: PendingRequest }) {
   const [error, setError] = useState<string | null>(null)
+  const [sending, setSending] = useState(false)
   const answer = (a: RequestAnswer) => {
-    window.wwg.answer(sessionKey, request.id, a).catch((err) => setError(errorText(err)))
+    const sent = sendAnswer(sessionKey, request.id, () => window.wwg.answer(sessionKey, request.id, a))
+    if (!sent) return
+    setError(null)
+    setSending(true)
+    sent.catch((err) => {
+      setError(errorText(err))
+      setSending(false)
+    })
   }
   return (
-    <section className="card" data-permission={request.kind === 'permission' ? request.id : undefined} tabIndex={request.kind === 'permission' ? -1 : undefined}>
+    <section className="card" data-request={request.id} tabIndex={-1} aria-label={request.kind === 'question' ? '질문' : '권한 요청'}>
       {request.kind === 'question' ? (
-        <QuestionCard request={request} answer={answer} />
+        <QuestionCard sending={sending} request={request} answer={answer} />
       ) : (
         <>
           <h2>권한 요청: {request.toolName}</h2>
           <p className="card-summary">{toolSummary(request.toolName, request.input)}</p>
           <pre>{clip(JSON.stringify(request.input, null, 2), DETAIL_LIMIT)}</pre>
           <div className="card-actions">
-            <button className="button button-primary" title="⌘Enter" onClick={() => answer({ kind: 'allow' })}>승인<kbd>⌘↵</kbd></button>
+            <button className="button button-primary" data-answer="approve" disabled={sending} title="⌘Enter" onClick={() => answer({ kind: 'allow' })}>승인<kbd>⌘↵</kbd></button>
             {request.always && request.always.length > 0 && (
-              <button className="button" title={request.always.join('\n')} onClick={() => answer({ kind: 'allowAlways' })}>항상 허용</button>
+              <button className="button" disabled={sending} title={request.always.join('\n')} onClick={() => answer({ kind: 'allowAlways' })}>항상 허용</button>
             )}
-            <button className="button" title="⌘Shift+Backspace" onClick={() => answer({ kind: 'deny' })}>거절<kbd>⌘⇧⌫</kbd></button>
+            <button className="button" data-answer="deny" disabled={sending} title="⌘Shift+Backspace" onClick={() => answer({ kind: 'deny' })}>거절<kbd>⌘⇧⌫</kbd></button>
           </div>
           {request.always && request.always.length > 0 && (
             <p className="card-note">항상 허용하면 이 폴더에서 다음부터 묻지 않습니다: {request.always.join(', ')}</p>
           )}
         </>
       )}
+      {sending && <span role="status">응답 전송 중…</span>}
       {error && <p className="notice" role="alert">{error}</p>}
     </section>
   )

@@ -1,15 +1,14 @@
-import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type ComponentProps } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { imageProblem } from '../../shared/attachments'
 import { CLAUDE, type Entry, type SessionView } from '../../shared/types'
-import { editDraft, draftAfterSend, initialDraft, type Draft, clip, elapsed, errorText, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary } from './chatLogic'
+import { workOpen, readingRange, requestJump, restoreTop, threadStart, editDraft, draftAfterSend, initialDraft, type Draft, clip, elapsed, errorText, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary } from './chatLogic'
 import { FindBar } from './Find'
-import { RequestCard } from './RequestCard'
+import { focusRequest, RequestCard } from './RequestCard'
 import { OpenError, STATE_LABEL, StateDot } from './SessionList'
-import { forkId, type AppState } from './store'
+import { forkId, type Notice, type AppState } from './store'
 
-const PAGE = 200 // 한 번에 그리는 대화 항목 수. 아주 긴 세션을 열어도 화면이 멈추지 않게 한다
 const DETAIL_LIMIT = 20_000
 
 // 원시 HTML 플러그인은 쓰지 않는다. 링크는 새 창 요청으로 바꿔서 메인 프로세스가 http/https만 브라우저로 넘긴다
@@ -47,10 +46,15 @@ const Prose = memo(function Prose({ text }: { text: string }) {
   )
 })
 
-function ToolEntry({ entry }: { entry: Extract<Entry, { kind: 'tool' }> }) {
-  const [open, setOpen] = useState(false) // 입력과 결과는 클 수 있어서 펼쳤을 때만 그린다
+function ToolEntry({ entry, tools }: { entry: Extract<Entry, { kind: 'tool' }>; tools: Set<string> }) {
+  const [open, setOpen] = useState(() => tools.has(entry.id))
   return (
-    <details className={entry.isError ? 'tool tool-failed' : 'tool'} onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details data-entry={entry.id} className={entry.isError ? 'tool tool-failed' : 'tool'} open={open} onToggle={(e) => {
+      const next = e.currentTarget.open
+      if (next) tools.add(entry.id)
+      else tools.delete(entry.id)
+      setOpen(next)
+    }}>
       <summary>
         <span className="tool-name">{entry.name}</span>
         <span className="tool-summary">{toolSummary(entry.name, entry.input)}</span>
@@ -69,12 +73,12 @@ function ToolEntry({ entry }: { entry: Extract<Entry, { kind: 'tool' }> }) {
 // 사용자 글에서 할 수 있는 일. 없으면 단추를 그리지 않는다(다른 에이전트의 세션, 아직 기록이 없는 세션)
 type Rewinds = { status: (entryId: string) => true | string | undefined; files: (entryId: string) => void; fork: (entryId: string) => void }
 
-const EntryView = memo(function EntryView({ entry, rewinds }: { entry: Entry; rewinds?: Rewinds }) {
+const EntryView = memo(function EntryView({ entry, rewinds, tools }: { entry: Entry; rewinds?: Rewinds; tools: Set<string> }) {
   switch (entry.kind) {
     case 'user': {
       const status = rewinds?.status(entry.id)
       return (
-        <div className="msg msg-user">
+        <div data-entry={entry.id} className="msg msg-user">
           {entry.text}
           {entry.images ? <span className="msg-images">이미지 {entry.images}장</span> : null}
           {rewinds && (
@@ -90,74 +94,150 @@ const EntryView = memo(function EntryView({ entry, rewinds }: { entry: Entry; re
     }
     case 'assistant':
       return (
-        <div className="answer">
+        <div data-entry={entry.id} className="answer">
           <Prose text={entry.text} />
           <span className="msg-actions"><Copy text={() => entry.text} label="답 복사" /></span>
         </div>
       )
     case 'tool':
-      return <ToolEntry entry={entry} />
+      return <ToolEntry entry={entry} tools={tools} />
     case 'error':
-      return <div className="msg msg-error">{entry.text}</div>
+      return <div data-entry={entry.id} className="msg msg-error">{entry.text}</div>
     case 'note':
-      return <p className="msg-note">{entry.text}</p>
+      return <p data-entry={entry.id} className="msg-note">{entry.text}</p>
   }
 })
 
 // 한 턴의 도구 기록과 중간 글 묶음. 실행 중에는 펼쳐 두고, 끝나면 key가 바뀌어 접힌 채로 다시 시작한다
-function Work({ entries, live }: { entries: Entry[]; live: boolean }) {
-  const [open, setOpen] = useState(live) // 접혀 있을 때는 안쪽을 그리지 않는다
+function Work({ entries, live, reading }: { entries: Entry[]; live: boolean; reading: Reading }) {
+  const [open, setOpen] = useState(() => workOpen(entries, live, reading.work))
   const failed = entries.filter((e) => e.kind === 'tool' && e.isError).length
   return (
-    <details className="work" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details data-entry={entries[0].id} className="work" open={open} onToggle={(e) => {
+      const next = e.currentTarget.open
+      if (!live) {
+        if (next) reading.work.add(entries[0].id)
+        else entries.forEach((entry) => reading.work.delete(entry.id))
+      }
+      setOpen(next)
+    }}>
       <summary>
         <span className="work-title">{live ? '작업 중' : '작업 기록'}</span>
         <span className="tool-summary">{workSummary(entries)}</span>
         {failed > 0 && <span className="tool-state">오류 {failed}</span>}
       </summary>
-      {open && <div className="work-body">{entries.map((entry) => <EntryView key={entry.id} entry={entry} />)}</div>}
+      {open && <div className="work-body">{entries.map((entry) => <EntryView key={entry.id} entry={entry} tools={reading.tools} />)}</div>}
     </details>
   )
 }
 
+type Reading = {
+  user?: string
+  first?: string
+  expanded: boolean
+  work: Set<string>
+  tools: Set<string>
+  top?: number
+  anchor?: { id: string; offset: number }
+}
+
 function Thread({ view, rewinds }: { view: SessionView; rewinds?: Rewinds }) {
   const box = useRef<HTMLDivElement>(null)
-  const atBottom = useRef(true)
-  const [away, setAway] = useState(false) // 위로 올려 읽는 중
-  const lastUser = useRef(view.entries.findLast((e) => e.kind === 'user')?.id)
-  const [shown, setShown] = useState(PAGE)
-  const streaming = useDeferredValue(view.streamingText) // 긴 답을 받는 동안에도 입력과 스크롤이 밀리지 않게 한다
-  const items = useMemo(() => groupTurns(view.entries.slice(-shown)), [view.entries, shown])
+  const user = view.entries.findLast((entry) => entry.kind === 'user')?.id
+  const saved = useRef<Reading | null>(null)
+  if (!saved.current) saved.current = readings.get(view.key) ?? { user, expanded: false, work: new Set(), tools: new Set() }
+  const reading = saved.current
+  const [{ first, away }, setRange] = useState(() => readingRange(reading.first, reading.top !== undefined, reading.expanded))
+  const [jump, setJump] = useState<ReturnType<typeof requestJump>>(null)
+  const hidden = threadStart(view.entries, first)
+  const streaming = useDeferredValue(view.streamingText)
+  const items = useMemo(() => groupTurns(view.entries.slice(hidden)), [view.entries, hidden])
   const active = view.state === 'running' || view.state === 'requires_action'
-  // 맨 아래를 보고 있을 때만 새 내용을 따라간다. 위로 올려 읽는 중에는 건드리지 않는다
-  useLayoutEffect(() => {
-    // 내가 방금 보낸 글은 어디를 읽고 있었든 따라간다
-    const user = view.entries.findLast((e) => e.kind === 'user')?.id
-    if (user !== lastUser.current) atBottom.current = true
-    lastUser.current = user
-    if (atBottom.current && box.current) box.current.scrollTop = box.current.scrollHeight
-  }, [view.entries, streaming, view.pending])
-  const toBottom = () => {
-    atBottom.current = true
-    box.current?.scrollTo({ top: box.current.scrollHeight })
+
+  const checkRequests = useCallback(() => {
+    if (!view.pending.length) {
+      setJump(null)
+      return
+    }
+    const el = box.current!
+    const { top, bottom } = el.getBoundingClientRect()
+    const cards = Array.from(el.querySelectorAll<HTMLElement>('[data-request]'), (card, i) => {
+      const { top, bottom } = card.getBoundingClientRect()
+      return { id: card.dataset.request!, kind: view.pending[i].kind, top, bottom }
+    })
+    const next = requestJump(cards, top, bottom)
+    setJump((old) => old?.label === next?.label && old?.id === next?.id ? old : next)
+  }, [view.pending])
+
+  const remember = (el: HTMLElement, above: boolean) => {
+    const next = readingRange(view.entries[hidden]?.id, above, reading.expanded)
+    reading.first = next.first
+    if (first !== next.first || away !== above) setRange(next)
+    reading.top = above ? el.scrollTop : undefined
+    reading.anchor = undefined
+    if (!above) return
+    const top = el.getBoundingClientRect().top
+    for (const item of el.querySelectorAll<HTMLElement>('.thread-inner > [data-entry]')) {
+      const rect = item.getBoundingClientRect()
+      if (rect.bottom > top) {
+        reading.anchor = { id: item.dataset.entry!, offset: rect.top - top }
+        break
+      }
+    }
   }
-  const hidden = Math.max(0, view.entries.length - shown)
+  const toBottom = () => {
+    const el = box.current!
+    el.scrollTop = el.scrollHeight
+    remember(el, false)
+  }
+  useLayoutEffect(() => {
+    readings.set(view.key, reading)
+    const el = box.current!
+    if (reading.user !== user) {
+      reading.user = user
+      toBottom()
+    }
+    const restore = () => {
+      const { top, anchor } = reading
+      if (top === undefined) el.scrollTop = el.scrollHeight
+      else {
+        const item = anchor && el.querySelector<HTMLElement>(`[data-entry="${CSS.escape(anchor.id)}"]`)
+        if (item && anchor) {
+          const rect = item.getBoundingClientRect()
+          el.scrollTop = restoreTop(el.scrollTop, rect.top - el.getBoundingClientRect().top, anchor.offset, rect.height)
+        } else el.scrollTop = top
+      }
+      checkRequests()
+    }
+    restore()
+    const resize = new ResizeObserver(restore)
+    resize.observe(el)
+    resize.observe(el.firstElementChild!)
+    return () => resize.disconnect()
+  }, [view.key, user, hidden, items, checkRequests, reading])
+
+  const more = () => {
+    remember(box.current!, true)
+    reading.expanded = true
+    reading.first = view.entries[threadStart(view.entries, reading.first, true)].id
+    setRange({ first: reading.first, away: true })
+  }
   return (
     <div
       className="thread"
       ref={box}
       onScroll={(e) => {
         const el = e.currentTarget
-        atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
-        setAway(!atBottom.current)
+        remember(el, el.scrollHeight - el.scrollTop - el.clientHeight >= 48)
+        if (view.pending.length) checkRequests()
       }}
     >
       <div className="thread-inner">
-        {hidden > 0 && <button className="quiet" onClick={() => setShown(shown + PAGE)}>이전 대화 더 보기 ({hidden})</button>}
+        {hidden > 0 && <button className="quiet" onClick={more}>이전 대화 더 보기 ({hidden})</button>}
         {items.map((item) => {
-          if (item.kind === 'entry') return <EntryView key={item.entry.id} entry={item.entry} rewinds={rewinds} />
+          if (item.kind === 'entry') return <EntryView key={item.entry.id} entry={item.entry} rewinds={rewinds} tools={reading.tools} />
           const live = active && item.current
-          return <Work key={`${item.id}:${live}`} entries={item.entries} live={live} />
+          return <Work key={`${item.id}:${live}`} entries={item.entries} live={live} reading={reading} />
         })}
         {streaming && <Prose text={streaming} />}
         {/* 보내고 첫 글이 오기 전, 도구가 도는 동안에도 살아 있음을 보인다 */}
@@ -169,7 +249,12 @@ function Thread({ view, rewinds }: { view: SessionView; rewinds?: Rewinds }) {
         )}
         {view.pending.map((request) => <RequestCard key={request.id} sessionKey={view.key} request={request} />)}
       </div>
-      {away && <div className="to-bottom"><button className="button" onClick={toBottom}>맨 아래로</button></div>}
+      {(jump || away) && (
+        <div className="to-bottom" role="status">
+          {jump ? <button className="button" onClick={() => focusRequest(jump.id)}>{jump.label}</button>
+            : <button className="button" onClick={toBottom}>맨 아래로</button>}
+        </div>
+      )}
     </div>
   )
 }
@@ -177,6 +262,7 @@ function Thread({ view, rewinds }: { view: SessionView; rewinds?: Rewinds }) {
 // 전송이 끝날 때 이미 다른 세션을 보고 있거나 입력창이 다시 만들어졌을 수 있다.
 // shortcut: 초안과 첨부는 앱을 끄면 사라진다, 재시작 뒤 복원이 필요해지면 파일에 저장한다
 const drafts = new Map<string, Draft>()
+const readings = new Map<string, Reading>()
 const emptyDraft = initialDraft(undefined, '')
 let nextId = 0
 const listeners = new Set<() => void>()
@@ -202,7 +288,22 @@ const readBase64 = (file: File) =>
     reader.readAsDataURL(file)
   })
 
-function Composer({ view }: { view: SessionView }) {
+export function NoticeBar({ item, onClose }: { item: Notice; onClose: (item: Notice) => void }) {
+  useEffect(() => {
+    if (item.kind === 'error') return
+    const timer = setTimeout(() => onClose(item), 5000)
+    return () => clearTimeout(timer)
+  }, [item, onClose])
+  return (
+    <div className={`notice notice-bar notice-${item.kind}`}>
+      <span role={item.kind === 'error' ? 'alert' : 'status'} title={item.text}>{item.text}</span>
+      {item.retry && <button type="button" className="button" onClick={() => { onClose(item); item.retry?.() }}>다시 시도</button>}
+      <button type="button" className="icon-button" aria-label="알림 닫기" onClick={() => onClose(item)}>×</button>
+    </div>
+  )
+}
+
+function Composer({ view, notice }: { view: SessionView; notice: ReactNode }) {
   const current = () => drafts.get(view.key) ?? emptyDraft
   const { text, images, sending, error } = useSyncExternalStore(subscribe, current)
   const update = (patch: Partial<Draft>) => saveDraft(view.key, { ...current(), ...patch })
@@ -267,7 +368,7 @@ function Composer({ view }: { view: SessionView }) {
         void attach([...e.dataTransfer.files])
       }}
     >
-      {error && <p className="notice" role="alert">{error}</p>}
+      {error ? <NoticeBar item={{ kind: 'error', text: error }} onClose={() => setError(null)} /> : notice}
       {images.length > 0 && (
         <ul className="attached" aria-label="붙인 이미지">
           {images.map((img) => (
@@ -340,7 +441,7 @@ function Elapsed({ since }: { since: number }) {
 }
 
 // findAt: ⌘F를 누른 때(0이면 찾기 줄을 닫는다). onRewind, onFork는 App이 만들어 둔 것이라 바뀌지 않는다
-export function Chat({ view, opening, title, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork }: { view: SessionView; opening: AppState['opening']; title: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
+export function Chat({ notice, view, opening, title, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork }: { notice: ReactNode; view: SessionView; opening: AppState['opening']; title: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
   const key = view.key
   const can = view.agent === CLAUDE && view.sessionId !== null
   const rewinds = useMemo(() => (key && can ? { status: (id: string) => opening[forkId(key, id)], files: (id: string) => onRewind(key, id), fork: (id: string) => onFork(key, id) } : undefined), [key, can, opening, onRewind, onFork])
@@ -371,9 +472,9 @@ export function Chat({ view, opening, title, findAt, onCloseFind, list, onToggle
           </svg>
         </button>
       </header>
-      {findAt > 0 && <FindBar key={`find:${view.key}`} at={findAt} version={view.entries.length} onClose={onCloseFind} />}
+      {findAt > 0 && <FindBar key={`find:${view.key}`} at={findAt} onClose={onCloseFind} />}
       <Thread key={`thread:${view.key}`} view={view} rewinds={rewinds} />
-      <Composer key={`composer:${view.key}`} view={view} />
+      <Composer notice={notice} key={`composer:${view.key}`} view={view} />
     </main>
   )
 }
