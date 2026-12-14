@@ -1,5 +1,23 @@
 import type { ImageInput } from '../../shared/attachments'
-import type { Entry, PendingRequest, Question } from '../../shared/types'
+import { CLAUDE, type Entry, type ModelChoice, type PendingRequest, type Question, type SessionView } from '../../shared/types'
+
+export const freshSession = (view: Pick<SessionView, 'key' | 'entries'>) => view.key.startsWith('new:') && view.entries.length === 0
+
+export function showStart(view: Pick<SessionView, 'key' | 'entries' | 'state' | 'pending' | 'streamingText'>) {
+  return freshSession(view) && view.state === 'idle' && !view.pending.length && !view.streamingText
+}
+
+export function inputGuide(agent: string, imageCount: number) {
+  return agent === CLAUDE
+    ? { attach: '이미지나 파일 첨부', hint: '+ 또는 끌어 놓기로 이미지를 첨부하거나 파일 경로를 넣을 수 있습니다. 이미지 붙여넣기도 가능합니다.', blocked: false }
+    : { attach: '파일 경로 넣기', hint: '+ 또는 끌어 놓기로 파일 경로를 넣을 수 있습니다.', blocked: imageCount > 0 }
+}
+
+export function modelStatus(models: ModelChoice[] | null | 'error') {
+  if (models === null) return '모델 목록 읽는 중…'
+  if (models === 'error') return '모델 목록을 읽지 못했습니다.'
+  return models.length ? null : '모델 목록이 없습니다.'
+}
 
 const PAGE = 200
 

@@ -1,6 +1,31 @@
 import { expect, test } from 'vitest'
 import type { Entry } from '../../shared/types'
-import { workOpen, readingRange, threadStart, restoreTop, matchIndex, requestJump, sendAnswer, editDraft, draftAfterSend, initialDraft, buildAnswers, clip, elapsed, errorText, findIn, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary, type ThreadItem } from './chatLogic'
+import { showStart, inputGuide, modelStatus, workOpen, readingRange, threadStart, restoreTop, matchIndex, requestJump, sendAnswer, editDraft, draftAfterSend, initialDraft, buildAnswers, clip, elapsed, errorText, findIn, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary, type ThreadItem } from './chatLogic'
+
+test('새 세션 안내는 기록·응답·요청이 없는 대기 상태에서만 보인다', () => {
+  const fresh = { key: 'new:1', entries: [], state: 'idle' as const, pending: [], streamingText: '' }
+  expect(showStart(fresh)).toBe(true)
+  expect(showStart({ ...fresh, key: '저장됨' })).toBe(false)
+  expect(showStart({ ...fresh, entries: [{ kind: 'user', id: 'u', text: '글' }] })).toBe(false)
+  for (const state of ['running', 'requires_action', 'error'] as const) expect(showStart({ ...fresh, state })).toBe(false)
+  expect(showStart({ ...fresh, streamingText: '답' })).toBe(false)
+  expect(showStart({ ...fresh, pending: [{ kind: 'question', id: 'q', questions: [] }] })).toBe(false)
+})
+
+test('Claude Code만 이미지 첨부를 안내하고 CLI를 바꾼 뒤 남은 이미지는 보내지 않는다', () => {
+  expect(inputGuide('claude', 1)).toMatchObject({ attach: '이미지나 파일 첨부', blocked: false })
+  expect(inputGuide('claude', 0).hint).toContain('붙여넣기')
+  expect(inputGuide('oc', 0)).toMatchObject({ attach: '파일 경로 넣기', blocked: false })
+  expect(inputGuide('oc', 0).hint).not.toContain('이미지')
+  expect(inputGuide('oc', 1).blocked).toBe(true)
+})
+
+test('모델 목록을 읽는 중·실패·빈 목록·선택 가능 상태를 구별한다', () => {
+  expect(modelStatus(null)).toBe('모델 목록 읽는 중…')
+  expect(modelStatus('error')).toBe('모델 목록을 읽지 못했습니다.')
+  expect(modelStatus([])).toBe('모델 목록이 없습니다.')
+  expect(modelStatus([{ value: 'm', displayName: '모델', supportsAutoMode: false }])).toBeNull()
+})
 
 test('Enter만 전송한다. 한글 조합 중과 Shift+Enter는 전송하지 않는다', () => {
   expect(shouldSend({ key: 'Enter', shiftKey: false, isComposing: false })).toBe(true)

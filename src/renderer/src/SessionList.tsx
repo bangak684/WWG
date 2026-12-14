@@ -1,11 +1,11 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MultiSettings } from '../../shared/multi'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
 import { formatTotalCost, formatTokens, type Usage } from '../../shared/usage'
 import { CLAUDE, type AgentChoice, type OpenOptions, type Schedule, type SessionState } from '../../shared/types'
 import { FolderSchedules } from './Schedules'
 import { Gear } from './Settings'
-import { ago, attention, folderLimit, LIST_PAGE, pinnedRows, rowsFor, SORTS, sortRows, openId, type newSessionTarget, type AppState, type Found, type Row, type Sort } from './store'
+import { ago, folderLimit, LIST_PAGE, rowDetails, SORTS, openId, type sessionList, type newSessionTarget, type AppState, type Found, type Row, type Sort } from './store'
 
 export const STATE_LABEL: Record<SessionState, string> = { running: '실행 중', requires_action: '응답 대기', idle: '대기', error: '오류' }
 
@@ -34,8 +34,9 @@ export function OpenError({ error, retry }: { error: string; retry: () => void }
 
 // 세션 한 줄. folder는 고정한 세션처럼 폴더 밖에 모아 보일 때 붙이는 폴더 이름이다
 function RowLine({ dir, row, selected, agents, folder, onOpen, onSelect, onManage }: { dir: string; row: Row; selected: string | null; agents: AgentChoice[]; folder?: string } & Pick<Handlers, 'onOpen' | 'onSelect' | 'onManage'>) {
+  const details = rowDetails(row, agents, folder)
   return (
-    <li className="row-line">
+    <li className={folder ? 'row-line row-group' : 'row-line'}>
       <button
         className="row"
         disabled={row.opening === true}
@@ -49,16 +50,15 @@ function RowLine({ dir, row, selected, agents, folder, onOpen, onSelect, onManag
           onManage(row.sessionId, row.title)
         }}
       >
-        <StateDot state={row.state} />
-        <span className="row-title">{row.title}</span>
-        {row.opening === true && <span className="row-time" role="status">여는 중…</span>}
-        {row.unread && <span className="unread" role="img" aria-label="새 결과" title="보지 않은 새 결과가 있습니다" />}
-        {row.opening !== true && folder && <span className="row-agent">{folder}</span>}
-        {row.opening !== true && row.agent !== CLAUDE && <span className="row-agent">{agents.find((a) => a.id === row.agent)?.name ?? row.agent}</span>}
-        {row.worktree && <span className="row-agent" title={`워크트리 ${row.worktree}`}>⑂</span>}
-        {row.badge && <span className={row.state === 'error' ? 'badge badge-error' : 'badge'}>{row.badge}</span>}
-        {/* 쉬고 있는 세션에만 마지막 활동을 적는다. 도는 세션은 점이 알려 준다 */}
-        {row.opening !== true && !folder && row.state === 'idle' && row.lastModified !== undefined && <span className="row-time">{ago(row.lastModified, Date.now())}</span>}
+        <span className="row-main">
+          <StateDot state={row.state} />
+          <span className="row-title">{row.title}</span>
+          {row.opening === true && <span className="row-time" role="status">여는 중…</span>}
+          {row.unread && <span className="unread" role="img" aria-label="새 결과" title="보지 않은 새 결과가 있습니다" />}
+          {row.badge && <span className={row.state === 'error' ? 'badge badge-error' : 'badge'}>{row.badge}</span>}
+          {row.opening !== true && !folder && row.state === 'idle' && row.lastModified !== undefined && <span className="row-time">{ago(row.lastModified, Date.now())}</span>}
+        </span>
+        {details && <span className="row-meta" title={row.worktree ? `${details} · ${row.worktree}` : details}>{details}</span>}
       </button>
       {typeof row.opening === 'string' && <OpenError error={row.opening} retry={() => onOpen(dir, row.sessionId)} />}
       {/* 아직 기록이 없는 새 세션은 바꾸거나 지울 것이 없다 */}
@@ -74,21 +74,20 @@ function Group({ name, found, selected, agents, onOpen, onSelect, onManage }: { 
     <section className="folder" aria-label={`${name} 세션`}>
       <div className="folder-head"><span className="folder-name">{name}</span></div>
       <ul className="rows">
-        {found.map(({ dir, row }) => <RowLine key={row.key ?? row.sessionId} dir={dir} row={row} selected={selected} agents={agents} folder={dir.split('/').filter(Boolean).at(-1)} onOpen={onOpen} onSelect={onSelect} onManage={onManage} />)}
+        {found.map(({ dir, row }) => <RowLine key={row.key ?? row.sessionId} dir={dir} row={row} selected={selected} agents={agents} folder={dir.split('/').filter(Boolean).at(-1) ?? dir} onOpen={onOpen} onSelect={onSelect} onManage={onManage} />)}
       </ul>
     </section>
   )
 }
 
-function Folder({ dir, rows, wanted, open, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, onManage, onToggleFolder, run }: { dir: string; rows: Row[]; wanted: string | null; open: boolean; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
+function Folder({ dir, rows, waiting, wanted, open, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, onManage, onToggleFolder, run }: { dir: string; rows: Row[]; waiting: number; wanted: string | null; open: boolean; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
   const [limit, setLimit] = useState(LIST_PAGE)
-  const count = folderLimit(rows, limit, selected, wanted)
+  const count = useMemo(() => folderLimit(rows, limit, selected, wanted), [rows, limit, selected, wanted])
   useLayoutEffect(() => {
     if (count > limit) setLimit(count)
   }, [count, limit])
   const shown = rows.slice(0, count)
   const name = dir.split('/').filter(Boolean).at(-1) ?? dir
-  const waiting = rows.filter((r) => r.needsAnswer || r.unread).length // 접어 두어도 볼 것이 있으면 알린다
   return (
     <section className="folder">
       <div className="folder-head">
@@ -121,7 +120,7 @@ function Folder({ dir, rows, wanted, open, selected, agents, providers, schedule
 // 목록 아래에 늘 붙어 있는 새 세션 줄. 지금 보는 세션의 폴더에서 열고, 폴더가 여럿이면 고를 수 있다
 type NewSessionProps = { target: ReturnType<typeof newSessionTarget>; onPick: (dir: string) => void; onWorktree: (worktree: boolean) => void }
 
-function NewSession({ state, agents, target, onPick, onWorktree, onOpen }: { state: AppState; agents: AgentChoice[] } & NewSessionProps & Pick<Handlers, 'onOpen'>) {
+function NewSession({ state, agents, target, onPick, onWorktree, onOpen }: { state: Pick<AppState, 'workspaces' | 'opening'>; agents: AgentChoice[] } & NewSessionProps & Pick<Handlers, 'onOpen'>) {
   if (!target) return null
   const { dir, options } = target
   const status = (agent?: string) => state.opening[openId(dir, null, agent, options)]
@@ -173,7 +172,7 @@ export const LIST_MIN = 200
 export const LIST_MAX = 400
 const clampWidth = (w: number) => Math.round(Math.min(LIST_MAX, Math.max(LIST_MIN, w)))
 
-export function SessionList({ state, agents, providers, pins, closed, sort, multi, usage, width, onWidth, hidden, newSession, ...handlers }: { state: AppState; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; onWidth: (width: number) => void; hidden: boolean; newSession: NewSessionProps } & Handlers) {
+export function SessionList({ state, rows, agents, providers, pins, closed, sort, multi, usage, width, onWidth, hidden, newSession, ...handlers }: { state: Pick<AppState, 'workspaces' | 'opening' | 'wanted' | 'selected' | 'schedules'>; rows: ReturnType<typeof sessionList>; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; onWidth: (width: number) => void; hidden: boolean; newSession: NewSessionProps } & Handlers) {
   const scroll = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (hidden || !state.selected) return
@@ -186,7 +185,7 @@ export function SessionList({ state, agents, providers, pins, closed, sort, mult
     if (hidden || !state.wanted) return
     scroll.current!.querySelector(`[data-opening="${CSS.escape(state.wanted)}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [hidden, state.wanted])
-  const { waiting, working } = multi.groups ? attention(state) : { waiting: [], working: [] }
+  const { waiting, working } = multi.groups ? rows : { waiting: [], working: [] }
   const group = { selected: state.selected, agents, onOpen: handlers.onOpen, onSelect: handlers.onSelect, onManage: handlers.onManage }
   return (
     <nav className="list" aria-label="세션 목록" hidden={hidden}>
@@ -205,10 +204,9 @@ export function SessionList({ state, agents, providers, pins, closed, sort, mult
         {/* 상태 묶음의 세션은 잠깐 머물다 가므로 폴더에도 그대로 둔다 */}
         <Group name="확인 필요" found={waiting} {...group} />
         <Group name="작업 중" found={working} {...group} />
-        <Group name="고정" found={pinnedRows(state, pins)} {...group} />
-        {state.workspaces.map((dir) => (
-          // 고정한 세션은 위에 모아 보이므로 폴더에서는 뺀다
-          <Folder key={dir} wanted={state.wanted} dir={dir} rows={sortRows(rowsFor(state, dir).filter((r) => !r.sessionId || !pins.includes(r.sessionId)), sort)} open={!closed.includes(dir)} selected={state.selected} agents={agents} providers={providers} schedules={state.schedules ?? []} {...handlers} />
+        <Group name="고정" found={rows.pinned} {...group} />
+        {rows.folders.map((folder) => (
+          <Folder key={folder.dir} wanted={state.wanted} {...folder} open={!closed.includes(folder.dir)} selected={state.selected} agents={agents} providers={providers} schedules={state.schedules ?? []} {...handlers} />
         ))}
       </div>
       {/* 사용량은 합계만 여기 두고, 누르면 설정의 사용량 표가 열린다. 나머지는 모두 설정 화면에 있다 */}

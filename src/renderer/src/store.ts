@@ -1,6 +1,7 @@
 import { applyOps } from '../../shared/entries'
 import { errorText } from './chatLogic'
-import type { OpenOptions, Schedule, SessionMeta, SessionState, SessionView, WwgEvent } from '../../shared/types'
+import { CLAUDE } from '../../shared/types'
+import type { AgentChoice, FileChange, OpenOptions, Schedule, SessionMeta, SessionState, SessionView, WwgEvent } from '../../shared/types'
 
 export type Notice = { kind: 'error' | 'success' | 'info'; text: string; retry?: () => void }
 
@@ -14,8 +15,8 @@ export function resultNotice(text: string | null): Notice | null {
 }
 
 // unread: 보고 있지 않은 사이에 차례를 마친 세션. 고르면 지운다
-export type AppState = { opening: Record<string, true | string | undefined>; wanted: string | null; workspaces: string[]; lists: Record<string, SessionMeta[]>; views: Record<string, SessionView>; selected: string | null; unread: Record<string, true>; schedules?: Schedule[] }
-export const initialState: AppState = { opening: {}, wanted: null, workspaces: [], lists: {}, views: {}, selected: null, unread: {} }
+export type AppState = { rowVersion: number; opening: Record<string, true | string | undefined>; wanted: string | null; workspaces: string[]; lists: Record<string, SessionMeta[]>; views: Record<string, SessionView>; selected: string | null; unread: Record<string, true>; schedules?: Schedule[] }
+export const initialState: AppState = { rowVersion: 0, opening: {}, wanted: null, workspaces: [], lists: {}, views: {}, selected: null, unread: {} }
 
 const without = (unread: Record<string, true>, key: string | null): Record<string, true> => {
   if (key === null || !unread[key]) return unread
@@ -47,9 +48,10 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'opened': {
       const { view, id } = action
       const views = state.views[view.key] ? state.views : { ...state.views, [view.key]: view }
-      if (!id) return { ...state, views }
+      const rowVersion = views === state.views ? state.rowVersion : state.rowVersion + 1
+      if (!id) return { ...state, views, rowVersion }
       const { [id]: _done, ...opening } = state.opening
-      const next = { ...state, views, opening }
+      const next = { ...state, views, opening, rowVersion }
       return state.wanted === id ? reducer(next, { type: 'select', key: view.key }) : next
     }
     case 'select':
@@ -60,7 +62,7 @@ export function reducer(state: AppState, action: Action): AppState {
       if (e.type === 'schedules') return { ...state, schedules: e.schedules }
       if (e.type === 'gone') {
         const { [e.key]: _gone, ...views } = state.views
-        return { ...state, views, selected: state.selected === e.key ? null : state.selected, unread: without(state.unread, e.key) }
+        return { ...state, views, rowVersion: state.rowVersion + 1, selected: state.selected === e.key ? null : state.selected, unread: without(state.unread, e.key) }
       }
       const view = state.views[e.key]
       if (!view) return state
@@ -69,7 +71,11 @@ export function reducer(state: AppState, action: Action): AppState {
         e.type === 'patch' ? { ...view, ...e.patch } : e.type === 'ops' ? { ...view, entries: applyOps(view.entries, e.ops) } : { ...view, streamingText: view.streamingText + e.text }
       // 일하던 세션이 보고 있지 않은 사이에 끝났다(승인 대기는 목록에 따로 표시된다)
       const finished = e.type === 'patch' && busy(view.state) && !busy(next.state) && e.key !== state.selected
-      return { ...state, views: { ...state.views, [e.key]: next }, unread: finished ? { ...state.unread, [e.key]: true } : state.unread }
+      // shortcut: 목록에서 읽는 필드만 비교한다, 행에 새 정보를 표시할 때 비교 대상도 함께 늘린다
+      const changed = e.type === 'patch' && (view.sessionId !== next.sessionId || view.agent !== next.agent ||
+        view.title !== next.title || view.state !== next.state || view.pending !== next.pending ||
+        view.dir !== next.dir || view.workspace !== next.workspace || view.worktree !== next.worktree)
+      return { ...state, rowVersion: changed ? state.rowVersion + 1 : state.rowVersion, views: { ...state.views, [e.key]: next }, unread: finished ? { ...state.unread, [e.key]: true } : state.unread }
     }
   }
 }
@@ -110,29 +116,31 @@ export function rowsFor(state: AppState, dir: string): Row[] {
   const list = state.lists[dir] ?? []
   const listed = new Set(list.map((m) => m.sessionId))
   const views = Object.values(state.views).filter((v) => workspaceOf(v) === dir)
+  const opened = new Map<string, SessionView>()
+  for (const view of views) {
+    if (view.sessionId !== null && !opened.has(view.sessionId)) opened.set(view.sessionId, view)
+  }
   const fresh = views.filter((v) => v.sessionId === null || !listed.has(v.sessionId)).reverse()
   return [
     ...fresh.map((v) => toRow(v, state.unread[v.key] === true)),
     ...list.map((m) => {
-      const open = views.find((v) => v.sessionId === m.sessionId)
+      const open = opened.get(m.sessionId)
       return open ? { ...toRow(open, state.unread[open.key] === true, m.title), lastModified: m.lastModified } : { opening: state.opening[openId(dir, m.sessionId)], key: null, sessionId: m.sessionId, agent: m.agent, title: m.title, state: 'idle' as const, needsAnswer: false, unread: false, lastModified: m.lastModified, ...withWorktree(m.worktree?.branch) }
     }),
   ]
 }
 
 export type Found = { dir: string; row: Row }
-const allRows = (state: AppState): Found[] => state.workspaces.flatMap((dir) => rowsFor(state, dir).map((row) => ({ dir, row })))
+export const allRows = (state: AppState): Found[] => state.workspaces.flatMap((dir) => rowsFor(state, dir).map((row) => ({ dir, row })))
 
 // 고정한 세션을 고정한 순서대로. 지웠거나 보관해서 목록에 없는 것은 빠진다
-export function pinnedRows(state: AppState, pins: string[]): Found[] {
+export function pinnedRows(all: Found[], pins: string[]): Found[] {
   if (!pins.length) return []
-  const all = allRows(state)
   return pins.flatMap((id) => all.find((f) => f.row.sessionId === id) ?? [])
 }
 
 // 목록 맨 위에 모아 보일 세션. waiting: 승인·질문을 기다리거나 보지 않은 결과가 있다. working: 실행 중
-export function attention(state: AppState): { waiting: Found[]; working: Found[] } {
-  const all = allRows(state)
+export function attention(all: Found[]): { waiting: Found[]; working: Found[] } {
   return { waiting: all.filter((f) => f.row.needsAnswer || f.row.unread), working: all.filter((f) => f.row.state === 'running' && !f.row.needsAnswer) }
 }
 
@@ -150,10 +158,26 @@ export function sortRows(rows: Row[], sort: Sort): Row[] {
   return [...rows].sort(sort === 'name' ? (a, b) => a.title.localeCompare(b.title, 'ko') : (a, b) => rank(a) - rank(b))
 }
 
+export function sessionList(state: AppState, pins: string[], sort: Sort) {
+  const all: Found[] = []
+  const folders = state.workspaces.map((dir) => {
+    const rows = rowsFor(state, dir)
+    for (const row of rows) all.push({ dir, row })
+    const unpinned = rows.filter((r) => !r.sessionId || !pins.includes(r.sessionId))
+    return { dir, rows: sortRows(unpinned, sort), waiting: unpinned.filter((r) => r.needsAnswer || r.unread).length }
+  })
+  return { folders, pinned: pinnedRows(all, pins), ...attention(all) }
+}
+
+export function rowDetails(row: Row, agents: AgentChoice[], folder?: string) {
+  const cli = row.agent === CLAUDE ? folder && 'Claude Code' : agents.find((a) => a.id === row.agent)?.name ?? row.agent
+  return [folder, cli, row.worktree && '워크트리'].filter(Boolean).join(' · ')
+}
+
 // 왼쪽 목록에 보이는 차례: 고정한 세션, 그다음 폴더별(접은 폴더는 건너뛴다). 글쇠로 세션 사이를 옮길 때 쓴다
-export function visibleRows(state: AppState, pins: string[], closed: string[], sort: Sort): Found[] {
-  const inFolders = state.workspaces.filter((dir) => !closed.includes(dir)).flatMap((dir) => sortRows(rowsFor(state, dir).filter((r) => !r.sessionId || !pins.includes(r.sessionId)), sort).map((row) => ({ dir, row })))
-  return [...pinnedRows(state, pins), ...inFolders]
+export function visibleRows({ pinned, folders }: ReturnType<typeof sessionList>, closed: string[]): Found[] {
+  const inFolders = folders.filter(({ dir }) => !closed.includes(dir)).flatMap(({ dir, rows }) => rows.map((row) => ({ dir, row })))
+  return [...pinned, ...inFolders]
 }
 
 // 지금 고른 세션의 다음(delta 1)이나 이전(-1). 끝에서는 반대쪽 끝으로 돈다
@@ -212,12 +236,39 @@ export function activeSessions(state: AppState): SessionView[] {
   return Object.values(state.views).filter((v) => busy(v.state))
 }
 
-export function showActivePanel(state: AppState): boolean {
-  return activeSessions(state).length >= 2
+export function showActivePanel(sessions: SessionView[]): boolean {
+  return sessions.length >= 2
 }
 
 export function progressLabel(done: number, total: number): string {
   return total === 0 ? '—' : `${done}/${total}`
+}
+
+export function goalToggle(expanded: boolean, height: number, visible: number) {
+  return expanded ? '접기' : height > visible ? '더 보기' : null
+}
+
+export const FILE_PAGE = 50
+
+export function fileRange(range: { query: string; limit: number }, query?: string) {
+  return query === undefined ? { ...range, limit: range.limit + FILE_PAGE } : { query, limit: FILE_PAGE }
+}
+
+export function filePage(changes: FileChange[], query: string, limit: number) {
+  const word = query.trim().toLowerCase()
+  const counts = new Map<string, number>()
+  const shown: (FileChange & { dir: string; name: string; duplicate: boolean })[] = []
+  let remaining = 0
+  for (const file of changes) {
+    const cut = file.path.replace(/\/$/, '').lastIndexOf('/') + 1
+    const name = file.path.slice(cut)
+    counts.set(name, (counts.get(name) ?? 0) + 1)
+    if (word && !file.path.toLowerCase().includes(word)) continue
+    if (shown.length < limit) shown.push({ ...file, dir: file.path.slice(0, cut), name, duplicate: false })
+    else remaining++
+  }
+  for (const file of shown) file.duplicate = counts.get(file.name)! > 1
+  return { shown, remaining }
 }
 
 export const LIST_PAGE = 20
