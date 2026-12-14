@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ARCHIVE_DAYS } from '../../shared/archive'
 import { errorText } from './chatLogic'
 
-// 세션 하나의 이름 바꾸기, 보관, 영구 삭제. 영구 삭제는 메인 프로세스가 한 번 더 묻는다
-export function SessionSheet({ sessionId, title, onChanged, onClose }: { sessionId: string; title: string; onChanged: () => void; onClose: () => void }) {
+// 세션 하나의 이름 바꾸기, 고정, 보관, 영구 삭제. 영구 삭제는 메인 프로세스가 한 번 더 묻는다
+export function SessionSheet({ sessionId, title, pinned, onTogglePin, onChanged, onClose }: { sessionId: string; title: string; pinned: boolean; onTogglePin: () => void; onChanged: () => void; onClose: () => void }) {
   const box = useRef<HTMLDialogElement>(null)
   const [name, setName] = useState(title)
   const [error, setError] = useState<string | null>(null)
@@ -33,6 +33,7 @@ export function SessionSheet({ sessionId, title, onChanged, onClose }: { session
         </label>
         {error && <p className="notice" role="alert">{error}</p>}
         <div className="provider-actions">
+          <button type="button" className="button" title="목록 맨 위의 고정 묶음에 둡니다" onClick={() => { onTogglePin(); box.current?.close() }}>{pinned ? '고정 풀기' : '고정'}</button>
           <button type="button" className="button" title={`목록에서 숨깁니다. ${ARCHIVE_DAYS}일 뒤 기록까지 지워지고, 그 전에는 설정의 보관함에서 되살릴 수 있습니다`} onClick={() => run(window.wwg.archiveSession(sessionId))}>보관</button>
           <button type="button" className="button button-danger" title="대화 기록 파일을 지웁니다. 되돌릴 수 없습니다" onClick={() => run(window.wwg.deleteSession(sessionId))}>영구 삭제</button>
           <span className="spacer" />

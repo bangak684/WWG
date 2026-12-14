@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { SessionView } from '../../shared/types'
-import { initialState, reducer, rowsFor, titleOf, type AppState } from './store'
+import { ago, initialState, pinnedRows, reducer, rowsFor, titleOf, type AppState } from './store'
 import { toRepeat } from './Schedules'
 
 const view = (over: Partial<SessionView>): SessionView => ({
@@ -69,4 +69,26 @@ test('오류로 끝나도 안 읽음이고, 쉬던 세션의 다른 패치나 �
   expect(s.unread).toEqual({ a: true })
   s = reducer(s, { type: 'event', event: { type: 'gone', key: 'a' } })
   expect(s.unread).toEqual({})
+})
+
+test('고정한 세션은 고정한 순서대로 따로 모으고, 없어진 세션은 뺀다', () => {
+  const meta = (sessionId: string, dir: string, lastModified: number) => ({ sessionId, dir, title: `제목 ${sessionId}`, lastModified, agent: 'claude' })
+  let s: AppState = { ...initialState, workspaces: ['/a', '/b'], lists: { '/a': [meta('a1', '/a', 5), meta('a2', '/a', 3)], '/b': [meta('b1', '/b', 9)] } }
+  s = reducer(s, { type: 'opened', view: view({ key: 'new', dir: '/a' }) }) // 기록이 없는 새 세션은 고정할 수 없다
+  expect(pinnedRows(s, ['b1', 'gone', 'a2']).map((f) => [f.dir, f.row.sessionId])).toEqual([['/b', 'b1'], ['/a', 'a2']])
+  expect(pinnedRows(s, [])).toEqual([])
+  // 목록의 줄은 마지막 활동 시각을 가진다
+  expect(rowsFor(s, '/a').map((r) => r.lastModified)).toEqual([undefined, 5, 3])
+})
+
+test('마지막 활동을 짧게 적는다', () => {
+  const MIN = 60_000
+  expect(ago(1000, 1000 + 20_000)).toBe('방금')
+  expect(ago(0, 5 * MIN)).toBe('5분')
+  expect(ago(0, 59 * MIN)).toBe('59분')
+  expect(ago(0, 3 * 60 * MIN)).toBe('3시간')
+  expect(ago(0, 2 * 24 * 60 * MIN)).toBe('2일')
+  expect(ago(0, 21 * 24 * 60 * MIN)).toBe('3주')
+  expect(ago(0, 400 * 24 * 60 * MIN)).toBe('1년')
+  expect(ago(5000, 1000)).toBe('방금') // 시계가 어긋나도 음수를 내지 않는다
 })

@@ -103,6 +103,7 @@ export interface WwgApi {
   workspaces(): Promise<string[]>
   addWorkspace(): Promise<string[]> // 폴더 선택 창. 취소하면 기존 목록
   removeWorkspace(dir: string): Promise<string[]>
+  openWorkspace(dir: string): Promise<void> // Finder에서 연다
   sessions(dir: string): Promise<SessionMeta[]>
   agents(): Promise<AgentChoice[]> // 첫 항목이 Claude
   open(dir: string, sessionId: string | null, agent?: string, options?: OpenOptions): Promise<SessionView> // agent와 options는 새 세션에만 쓴다

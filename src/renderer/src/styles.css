@@ -23,8 +23,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 /* 세 칸: 세션 목록 | 대화 | 요약 */
 .app { display: grid; grid-template-columns: 240px minmax(0, 1fr) 300px; height: 100%; }
 .app > * { min-height: 0; }
-/* 오른쪽 요약을 접으면 대화가 그 자리를 쓴다 */
-.app-wide { grid-template-columns: 240px minmax(0, 1fr); }
+/* 칸의 폭은 App이 정한다(목록 폭 조절, 목록·요약 접기) */
+/* 왼쪽 목록을 접으면 창의 신호등 단추 자리를 비워 둔다 */
+.app-nolist .chat-head { padding-left: 84px; }
 .app > [hidden] { display: none; }
 #root > .empty { display: grid; gap: 12px; place-content: center; justify-items: start; height: 100%; }
 #root > .empty p { margin: 0; max-width: 480px; overflow-wrap: anywhere; }
@@ -41,11 +42,19 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .badge { flex: none; padding: 0 6px; border-radius: 9px; background: var(--wait); color: var(--wait-ink); font-size: 11px; font-weight: 600; line-height: 18px; }
 
 /* 왼쪽: 폴더별 세션 목록 */
-.list { display: flex; flex-direction: column; min-height: 0; padding: 8px 6px 8px; background: var(--surface); border-right: 1px solid var(--line); }
+.list { position: relative; display: flex; flex-direction: column; min-height: 0; padding: 8px 6px 8px; background: var(--surface); border-right: 1px solid var(--line); }
+/* 목록과 대화 사이를 끌어 폭을 바꾸는 손잡이 */
+.list-resize { position: absolute; top: 0; right: -4px; z-index: 2; width: 7px; height: 100%; cursor: col-resize; -webkit-app-region: no-drag; }
+.list-resize:hover, .list-resize:active, .list-resize:focus-visible { background: linear-gradient(to right, transparent 2px, var(--accent) 2px, var(--accent) 4px, transparent 4px); outline: none; }
 .list-scroll { flex: 1; min-height: 0; margin-inline: -6px; padding: 0 6px 10px; overflow-y: auto; }
 .folder { margin-bottom: 14px; }
 .folder-head { display: flex; align-items: center; gap: 4px; padding: 4px 4px 4px 8px; }
 .folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+/* 폴더 이름을 누르면 그 폴더를 접는다 */
+button.folder-name { display: flex; align-items: center; gap: 6px; border-radius: 4px; }
+button.folder-name::before { content: ''; flex: none; width: 5px; height: 5px; margin: 0 1px 2px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; rotate: 45deg; transition: rotate 0.15s var(--ease); }
+button.folder-name[aria-expanded='false']::before { margin-bottom: 0; rotate: -45deg; }
+.row-time { flex: none; color: var(--muted); font-size: 11px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .icon-button { flex: none; width: 22px; height: 22px; border-radius: 5px; color: var(--muted); text-align: center; line-height: 20px; }
 .icon-button:hover { background: var(--hover); color: var(--ink); }
 .folder-head .icon-button { opacity: 0; }

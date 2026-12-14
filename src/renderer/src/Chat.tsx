@@ -299,7 +299,7 @@ function Composer({ view, seed }: { view: SessionView; seed: string }) {
 }
 
 // seed: 갈라낸 세션의 입력창에 처음 채울 글. onRewind, onFork는 App이 만들어 둔 것이라 바뀌지 않는다
-export function Chat({ view, title, seed, rail, onToggleRail, onRewind, onFork }: { view: SessionView | null; title: string; seed: string; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
+export function Chat({ view, title, seed, list, onToggleList, rail, onToggleRail, onRewind, onFork }: { view: SessionView | null; title: string; seed: string; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
   const key = view?.key
   const can = view?.agent === CLAUDE && view.sessionId !== null
   const rewinds = useMemo(() => (key && can ? { files: (id: string) => onRewind(key, id), fork: (id: string) => onFork(key, id) } : undefined), [key, can, onRewind, onFork])
@@ -318,6 +318,12 @@ export function Chat({ view, title, seed, rail, onToggleRail, onRewind, onFork }
   return (
     <main className="chat">
       <header className="chat-head">
+        <button className="icon-button" aria-label="왼쪽 목록" aria-pressed={list} title={`왼쪽 목록 ${list ? '접기' : '펴기'} (⌘B)`} onClick={onToggleList}>
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+            <rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2" />
+            <path d="M5.8 2.7v10.6" />
+          </svg>
+        </button>
         <div className="chat-title">
           <h1>{title}</h1>
           <p title={view.dir}>{view.dir}</p>
@@ -326,7 +332,7 @@ export function Chat({ view, title, seed, rail, onToggleRail, onRewind, onFork }
           <StateDot state={view.state} />
           <span aria-hidden="true">{view.compacting ? '압축 중' : STATE_LABEL[view.state]}</span>
         </span>
-        <button className="icon-button" aria-label="오른쪽 요약" aria-pressed={rail} title={`오른쪽 요약 ${rail ? '접기' : '펴기'} (⌘B)`} onClick={onToggleRail}>
+        <button className="icon-button" aria-label="오른쪽 요약" aria-pressed={rail} title={`오른쪽 요약 ${rail ? '접기' : '펴기'} (⌘⇧B)`} onClick={onToggleRail}>
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
             <rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2" />
             <path d="M10.2 2.7v10.6" />
