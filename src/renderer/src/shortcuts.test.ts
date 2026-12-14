@@ -12,6 +12,7 @@ test('⌘ 단축키를 동작으로 바꾼다', () => {
   expect(shortcutOf(key('Digit9'))).toEqual({ type: 'jump', index: 8 })
   expect(shortcutOf(key('Period'))).toEqual({ type: 'interrupt' })
   expect(shortcutOf(key('Comma'))).toEqual({ type: 'settings' })
+  expect(shortcutOf(key('KeyB'))).toEqual({ type: 'rail' })
   expect(shortcutOf(key('Enter'))).toEqual({ type: 'approve' })
   expect(shortcutOf(key('Backspace', { shiftKey: true }))).toEqual({ type: 'deny' })
 })

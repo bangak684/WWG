@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { imageProblem, type ImageInput } from '../../shared/attachments'
@@ -13,7 +13,30 @@ const DETAIL_LIMIT = 20_000
 
 // 원시 HTML 플러그인은 쓰지 않는다. 링크는 새 창 요청으로 바꿔서 메인 프로세스가 http/https만 브라우저로 넘긴다
 const plugins = [remarkGfm]
-const components: Components = { a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" /> }
+
+// 누르면 글을 클립보드에 넣고 잠깐 "복사됨"으로 바뀐다
+function Copy({ text, label = '복사' }: { text: () => string; label?: string }) {
+  const [done, setDone] = useState(false)
+  useEffect(() => {
+    if (!done) return
+    const timer = setTimeout(() => setDone(false), 1500)
+    return () => clearTimeout(timer)
+  }, [done])
+  return <button type="button" className="quiet" onClick={() => navigator.clipboard.writeText(text()).then(() => setDone(true), () => {})}>{done ? '복사됨' : label}</button>
+}
+
+// 코드 블록: 오른쪽 위에 복사 단추
+function Code({ node: _node, ...props }: ComponentProps<'pre'> & { node?: unknown }) {
+  const pre = useRef<HTMLPreElement>(null)
+  return (
+    <div className="code">
+      <pre ref={pre} {...props} />
+      <span className="msg-actions"><Copy text={() => pre.current?.textContent ?? ''} /></span>
+    </div>
+  )
+}
+
+const components: Components = { a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />, pre: Code }
 
 const Prose = memo(function Prose({ text }: { text: string }) {
   return (
@@ -61,7 +84,12 @@ const EntryView = memo(function EntryView({ entry, rewinds }: { entry: Entry; re
         </div>
       )
     case 'assistant':
-      return <Prose text={entry.text} />
+      return (
+        <div className="answer">
+          <Prose text={entry.text} />
+          <span className="msg-actions"><Copy text={() => entry.text} label="답 복사" /></span>
+        </div>
+      )
     case 'tool':
       return <ToolEntry entry={entry} />
     case 'error':
@@ -90,13 +118,24 @@ function Work({ entries, live }: { entries: Entry[]; live: boolean }) {
 function Thread({ view, rewinds }: { view: SessionView; rewinds?: Rewinds }) {
   const box = useRef<HTMLDivElement>(null)
   const atBottom = useRef(true)
+  const [away, setAway] = useState(false) // 위로 올려 읽는 중
+  const lastUser = useRef(view.entries.findLast((e) => e.kind === 'user')?.id)
   const [shown, setShown] = useState(PAGE)
+  const streaming = useDeferredValue(view.streamingText) // 긴 답을 받는 동안에도 입력과 스크롤이 밀리지 않게 한다
   const items = useMemo(() => groupTurns(view.entries.slice(-shown)), [view.entries, shown])
   const active = view.state === 'running' || view.state === 'requires_action'
   // 맨 아래를 보고 있을 때만 새 내용을 따라간다. 위로 올려 읽는 중에는 건드리지 않는다
   useLayoutEffect(() => {
+    // 내가 방금 보낸 글은 어디를 읽고 있었든 따라간다
+    const user = view.entries.findLast((e) => e.kind === 'user')?.id
+    if (user !== lastUser.current) atBottom.current = true
+    lastUser.current = user
     if (atBottom.current && box.current) box.current.scrollTop = box.current.scrollHeight
-  }, [view.entries, view.streamingText, view.pending])
+  }, [view.entries, streaming, view.pending])
+  const toBottom = () => {
+    atBottom.current = true
+    box.current?.scrollTo({ top: box.current.scrollHeight })
+  }
   const hidden = Math.max(0, view.entries.length - shown)
   return (
     <div
@@ -105,6 +144,7 @@ function Thread({ view, rewinds }: { view: SessionView; rewinds?: Rewinds }) {
       onScroll={(e) => {
         const el = e.currentTarget
         atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+        setAway(!atBottom.current)
       }}
     >
       <div className="thread-inner">
@@ -114,9 +154,9 @@ function Thread({ view, rewinds }: { view: SessionView; rewinds?: Rewinds }) {
           const live = active && item.current
           return <Work key={`${item.id}:${live}`} entries={item.entries} live={live} />
         })}
-        {view.streamingText && <Prose text={view.streamingText} />}
+        {streaming && <Prose text={streaming} />}
         {/* 보내고 첫 글이 오기 전, 도구가 도는 동안에도 살아 있음을 보인다 */}
-        {view.state === 'running' && !view.streamingText && (
+        {view.state === 'running' && !streaming && (
           <p className="thinking" role="status">
             <i /><i /><i />
             <span className={view.compacting ? undefined : 'sr-only'}>{view.compacting ? '대화를 압축하는 중' : '응답을 기다리는 중'}</span>
@@ -124,11 +164,16 @@ function Thread({ view, rewinds }: { view: SessionView; rewinds?: Rewinds }) {
         )}
         {view.pending.map((request) => <RequestCard key={request.id} sessionKey={view.key} request={request} />)}
       </div>
+      {away && <div className="to-bottom"><button className="button" onClick={toBottom}>맨 아래로</button></div>}
     </div>
   )
 }
 
 type Attached = ImageInput & { id: number; name: string }
+
+// 세션마다 쓰던 글. 다른 세션을 보고 와도 남는다.
+// shortcut: 앱을 끄면 사라지고 붙인 이미지는 남기지 않는다, 그게 불편해지면 파일에 저장한다
+const drafts = new Map<string, string>()
 
 // 파일을 base64로 읽는다. data URL의 머리말은 뗀다
 const readBase64 = (file: File) =>
@@ -140,7 +185,11 @@ const readBase64 = (file: File) =>
   })
 
 function Composer({ view, seed }: { view: SessionView; seed: string }) {
-  const [text, setText] = useState(seed)
+  const [text, setText] = useState(seed || (drafts.get(view.key) ?? ''))
+  useEffect(() => {
+    if (text) drafts.set(view.key, text)
+    else drafts.delete(view.key)
+  }, [text, view.key])
   const [images, setImages] = useState<Attached[]>([])
   const [error, setError] = useState<string | null>(null)
   const busy = useRef(false)
@@ -250,7 +299,7 @@ function Composer({ view, seed }: { view: SessionView; seed: string }) {
 }
 
 // seed: 갈라낸 세션의 입력창에 처음 채울 글. onRewind, onFork는 App이 만들어 둔 것이라 바뀌지 않는다
-export function Chat({ view, title, seed, onRewind, onFork }: { view: SessionView | null; title: string; seed: string; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
+export function Chat({ view, title, seed, rail, onToggleRail, onRewind, onFork }: { view: SessionView | null; title: string; seed: string; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
   const key = view?.key
   const can = view?.agent === CLAUDE && view.sessionId !== null
   const rewinds = useMemo(() => (key && can ? { files: (id: string) => onRewind(key, id), fork: (id: string) => onFork(key, id) } : undefined), [key, can, onRewind, onFork])
@@ -277,6 +326,12 @@ export function Chat({ view, title, seed, onRewind, onFork }: { view: SessionVie
           <StateDot state={view.state} />
           <span aria-hidden="true">{view.compacting ? '압축 중' : STATE_LABEL[view.state]}</span>
         </span>
+        <button className="icon-button" aria-label="오른쪽 요약" aria-pressed={rail} title={`오른쪽 요약 ${rail ? '접기' : '펴기'} (⌘B)`} onClick={onToggleRail}>
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+            <rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2" />
+            <path d="M10.2 2.7v10.6" />
+          </svg>
+        </button>
       </header>
       {/* 세션을 바꾸면 스크롤 위치와 쓰던 글을 새로 시작한다 */}
       <Thread key={`thread:${view.key}`} view={view} rewinds={rewinds} />

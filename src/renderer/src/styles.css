@@ -23,6 +23,11 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 /* 세 칸: 세션 목록 | 대화 | 요약 */
 .app { display: grid; grid-template-columns: 240px minmax(0, 1fr) 300px; height: 100%; }
 .app > * { min-height: 0; }
+/* 오른쪽 요약을 접으면 대화가 그 자리를 쓴다 */
+.app-wide { grid-template-columns: 240px minmax(0, 1fr); }
+.app > [hidden] { display: none; }
+#root > .empty { display: grid; gap: 12px; place-content: center; justify-items: start; height: 100%; }
+#root > .empty p { margin: 0; max-width: 480px; overflow-wrap: anywhere; }
 
 /* 상태 점 */
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--idle); }
@@ -298,7 +303,18 @@ kbd { display: inline-block; margin-left: 6px; padding: 0 4px; border: 1px solid
 .attached li { position: relative; }
 .attached img { display: block; width: 64px; height: 64px; border: 1px solid var(--line); border-radius: 6px; object-fit: cover; }
 .attached .icon-button { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); font-size: 12px; line-height: 15px; }
-.msg-user { position: relative; }
+.msg-user, .answer, .code { position: relative; }
+.answer:hover > .msg-actions, .code:hover > .msg-actions { opacity: 1; }
+.code > .msg-actions { top: 6px; bottom: auto; right: 6px; }
+.answer > .msg-actions { right: 0; }
+/* 위로 올려 읽는 동안 아래에 떠 있는 단추. 높이를 차지하지 않는다 */
+.to-bottom { position: sticky; bottom: 0; display: flex; justify-content: center; height: 0; }
+.to-bottom .button { translate: 0 -42px; border-radius: 14px; box-shadow: var(--shadow-pop); }
+/* 보지 않은 새 결과 */
+.unread { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.row:has(.unread) .row-title { font-weight: 600; }
+.chat-head .icon-button { display: grid; place-items: center; width: 26px; height: 26px; -webkit-app-region: no-drag; }
+.chat-head .icon-button[aria-pressed='true'] { color: var(--ink); }
 /* 글 위에 올렸을 때와 키보드로 들어왔을 때만 보인다 */
 .msg-actions { position: absolute; right: 8px; bottom: -14px; display: flex; gap: 2px; padding: 1px; border: 1px solid var(--line); border-radius: 7px; background: var(--raised); box-shadow: var(--shadow-pop); opacity: 0; transition: opacity 0.12s ease; }
 .msg-user:hover .msg-actions, .msg-actions:focus-within { opacity: 1; }

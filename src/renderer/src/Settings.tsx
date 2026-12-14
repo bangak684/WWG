@@ -11,6 +11,7 @@ import { UsageReportView } from './Usage'
 
 const SECTIONS = [['look', '모양'], ['providers', '프로바이더'], ['folders', '폴더'], ['library', '스킬·플러그인'], ['compact', '자동 압축'], ['usage', '사용량'], ['keys', '단축키']] as const
 type Section = (typeof SECTIONS)[number][0]
+let lastSection: Section = 'look' // 다시 열면 보던 구획부터 보인다
 
 export function Gear() {
   return (
@@ -42,7 +43,8 @@ type Props = {
 // 설정 화면. 창 전체를 덮고, 왼쪽에서 구획을 고른다. 모달 대화 상자라 Esc로 돌아가고 뒤의 화면은 그대로 남는다
 export function Settings({ look, onLook, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, library, onInstallLibrary, onRemoveLibrary, notice, onClose }: Props) {
   const box = useRef<HTMLDialogElement>(null)
-  const [section, setSection] = useState<Section>('look')
+  const [section, setSection] = useState<Section>(lastSection)
+  lastSection = section
   useEffect(() => {
     box.current?.showModal()
   }, [])
