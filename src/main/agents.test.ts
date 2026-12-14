@@ -35,6 +35,13 @@ test('파일의 에이전트를 더하고, 같은 id는 파일이 이기고, 틀
   expect(agents.find((a) => a.id === 'omp')?.command).toBe('/opt/omp')
 })
 
+test('Codex 프리셋은 npx로 @agentclientprotocol/codex-acp 고정 버전을 실행한다', () => {
+  expect(AGENT_PRESETS.find((a) => a.id === 'codex')).toMatchObject({
+    command: 'npx',
+    args: ['-y', '@agentclientprotocol/codex-acp@2.15.0'],
+  })
+})
+
 test('OpenCode가 기본 목록에 있다', () => {
   expect(AGENT_PRESETS.find((a) => a.id === 'opencode')).toEqual({ id: 'opencode', name: 'OpenCode', command: 'opencode', args: ['acp'], login: 'opencode auth login' })
 })

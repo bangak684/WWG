@@ -20,7 +20,7 @@ npm run package   # release/mac-arm64/WWG.app 생성 (이 Mac용 임시 서명)
 
 ## 다른 에이전트
 
-목록 아래 "+ 새 세션" 옆 "다른 CLI"나 오른쪽 "정보"의 "사용 CLI"에서 Codex, Muse Code, Oh My Pi, Hermes, Antigravity, OpenCode를 고를 수 있다. ACP(Agent Client Protocol)로 붙으며, 각 에이전트는 터미널에서 먼저 설치·로그인해 둔다. Codex는 처음 쓸 때 `npx`가 ACP 어댑터(`@zed-industries/codex-acp`)를 내려받는다. Antigravity는 Antigravity CLI의 `agy acp`로 붙는다. 터미널에서 `agy`를 한 번 실행하거나 `agy acp --login`으로 먼저 로그인해 둔다. OpenCode는 `opencode acp`로 붙는다. OpenCode Go·Zen 같은 구독은 터미널에서 `opencode auth login`으로 연결해 두면 오른쪽 "정보"의 모델 목록에 나오고, 거기서 고른다. 실제 대화까지는 확인하지 않았다.
+목록 아래 "+ 새 세션" 옆 "다른 CLI"나 오른쪽 "정보"의 "사용 CLI"에서 Codex, Muse Code, Oh My Pi, Hermes, Antigravity, OpenCode를 고를 수 있다. ACP(Agent Client Protocol)로 붙으며, 각 에이전트는 터미널에서 먼저 설치·로그인해 둔다. Codex는 처음 쓸 때 `npx`가 ACP 어댑터(`@agentclientprotocol/codex-acp`)를 내려받는다. Antigravity는 Antigravity CLI의 `agy acp`로 붙는다. 터미널에서 `agy`를 한 번 실행하거나 `agy acp --login`으로 먼저 로그인해 둔다. OpenCode는 `opencode acp`로 붙는다. OpenCode Go·Zen 같은 구독은 터미널에서 `opencode auth login`으로 연결해 두면 오른쪽 "정보"의 모델 목록에 나오고, 거기서 고른다. 실제 대화까지는 확인하지 않았다.
 
 ### Antigravity 권한 자동 허용
 
