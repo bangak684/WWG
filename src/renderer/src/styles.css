@@ -305,11 +305,14 @@ progress::-webkit-progress-value { border-radius: 2px; background: var(--accent)
 .provider-kind { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
 .provider-form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .multi-form { min-width: 0; margin-inline: 0; padding: 0; border: 0; }
+.subagent-row { border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.subagent-fields { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; margin-top: 4px; }
+.subagent-fields input { min-width: 0; }
 .archive-targets { max-height: 180px; overflow: auto; overflow-wrap: anywhere; padding-left: 20px; }
 .provider-form label { display: flex; flex-direction: column; gap: 3px; }
 .provider-form label > span:first-child { color: var(--muted); font-size: 12px; }
 .provider-form .check { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-.provider-form input[type='password'], .provider-form input[type='number'], .provider-form select { font: inherit; color: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
+.subagent-fields input[type='text'], .provider-form input[type='password'], .provider-form input[type='number'], .provider-form select { font: inherit; color: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
 .provider-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 /* 워크트리와 예약 실행 */
 .worktree-toggle { flex: none; display: flex; align-items: center; gap: 3px; padding: 0 4px; color: var(--muted); font-size: 12px; white-space: nowrap; }

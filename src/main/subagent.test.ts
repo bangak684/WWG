@@ -8,7 +8,7 @@ import { AGENT_PRESETS, createSessionIndex, type AgentDef } from './agents'
 import type { Reviewer } from './approval'
 import type { AskResult } from './permissions'
 import { SessionManager, type Sdk } from './sessions'
-import { runSubagent, subagentTool, type Ask } from './subagent'
+import { createLimiter, runSubagent, subagentOptions, subagentTool, type Ask } from './subagent'
 
 const FAKE_AGY = fileURLToPath(new URL('./fixtures/fake-agy.mjs', import.meta.url))
 const dirs: string[] = []
@@ -16,9 +16,9 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
 })
 
-type Setup = { command?: string; auth?: 'missing'; verdict?: 'allow' | 'ask'; answer?: 'allow' | 'deny' }
+type Setup = { model?: string; command?: string; auth?: 'missing'; verdict?: 'allow' | 'ask'; answer?: 'allow' | 'deny' }
 
-async function delegate({ command, auth, verdict = 'allow', answer = 'allow' }: Setup = {}) {
+async function delegate({ model, command, auth, verdict = 'allow', answer = 'allow' }: Setup = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'wwg-sub-'))
   dirs.push(dir)
   const def: AgentDef = { ...(AGENT_PRESETS.find((a) => a.id === 'antigravity') as AgentDef), command: process.execPath, args: [FAKE_AGY] }
@@ -34,10 +34,10 @@ async function delegate({ command, auth, verdict = 'allow', answer = 'allow' }: 
   }
   const env = Object.fromEntries(Object.entries({ ...process.env, ...(command ? { FAKE_AGY_COMMAND: command } : {}), ...(auth ? { FAKE_AGY_AUTH: auth } : {}) }).filter((e): e is [string, string] => e[1] !== undefined))
   const index = createSessionIndex(join(dir, 'agent-sessions.json'))
-  const t = subagentTool({ def, index, cwd: dir, env, review, ask })
+  const t = subagentTool({ def, index, cwd: dir, env, review, ask, model, role: '코드 검토', limit: createLimiter(3) })
   const result = await t.handler({ task: '테스트를 돌려줘' }, {})
   const text = result.content.map((c) => (c.type === 'text' ? c.text : '')).join('')
-  return { result, text, asked, reviewed, index, dir }
+  return { result, text, asked, reviewed, index, dir, description: t.description }
 }
 
 test('하위 에이전트: 읽기·검사 명령은 규칙으로 자동 허용하고 답과 기록을 돌려준다', async () => {
@@ -108,14 +108,18 @@ test('세션 관리: Claude 세션에만 하위 에이전트 도구를 붙이고
   let ask: ((n: string, i: Record<string, unknown>, o: { signal: AbortSignal; toolUseID: string }) => Promise<AskResult>) | null = null
   const hook = vi.fn((ctx: { dir: string; env: Record<string, string>; ask: NonNullable<typeof ask> }) => {
     ask = ctx.ask
-    return { antigravity: { type: 'stdio' as const, command: 'x' } }
+    return { append: '위임 지침', mcpServers: { antigravity: { type: 'stdio' as const, command: 'x' } } }
   })
-  const manager = new SessionManager({ sdk: sdk(), agents: { antigravity: sdk() }, env: { PATH: '/bin' }, emit: () => {}, readGit: async () => NO_GIT, subagents: hook })
+  const manager = new SessionManager({ sdk: sdk(), agents: { antigravity: sdk() }, env: { PATH: '/bin' }, emit: () => {}, readGit: async () => NO_GIT, subagents: hook,
+    library: (agent) => agent === 'claude' ? { append: '스킬 목록', mcpServers: { wwg: { type: 'stdio', command: 'lib' } }, allowedTools: ['mcp__wwg__load_skill'] } : {},
+  })
   const view = await manager.open('/tmp/w', null)
   await manager.send(view.key, '안녕')
   expect(hook).toHaveBeenCalledTimes(1)
   expect(hook.mock.calls[0][0]).toMatchObject({ dir: '/tmp/w', env: { PATH: '/bin' } })
-  expect(optionsSeen[0].mcpServers).toEqual({ antigravity: { type: 'stdio', command: 'x' } })
+  expect(optionsSeen[0].systemPrompt).toMatchObject({ append: '스킬 목록\n\n위임 지침' })
+  expect(optionsSeen[0].allowedTools).toEqual(['mcp__wwg__load_skill'])
+  expect(optionsSeen[0].mcpServers).toEqual({ wwg: { type: 'stdio', command: 'lib' }, antigravity: { type: 'stdio', command: 'x' } })
   // 하위 에이전트가 물으면 부른 세션에 권한 카드가 뜨고, 답하면 풀린다
   const answer = ask!('Antigravity · Bash', { command: 'git push' }, { signal: new AbortController().signal, toolUseID: 'antigravity:1' })
   await vi.waitFor(() => expect(view.pending).toMatchObject([{ id: 'antigravity:1', kind: 'permission', toolName: 'Antigravity · Bash' }]))
@@ -127,6 +131,7 @@ test('세션 관리: Claude 세션에만 하위 에이전트 도구를 붙이고
   await manager.send(other.key, '안녕')
   expect(hook).toHaveBeenCalledTimes(1)
   expect(optionsSeen[1].mcpServers).toBeUndefined()
+  expect(optionsSeen[1].systemPrompt).not.toHaveProperty('append')
   await manager.closeAll()
 })
 
@@ -136,4 +141,104 @@ test('하위 에이전트: 답을 받으면 그 세션의 프로세스를 닫는
   const result = await runSubagent({ sdk: sdk as unknown as Sdk, task: '해줘', cwd: '/', env: {}, ask: async () => ({ behavior: 'deny', message: '' }) as AskResult, name: '하위' })
   expect(result).toEqual({ text: '끝', sessionId: 'x1', error: null })
   expect(close).toHaveBeenCalled()
+})
+
+const deps = { index: createSessionIndex('/unused'), cwd: '/', env: {}, review: vi.fn(), ask: vi.fn() }
+const settings = { mode: 'request', limit: 3, agents: {} } as const
+const codex = { enabled: true, role: '넓게 찾아 읽기', model: '' }
+
+test('맡기는 정도와 CLI별 기본값·선택에 맞춰 도구를 붙인다', () => {
+  const defaults = subagentOptions(AGENT_PRESETS, settings, deps)
+  expect(Object.keys(defaults.mcpServers!)).toEqual(['antigravity'])
+  expect(defaults.append).toBeUndefined()
+  const custom = { ...AGENT_PRESETS[0], id: 'constructor', name: '추가 CLI', subagent: true }
+  expect(Object.keys(subagentOptions([custom], settings, deps).mcpServers!)).toEqual(['constructor'])
+  const agents = { codex, antigravity: { ...codex, enabled: false }, unknown: codex }
+  expect(subagentOptions(AGENT_PRESETS, { ...settings, agents, mode: 'off' }, deps)).toEqual({})
+  const chosen = subagentOptions(AGENT_PRESETS, { ...settings, agents }, deps)
+  expect(Object.keys(chosen.mcpServers!)).toEqual(['codex'])
+  expect(chosen.append).toBeUndefined()
+  expect(subagentOptions(AGENT_PRESETS, { ...settings, mode: 'active', agents: { antigravity: agents.antigravity } }, deps)).toEqual({})
+})
+
+test('적극적으로 맡길 때만 켜진 CLI 이름과 맡길 일, 병렬 처리와 직접 확인 지침을 붙인다', () => {
+  const agents = { codex, antigravity: { role: '', model: '' }, muse: { ...codex, enabled: false, role: '제외할 일' } }
+  const { append } = subagentOptions(AGENT_PRESETS, { ...settings, agents, mode: 'active' }, deps)
+  for (const word of ['Codex', '넓게 찾아 읽기', 'Antigravity', '독립', '한꺼번에', '직접 확인', '한 줄', '파일 하나']) expect(append).toContain(word)
+  expect(append).not.toMatch(/Muse Code|제외할 일/)
+})
+
+test('한 세션에서만 동시 실행 수를 제한하고 실패해도 기다리던 순서대로 실행한다', async () => {
+  const limit = createLimiter(2)
+  const order: number[] = []
+  let finish!: () => void
+  const wait = new Promise<void>((resolve) => { finish = resolve })
+  const first = limit(async () => { order.push(1); await wait; throw new Error('실패') })
+  const second = limit(async () => { order.push(2); await wait })
+  const third = limit(async () => order.push(3))
+  const fourth = limit(async () => order.push(4))
+  await createLimiter(2)(async () => order.push(5))
+  expect(order).toEqual([1, 2, 5])
+  finish()
+  await expect(first).rejects.toThrow('실패')
+  await Promise.all([second, third, fourth])
+  expect(order).toEqual([1, 2, 5, 3, 4])
+})
+
+test('대기 중 취소한 실행은 시작하지 않고 다음 실행에 자리를 넘긴다', async () => {
+  const limit = createLimiter(1)
+  let finish!: () => void
+  const first = limit(() => new Promise<void>((resolve) => { finish = resolve }))
+  const controller = new AbortController()
+  const skipped = vi.fn(async () => {})
+  const pending = limit(skipped, controller.signal)
+  const next = limit(async () => '끝')
+  controller.abort()
+  await expect(pending).rejects.toThrow()
+  finish()
+  await first
+  expect(await next).toBe('끝')
+  expect(skipped).not.toHaveBeenCalled()
+})
+
+test('도구 설명에 맡길 일을 넣고 모델 선택을 지원하지 않으면 까닭을 알리고 기본 모델로 계속한다', async () => {
+  const { description, text, result } = await delegate({ model: 'a/one' })
+  expect(description).toContain('코드 검토')
+  expect(result.isError).toBeUndefined()
+  for (const word of ['a/one', '설정에서', '기본 모델', '실행하겠습니다.']) expect(text).toContain(word)
+})
+
+test('초기화 뒤 지정한 모델을 고른 다음에 첫 작업을 보낸다', async () => {
+  const order: string[] = []
+  const sdk = { query: ({ prompt }: { prompt: AsyncIterable<unknown> }) => ({
+    close: vi.fn(),
+    setModel: async (model: string) => { order.push(model) },
+    async *[Symbol.asyncIterator]() {
+      order.push('초기화')
+      const sent = prompt[Symbol.asyncIterator]().next().then(() => order.push('작업'))
+      yield { type: 'system', subtype: 'init' }
+      await sent
+      yield { type: 'result' }
+    },
+  }) }
+  await runSubagent({ sdk: sdk as unknown as Sdk, task: '검토', cwd: '/', env: {}, ask: vi.fn(), name: '하위', model: 'b/two' })
+  expect(order).toEqual(['초기화', 'b/two', '작업'])
+})
+
+test('같은 CLI가 동시에 물어도 권한 카드 ID가 겹치지 않는다', async () => {
+  const ask = vi.fn<Ask>().mockResolvedValue({ behavior: 'deny', message: '거절' })
+  const sdk = { query: ({ options }: { options: { canUseTool: Ask } }) => ({
+    close: vi.fn(),
+    async *[Symbol.asyncIterator]() {
+      await options.canUseTool('Bash', {}, { signal: new AbortController().signal, toolUseID: '1' })
+      yield { type: 'result' }
+    },
+  }) }
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1)
+  try {
+    await Promise.all([1, 2].map(() => runSubagent({ sdk: sdk as unknown as Sdk, task: '검토', cwd: '/', env: {}, ask, name: '하위' })))
+    expect(new Set(ask.mock.calls.map((c) => c[2].toolUseID)).size).toBe(2)
+  } finally {
+    now.mockRestore()
+  }
 })
