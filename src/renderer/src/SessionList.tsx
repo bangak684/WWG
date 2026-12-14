@@ -5,7 +5,8 @@ import { formatTotalCost, formatTokens, type Usage } from '../../shared/usage'
 import { CLAUDE, type AgentChoice, type OpenOptions, type Schedule, type SessionState } from '../../shared/types'
 import { FolderSchedules } from './Schedules'
 import { Gear } from './Settings'
-import { ago, folderLimit, LIST_PAGE, rowDetails, SORTS, openId, type sessionList, type newSessionTarget, type AppState, type Found, type Row, type Sort } from './store'
+import { rowFocusStep } from './shortcuts'
+import { LIST_MIN, ago, folderLimit, LIST_PAGE, rowDetails, SORTS, openId, type sessionList, type newSessionTarget, type AppState, type Found, type Row, type Sort } from './store'
 
 export const STATE_LABEL: Record<SessionState, string> = { running: '실행 중', requires_action: '응답 대기', idle: '대기', error: '오류' }
 
@@ -56,9 +57,9 @@ function RowLine({ dir, row, selected, agents, folder, onOpen, onSelect, onManag
           {row.opening === true && <span className="row-time" role="status">여는 중…</span>}
           {row.unread && <span className="unread" role="img" aria-label="새 결과" title="보지 않은 새 결과가 있습니다" />}
           {row.badge && <span className={row.state === 'error' ? 'badge badge-error' : 'badge'}>{row.badge}</span>}
-          {row.opening !== true && !folder && row.state === 'idle' && row.lastModified !== undefined && <span className="row-time">{ago(row.lastModified, Date.now())}</span>}
         </span>
         {details && <span className="row-meta" title={row.worktree ? `${details} · ${row.worktree}` : details}>{details}</span>}
+        {row.opening !== true && !folder && row.state === 'idle' && row.lastModified !== undefined && <span className="row-time">{ago(row.lastModified, Date.now())}</span>}
       </button>
       {typeof row.opening === 'string' && <OpenError error={row.opening} retry={() => onOpen(dir, row.sessionId)} />}
       {/* 아직 기록이 없는 새 세션은 바꾸거나 지울 것이 없다 */}
@@ -168,11 +169,11 @@ function Bars() {
   )
 }
 
-export const LIST_MIN = 200
-export const LIST_MAX = 400
-const clampWidth = (w: number) => Math.round(Math.min(LIST_MAX, Math.max(LIST_MIN, w)))
-
-export function SessionList({ state, rows, agents, providers, pins, closed, sort, multi, usage, width, onWidth, hidden, newSession, ...handlers }: { state: Pick<AppState, 'workspaces' | 'opening' | 'wanted' | 'selected' | 'schedules'>; rows: ReturnType<typeof sessionList>; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; onWidth: (width: number) => void; hidden: boolean; newSession: NewSessionProps } & Handlers) {
+export function SessionList({ state, rows, agents, providers, pins, closed, sort, multi, usage, width, maxWidth, onWidth, hidden, newSession, ...handlers }: { state: Pick<AppState, 'workspaces' | 'opening' | 'wanted' | 'selected' | 'schedules'>; rows: ReturnType<typeof sessionList>; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; maxWidth: number; onWidth: (width: number) => void; hidden: boolean; newSession: NewSessionProps } & Handlers) {
+  const resize = (w: number) => {
+    const next = Math.round(Math.min(maxWidth, Math.max(LIST_MIN, w)))
+    if (next !== width) onWidth(next)
+  }
   const scroll = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (hidden || !state.selected) return
@@ -199,7 +200,13 @@ export function SessionList({ state, rows, agents, providers, pins, closed, sort
         </select>
       </label>
       {/* 목록만 스크롤한다. 아래 줄은 늘 보인다 */}
-      <div className="list-scroll" ref={scroll}>
+      <div className="list-scroll" ref={scroll} onKeyDown={(e) => {
+        const step = rowFocusStep(e.nativeEvent)
+        if (!step || !(e.target instanceof HTMLButtonElement) || !e.target.matches('.row')) return
+        e.preventDefault()
+        const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('button.row:enabled')]
+        buttons[buttons.indexOf(e.target) + step]?.focus()
+      }}>
         {state.workspaces.length === 0 && <p className="hint">폴더를 추가하면 그 폴더의 세션이 여기에 나옵니다.</p>}
         {/* 상태 묶음의 세션은 잠깐 머물다 가므로 폴더에도 그대로 둔다 */}
         <Group name="확인 필요" found={waiting} {...group} />
@@ -228,12 +235,12 @@ export function SessionList({ state, rows, agents, providers, pins, closed, sort
         aria-label="목록 폭"
         aria-valuenow={width}
         aria-valuemin={LIST_MIN}
-        aria-valuemax={LIST_MAX}
+        aria-valuemax={maxWidth}
         tabIndex={0}
         onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
-        onPointerMove={(e) => e.currentTarget.hasPointerCapture(e.pointerId) && onWidth(clampWidth(e.clientX))}
+        onPointerMove={(e) => e.currentTarget.hasPointerCapture(e.pointerId) && resize(e.clientX)}
         onKeyDown={(e) => {
-          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') onWidth(clampWidth(width + (e.key === 'ArrowLeft' ? -16 : 16)))
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') resize(width + (e.key === 'ArrowLeft' ? -16 : 16))
         }}
       />
     </nav>

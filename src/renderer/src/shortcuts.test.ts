@@ -1,9 +1,20 @@
 import { expect, test } from 'vitest'
 import type { SessionMeta, SessionView } from '../../shared/types'
-import { palettePage, foundId, repeatedPermissionKey, permissionTarget, findSessions, shortcutOf } from './shortcuts'
+import { rowFocusStep, palettePage, foundId, repeatedPermissionKey, permissionTarget, findSessions, shortcutOf } from './shortcuts'
 import { initialState, type AppState } from './store'
 
 const key = (code: string, over: Partial<{ metaKey: boolean; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }> = {}) => ({ code, metaKey: true, shiftKey: false, altKey: false, ctrlKey: false, ...over })
+
+test('세션 줄의 ↑↓만 초점을 옮기고 Tab과 보조키·조합 중 입력은 그대로 둔다', () => {
+  const down = key('ArrowDown', { metaKey: false })
+  expect(rowFocusStep(down)).toBe(1)
+  expect(rowFocusStep({ ...down, code: 'ArrowUp' })).toBe(-1)
+  expect(rowFocusStep({ ...down, code: 'Tab' })).toBe(0)
+  expect(rowFocusStep(key('ArrowUp', { altKey: true }))).toBe(0)
+  for (const flag of ['ctrlKey', 'altKey', 'metaKey', 'shiftKey', 'isComposing', 'defaultPrevented']) {
+    expect(rowFocusStep({ ...down, [flag]: true })).toBe(0)
+  }
+})
 
 test('⌘ 단축키를 동작으로 바꾼다', () => {
   expect(shortcutOf(key('KeyK'))).toEqual({ type: 'find' })

@@ -5,6 +5,11 @@ export type Shortcut = { type: 'find' } | { type: 'new' } | { type: 'jump'; inde
 
 type KeyInput = { code: string; metaKey: boolean; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; defaultPrevented?: boolean; isComposing?: boolean; repeat?: boolean }
 
+export function rowFocusStep(e: KeyInput) {
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.defaultPrevented || e.isComposing) return 0
+  return e.code === 'ArrowUp' ? -1 : e.code === 'ArrowDown' ? 1 : 0
+}
+
 export function repeatedPermissionKey(e: KeyInput): boolean {
   if (!e.repeat || !e.metaKey || e.ctrlKey || e.altKey || e.isComposing || e.defaultPrevented) return false
   return e.shiftKey ? e.code === 'Backspace' : e.code === 'Enter'

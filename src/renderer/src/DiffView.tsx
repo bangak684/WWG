@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useBackdropClose } from './useBackdropClose'
 import type { DiffLine, FileDiff, GitInfo } from '../../shared/types'
 import { errorText } from './chatLogic'
 import { diffCounts, diffMessage } from './diffLogic'
@@ -50,6 +51,7 @@ export function DiffLines({ diff, error }: Loaded) {
 // 변경된 파일 하나의 diff를 창 위에 띄운다. Esc, 바깥 누르기, 닫기 단추로 닫는다
 export function DiffView({ sessionKey, path, git, onClose }: { sessionKey: string; path: string; git: GitInfo | null; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
+  const backdrop = useBackdropClose()
   const loaded = useDiff(sessionKey, path, git)
   const { diff } = loaded
 
@@ -62,7 +64,7 @@ export function DiffView({ sessionKey, path, git, onClose }: { sessionKey: strin
   const message = diff ? diffMessage(diff) : null
 
   return (
-    <dialog ref={ref} className="diff" aria-label={`${path} 변경 내용`} onClose={onClose} onClick={(e) => e.target === e.currentTarget && close()}>
+    <dialog ref={ref} className="diff" aria-label={`${path} 변경 내용`} onClose={onClose} {...backdrop}>
       <header className="diff-head">
         <h2 title={path}>{path}</h2>
         {diff && !message && <span className="file-stat"><span className="plus">+{added}</span> <span className="minus">−{deleted}</span></span>}

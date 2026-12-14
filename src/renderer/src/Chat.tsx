@@ -7,6 +7,7 @@ import { inputGuide, showStart, workOpen, readingRange, requestJump, restoreTop,
 import { FindBar } from './Find'
 import { focusRequest, RequestCard } from './RequestCard'
 import { OpenError, STATE_LABEL, StateDot } from './SessionList'
+import { rowFocusStep } from './shortcuts'
 import { forkId, type Notice, type AppState } from './store'
 
 const DETAIL_LIMIT = 20_000
@@ -141,7 +142,7 @@ type Reading = {
   anchor?: { id: string; offset: number }
 }
 
-function Thread({ view, cli, rewinds }: { view: SessionView; cli: string; rewinds?: Rewinds }) {
+function Thread({ view, cli, model, rewinds }: { view: SessionView; cli: string; model: string; rewinds?: Rewinds }) {
   const box = useRef<HTMLDivElement>(null)
   const user = view.entries.findLast((entry) => entry.kind === 'user')?.id
   const saved = useRef<Reading | null>(null)
@@ -237,7 +238,7 @@ function Thread({ view, cli, rewinds }: { view: SessionView; cli: string; rewind
           <section className="chat-start" aria-label="새 세션">
             <h2>{cli}로 시작합니다</h2>
             <p title={view.dir}>{view.dir.split('/').filter(Boolean).at(-1) ?? view.dir}{view.git?.branch && ` · ${view.git.branch}`}</p>
-            <p>{view.model ?? '모델 이름을 아직 받지 못했습니다.'}</p>
+            <p>{model}</p>
             <p className="start-hint">메시지를 입력하면 이 폴더에서 작업합니다.</p>
             <p>{inputGuide(view.agent, 0).hint}</p>
             <p>Enter 전송 · Shift+Enter 줄바꿈</p>
@@ -314,6 +315,11 @@ export function NoticeBar({ item, onClose }: { item: Notice; onClose: (item: Not
 }
 
 function Composer({ view, cli, notice }: { view: SessionView; cli: string; notice: ReactNode }) {
+  const box = useRef<HTMLTextAreaElement>(null)
+  // 찾기 줄이 열려 있다면 이전 초점으로 이 입력창을 기억할 수 있게 먼저 둔다.
+  useLayoutEffect(() => {
+    if (!document.querySelector('dialog[open]')) box.current?.focus({ preventScroll: true })
+  }, [])
   const current = () => drafts.get(view.key) ?? emptyDraft
   const { text, images, sending, error } = useSyncExternalStore(subscribe, current)
   const guide = inputGuide(view.agent, images.length)
@@ -406,6 +412,7 @@ function Composer({ view, cli, notice }: { view: SessionView; cli: string; notic
         />
         <button type="button" className="button composer-add" aria-label={guide.attach} title={guide.attach} onClick={() => picker.current?.click()}>+</button>
         <textarea
+          ref={box}
           aria-label="메시지"
           placeholder={`${cli}에 메시지 보내기`}
           title="Enter 전송 · Shift+Enter 줄바꿈 · ↑ 지난 글"
@@ -420,7 +427,7 @@ function Composer({ view, cli, notice }: { view: SessionView; cli: string; notic
           }}
           onKeyDown={(e) => {
             // 빈 칸에서 ↑를 누르면 마지막으로 보낸 글을 다시 불러와 고쳐 보낼 수 있다
-            if (e.key === 'ArrowUp' && !text && !e.nativeEvent.isComposing) {
+            if (!text && rowFocusStep(e.nativeEvent) === -1) {
               const last = lastUserText(view.entries)
               if (!last) return
               e.preventDefault()
@@ -454,7 +461,7 @@ function Elapsed({ since }: { since: number }) {
 }
 
 // findAt: ⌘F를 누른 때(0이면 찾기 줄을 닫는다). onRewind, onFork는 App이 만들어 둔 것이라 바뀌지 않는다
-export function Chat({ notice, cli, view, opening, title, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork }: { notice: ReactNode; cli: string; view: SessionView; opening: AppState['opening']; title: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
+export function Chat({ notice, cli, model, view, opening, title, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork }: { notice: ReactNode; cli: string; model: string; view: SessionView; opening: AppState['opening']; title: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
   const key = view.key
   const can = view.agent === CLAUDE && view.sessionId !== null
   const rewinds = useMemo(() => (key && can ? { status: (id: string) => opening[forkId(key, id)], files: (id: string) => onRewind(key, id), fork: (id: string) => onFork(key, id) } : undefined), [key, can, opening, onRewind, onFork])
@@ -486,7 +493,7 @@ export function Chat({ notice, cli, view, opening, title, findAt, onCloseFind, l
         </button>
       </header>
       {findAt > 0 && <FindBar key={`find:${view.key}`} at={findAt} onClose={onCloseFind} />}
-      <Thread cli={cli} key={`thread:${view.key}`} view={view} rewinds={rewinds} />
+      <Thread cli={cli} model={model} key={`thread:${view.key}`} view={view} rewinds={rewinds} />
       <Composer cli={cli} notice={notice} key={`composer:${view.key}`} view={view} />
     </main>
   )

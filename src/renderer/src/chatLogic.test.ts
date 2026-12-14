@@ -1,6 +1,41 @@
 import { expect, test } from 'vitest'
 import type { Entry } from '../../shared/types'
-import { showStart, inputGuide, modelStatus, workOpen, readingRange, threadStart, restoreTop, matchIndex, requestJump, sendAnswer, editDraft, draftAfterSend, initialDraft, buildAnswers, clip, elapsed, errorText, findIn, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary, type ThreadItem } from './chatLogic'
+import { startModel, questionEnter, readyAnswers, visiblePicks, showStart, inputGuide, modelStatus, workOpen, readingRange, threadStart, restoreTop, matchIndex, requestJump, sendAnswer, editDraft, draftAfterSend, initialDraft, buildAnswers, clip, elapsed, errorText, findIn, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary, type ThreadItem } from './chatLogic'
+
+test('새 세션은 선택 상자의 모델 이름을 쓰고 Claude Code만 기본 모델로 안내한다', () => {
+  const models = [{ value: 'opus[1m]', displayName: 'Opus', supportsAutoMode: true }]
+  expect(startModel({ agent: 'claude', model: null }, models)).toBe('기본 모델')
+  expect(startModel({ agent: 'claude', model: 'opus[1m]' }, models)).toBe('Opus')
+  expect(startModel({ agent: 'claude', model: 'opus' }, models)).toBe('Opus')
+  expect(startModel({ agent: 'claude', model: '별칭' }, [])).toBe('별칭')
+  expect(startModel({ agent: 'oc', model: '다른 모델' }, [])).toBe('다른 모델')
+  expect(startModel({ agent: 'oc', model: null }, [])).toBe('모델 이름을 아직 받지 못했습니다.')
+})
+
+test('직접 쓴 답이 있는 질문만 선택 표시를 풀고 빈칸이면 선택을 다시 보인다', () => {
+  expect(visiblePicks(['가', '나'], ' 다른 답 ')).toEqual([])
+  expect(visiblePicks(['가', '나'], '  ')).toEqual(['가', '나'])
+  expect(visiblePicks(undefined, undefined)).toEqual([])
+})
+
+test('질문 입력칸의 Enter는 제출하고 조합·⌘·반복은 막으며 단추의 Enter는 그대로 둔다', () => {
+  const enter = { key: 'Enter', shiftKey: false, isComposing: false }
+  expect(questionEnter(enter, true)).toBe('submit')
+  expect(questionEnter(enter, false)).toBeNull()
+  expect(questionEnter({ ...enter, key: 'Tab' }, true)).toBeNull()
+  expect(questionEnter({ ...enter, isComposing: true }, true)).toBe('block')
+  expect(questionEnter({ ...enter, metaKey: true }, true)).toBe('block')
+  expect(questionEnter({ ...enter, metaKey: true }, false)).toBe('block')
+  expect(questionEnter({ ...enter, repeat: true }, true)).toBe('block')
+})
+
+test('모든 질문에 답했고 전송 중이 아닐 때만 답변을 제출한다', () => {
+  const questions = ['하나', '둘'].map((question) => ({ question, header: '', options: [], multiSelect: false }))
+  const picks = { 하나: ['가'] }
+  expect(readyAnswers(questions, picks, { 둘: '  ' }, false)).toBeNull()
+  expect(readyAnswers(questions, picks, { 둘: '나' }, true)).toBeNull()
+  expect(readyAnswers(questions, picks, { 둘: ' 나 ' }, false)).toEqual({ 하나: '가', 둘: '나' })
+})
 
 test('새 세션 안내는 기록·응답·요청이 없는 대기 상태에서만 보인다', () => {
   const fresh = { key: 'new:1', entries: [], state: 'idle' as const, pending: [], streamingText: '' }

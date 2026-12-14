@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import type { ProviderState } from '../../shared/providers'
 import { DEFAULT_MULTI, type MultiSettings } from '../../shared/multi'
 import type { AgentChoice, LibraryItem, OpenOptions, SessionView } from '../../shared/types'
 import { totalOf, type Usage } from '../../shared/usage'
 import { ActiveSessions } from './ActiveSessions'
 import { Chat, NoticeBar, seedDraft } from './Chat'
-import { errorText } from './chatLogic'
+import { errorText, showStart, startModel } from './chatLogic'
 import { cliChoices, cliValue } from './cli'
 import { Home } from './Home'
 import { Palette } from './Palette'
-import { Rail, type RailMode } from './Rail'
+import { Rail, useModels, type RailMode } from './Rail'
 import { focusRequest, requestCard } from './RequestCard'
 import { SessionList } from './SessionList'
 import { SessionSheet } from './SessionSheet'
@@ -18,7 +18,12 @@ import { applyLook, onSystemChange } from './applyLook'
 import type { Look } from '../../shared/themes'
 import { permissionTarget, repeatedPermissionKey, shortcutOf } from './shortcuts'
 import { useStored } from './stored'
-import { revealFolder, addNotice, resultNotice, type Notice, activeSessions, archivePreview, archiveResult, sessionList, forkId, initialState, newSessionTarget, openId, reducer, staleSessions, stepRow, titleOf, visibleRows, workspaceOf, type Found, type Sort } from './store'
+import { CHAT_MIN, RAIL_MIN, listLimit, revealFolder, addNotice, resultNotice, type Notice, activeSessions, archivePreview, archiveResult, sessionList, forkId, initialState, newSessionTarget, openId, reducer, staleSessions, stepRow, titleOf, visibleRows, workspaceOf, type Found, type Sort } from './store'
+
+function subscribeResize(update: () => void) {
+  window.addEventListener('resize', update)
+  return () => window.removeEventListener('resize', update)
+}
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
@@ -197,11 +202,16 @@ export function App() {
   }, [run, open, pickSession, toggleRail, toggleList, rows, closed, picked, worktree])
 
   const view = state.selected ? (state.views[state.selected] ?? null) : null
+  const modelState = useModels(railMode === 'summary' || (view?.model && showStart(view)) ? view : null)
   const title = useMemo(() => view ? titleOf(state, view) : '', [state.selected, state.rowVersion, state.lists])
   const clis = useMemo(() => cliChoices(agents, providers.providers), [agents, providers.providers])
   const cli = view && clis.find((c) => c.value === cliValue(view))
   const select = (key: string) => dispatch({ type: 'select', key })
   const listOpen = list || !view // 세션을 고르기 전에는 목록이 있어야 한다
+  // 창을 줄여도 사용자가 저장한 목록 폭은 그대로 둔다.
+  const limit = useSyncExternalStore(subscribeResize, () => listLimit(window.innerWidth, rail ? railMode : null))
+  const width = Math.min(listWidth, limit)
+  const railWidth = railMode === 'diff' ? 'clamp(380px, 42vw, 760px)' : '300px'
   const refreshAll = () => state.workspaces.forEach(refreshList)
 
   // Dock 아이콘에 확인할 세션 수를 적는다(승인·질문 대기, 보지 않은 결과)
@@ -234,7 +244,7 @@ export function App() {
   const folderProvider = (dir: string, id: string) => run(window.wwg.setFolderProvider(dir, id).then(setProviders))
 
   return (
-    <div className={listOpen ? 'app' : 'app app-nolist'} style={{ gridTemplateColumns: `${listOpen ? `${listWidth}px ` : ''}minmax(0, 1fr)${rail ? (railMode === 'diff' ? ' clamp(380px, 42vw, 760px)' : ' 300px') : ''}` }}>
+    <div className={listOpen ? 'app' : 'app app-nolist'} style={{ gridTemplateColumns: `${listOpen ? `${width}px ` : ''}minmax(${CHAT_MIN}px, 1fr)${rail ? ` minmax(${RAIL_MIN[railMode]}px, ${railWidth})` : ''}` }}>
       <SessionList
         state={state}
         rows={rows}
@@ -254,7 +264,8 @@ export function App() {
         pins={pins}
         closed={closed}
         onToggleFolder={(dir) => setClosed(toggle(dir))}
-        width={listWidth}
+        width={width}
+        maxWidth={limit}
         onWidth={setListWidth}
         hidden={!listOpen}
         run={run}
@@ -263,10 +274,10 @@ export function App() {
         onRemoveWorkspace={removeWorkspace}
       />
       {!view && <Home notice={!settingsAt && notice} state={state} onOpen={open} options={multi.worktree ? { worktree: true } : undefined} onSelect={select} onAddWorkspace={addWorkspace} />}
-      {view && <Chat cli={cli?.label ?? view.agent} notice={!settingsAt && notice} view={view} opening={state.opening} title={title} findAt={findAt} onCloseFind={closeFind} list={listOpen} onToggleList={toggleList} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />}
+      {view && <Chat model={startModel(view, modelState.models)} cli={cli?.label ?? view.agent} notice={!settingsAt && notice} view={view} opening={state.opening} title={title} findAt={findAt} onCloseFind={closeFind} list={listOpen} onToggleList={toggleList} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />}
       <aside className="rail" aria-label="세션 요약" hidden={!rail}>
-        {/* 세션을 바꾸면 모델 목록과 오류 표시를 새로 시작한다 */}
-        <Rail key={view?.key ?? ''} view={view} clis={clis} mode={railMode} onMode={setRailMode} onResult={report} />
+        {/* 세션을 바꾸면 오류 표시와 파일 선택을 새로 시작한다 */}
+        <Rail key={view?.key ?? ''} view={view} clis={clis} modelState={modelState} mode={railMode} onMode={setRailMode} onResult={report} />
         <ActiveSessions state={state} onSelect={select} />
       </aside>
       {showPalette && (
