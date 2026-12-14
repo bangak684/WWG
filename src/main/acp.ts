@@ -126,6 +126,21 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
   }
 }
 
+export type ModelOption = { id: string; current: string | null; choices: { value: string; displayName: string; description: string }[] }
+
+// 세션이 알려 주는 설정(session/new 등의 configOptions) 가운데 모델 고르기만 읽는다. 묶음으로 온 선택지는 편다
+export function modelOption(result: unknown): ModelOption | null {
+  const list = isObj(result) && Array.isArray(result.configOptions) ? result.configOptions.filter(isObj) : []
+  const opt = list.find((o) => o.category === 'model' && o.type === 'select' && typeof o.id === 'string')
+  if (!opt) return null
+  const flat = (Array.isArray(opt.options) ? opt.options : []).filter(isObj).flatMap((o) => (Array.isArray(o.options) ? o.options.filter(isObj) : [o]))
+  return {
+    id: opt.id as string,
+    current: typeof opt.currentValue === 'string' ? opt.currentValue : null,
+    choices: flat.filter((o) => typeof o.value === 'string').map((o) => ({ value: o.value as string, displayName: String(o.name ?? o.value), description: String(o.description ?? '') })),
+  }
+}
+
 const errorResult = (text: string): SDKMessage => ({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: [text] }) as unknown as SDKMessage
 const state = (value: 'idle' | 'running'): SDKMessage => ({ type: 'system', subtype: 'session_state_changed', state: value }) as unknown as SDKMessage
 
@@ -151,6 +166,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
       let dead: Error | null = null
       let fatal: Error | null = null // 이 실행을 끝낸 오류. 다 읽은 뒤 던져서 세션을 '오류' 상태로 만든다
       let stderr = ''
+      let model: ModelOption | null = null // 에이전트가 모델을 고를 수 있다고 알려 준 경우에만 있다
       const sp = options.systemPrompt
       let intro = !options.resume && typeof sp === 'object' && !Array.isArray(sp) && sp.type === 'preset' ? (sp.append ?? '') : ''
       const tr = createTranslator((m) => out.push(m), () => live)
@@ -259,16 +275,17 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
         if (options.resume) {
           const caps = isObj(init) && isObj(init.agentCapabilities) ? init.agentCapabilities : {}
           if (caps.loadSession !== true) throw new Error(`${def.name}는 지난 세션 이어 하기를 지원하지 않습니다.`)
-          await request('session/load', { sessionId: options.resume, cwd, mcpServers: [] })
+          model = modelOption(await request('session/load', { sessionId: options.resume, cwd, mcpServers: [] }))
           sessionId = options.resume
           tr.flush()
         } else {
           const created = await request('session/new', { cwd, mcpServers: [] })
           if (!isObj(created) || typeof created.sessionId !== 'string') throw new Error(`${def.name}가 세션을 만들지 못했습니다.`)
           sessionId = created.sessionId
+          model = modelOption(created)
         }
         live = true
-        out.push({ type: 'system', subtype: 'init', session_id: sessionId, model: null, permissionMode: null } as unknown as SDKMessage)
+        out.push({ type: 'system', subtype: 'init', session_id: sessionId, model: model?.current ?? null, permissionMode: null } as unknown as SDKMessage)
         out.push(state('idle'))
         for await (const user of prompt) {
           const text = typeof user.message.content === 'string' ? user.message.content : ''
@@ -311,10 +328,12 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
           write({ method: 'session/cancel', params: { sessionId } })
           return undefined
         },
-        // 모델과 권한 모드는 에이전트마다 달라서 여기서는 바꾸지 않는다. 각 에이전트의 자기 설정을 따른다
-        supportedModels: async () => [],
-        setModel: async () => {
-          throw new Error(`${def.name}의 모델은 그 에이전트의 설정에서 바꿉니다`)
+        // 모델은 에이전트가 고를 수 있다고 알려 준 경우(OpenCode 등)에만 바꾼다. 권한 모드는 각 에이전트의 자기 설정을 따른다
+        supportedModels: async () => model?.choices ?? [],
+        setModel: async (value?: string) => {
+          if (!model || !value) throw new Error(`${def.name}의 모델은 그 에이전트의 설정에서 바꿉니다`)
+          const id = model.id
+          model = modelOption(await request('session/set_config_option', { sessionId, configId: id, value })) ?? { ...model, current: value }
         },
         setPermissionMode: async () => {
           throw new Error(`${def.name}의 권한 모드는 그 에이전트의 설정에서 바꿉니다`)

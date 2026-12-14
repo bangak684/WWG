@@ -486,6 +486,8 @@ export class SessionManager {
     const view: SessionView = { key, sessionId, agent, provider, dir, ...place, title, state: 'idle', entries, streamingText: '', summary: summarize(entries), tasks: [], pending: [], git, model: null, permissionMode: null, contextPercent: null, usage: (sessionId && this.deps.usage?.of(sessionId)) || null, allowRules: this.rules.list(agent, dir) }
     const s: Session = { view, run: null, sdkState: null, errored: false, started: false, startMode: null, seq, sawContext: false, lastTurnAt: null, compacting: null, compactFloor: null, autoClose: false }
     this.sessions.set(key, s)
+    // ACP 에이전트는 열 때 띄운다. 기록을 파일로 읽을 수 없어 띄워야 지난 대화를 다시 보내 주고, 새 세션도 첫 글 전에 모델을 고를 수 있다
+    if (agent !== CLAUDE) this.start(s)
     return s
   }
 
@@ -496,7 +498,6 @@ export class SessionManager {
     const entries = applyOps([], messages.flatMap((m, i) => toOps(m, i)))
     const title = meta?.title ?? summarize(entries).goal?.slice(0, 60) ?? NEW_SESSION_TITLE
     const s = this.create(sessionId, dir, sessionId, title, entries, git, messages.length, agent, meta?.worktree ? { workspace, worktree: meta.worktree } : undefined)
-    if (agent !== CLAUDE) this.start(s) // ACP 에이전트는 기록을 파일로 읽을 수 없고, 띄우면 지난 대화를 다시 보내 준다
     return s.view
   }
 

@@ -6,6 +6,8 @@ const update = (sessionId, u) => send({ method: 'session/update', params: { sess
 const text = (t) => ({ type: 'text', text: t })
 const waiting = new Map()
 let next = 1000
+// 모델을 고를 수 있다고 알리는 에이전트(OpenCode 등)의 모양
+const model = { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'a/one', options: [{ value: 'a/one', name: 'a/One' }, { value: 'b/two', name: 'b/Two' }] }
 
 const ask = (method, params) =>
   new Promise((resolve) => {
@@ -28,7 +30,11 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     case 'initialize':
       return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
     case 'session/new':
-      return send({ id: msg.id, result: { sessionId: 'fake-1' } })
+      return send({ id: msg.id, result: { sessionId: 'fake-1', configOptions: [model] } })
+    case 'session/set_config_option':
+      if (p.configId !== 'model' || !model.options.some((o) => o.value === p.value)) return send({ id: msg.id, error: { code: -32602, message: '모르는 모델' } })
+      model.currentValue = p.value
+      return send({ id: msg.id, result: { configOptions: [model] } })
     case 'session/load':
       update(p.sessionId, { sessionUpdate: 'user_message_chunk', content: text('지난 질문') })
       update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text('지난 답') })
