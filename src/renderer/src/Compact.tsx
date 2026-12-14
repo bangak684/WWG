@@ -42,7 +42,7 @@ export function CompactSettingsForm() {
   return (
     <>
       <p className="none">Claude 세션에 글을 보낼 때 아래 조건에 맞으면 대화를 먼저 요약해 줄인 뒤 보냅니다. 최대 길이는 고르면 바로 적용됩니다. 쉰 시간은 칸을 떠나거나 Enter를 누르면 저장됩니다. 칸을 비우면 그 조건은 끕니다.</p>
-      <div className="provider-form">
+      <div className="form">
         <label>
           <span>컨텍스트 최대 길이 (토큰)</span>
           <select value={maxTokens} disabled={!current} onChange={(e) => save('maxTokens', e.target.value)}>

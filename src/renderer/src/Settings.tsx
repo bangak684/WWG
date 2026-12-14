@@ -82,13 +82,13 @@ export function Settings({ look, onLook, agents, providers, onProviders, workspa
           {section === 'folders' && (
             <>
               <p className="none">세션을 여는 폴더입니다. 목록에서 빼도 폴더와 세션 기록은 지우지 않습니다.</p>
-              <ul className="provider-list">
+              <ul className="item-list">
                 {workspaces.map((dir) => {
                   const name = dir.split('/').filter(Boolean).at(-1) ?? dir
                   return (
                     <li key={dir}>
-                      <span className="provider-name">{name}</span>
-                      <span className="provider-kind" title={dir}>{dir}</span>
+                      <span className="item-name">{name}</span>
+                      <span className="item-meta" title={dir}>{dir}</span>
                       {providers.providers.length > 1 && (
                         <select className="settings-select" aria-label={`${name}의 기본 사용 CLI`} title="이 폴더에서 새로 여는 Claude Code 세션의 연결" value={providers.folders[dir] ?? LOGIN_PROVIDER} onChange={(e) => onFolderProvider(dir, e.target.value)}>
                           {providers.providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}

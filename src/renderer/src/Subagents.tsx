@@ -28,7 +28,7 @@ export function SubagentSettingsForm({ agents, run }: Props) {
   return (
     <>
       <p className="none">변경하면 바로 저장됩니다. 새 Claude Code 세션부터 적용되며, 열려 있는 세션은 다음에 프로세스를 시작할 때 적용됩니다.</p>
-      <div className="provider-form">
+      <div className="form">
         <div className="subagent-fields">
           <label>
             <span>맡기는 정도</span>

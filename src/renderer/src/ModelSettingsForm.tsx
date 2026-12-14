@@ -39,7 +39,7 @@ export function ModelSettingsForm({ clis, settings, saving, onChange }: ModelFor
   }
   const status = modelStatus(result)
   return (
-    <div className="provider-form">
+    <div className="form">
       <div className="model-tools">
         <label>
           <span>사용 CLI</span>
@@ -57,7 +57,7 @@ export function ModelSettingsForm({ clis, settings, saving, onChange }: ModelFor
           {result === null ? status : result === 'error' ? `${status} CLI 설치와 로그인 상태를 확인하세요.` : '이 CLI는 모델 선택 목록을 제공하지 않습니다.'}
         </p>
       ) : (
-        <fieldset className="provider-form multi-form" disabled={saving}>
+        <fieldset className="form multi-form" disabled={saving}>
           <div className="model-tools">
             <input type="text" placeholder="모델 찾기" aria-label="모델 찾기" value={search} onChange={(e) => setSearch(e.target.value)} />
             <button className="button" onClick={() => change(models, true)}>전체 켜기</button>
