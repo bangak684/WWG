@@ -1,7 +1,7 @@
 {
   "name": "wwg",
   "productName": "WWG",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "폴더별로 Claude 세션을 띄워 관리하는 개인용 데스크톱 앱",
   "type": "module",
