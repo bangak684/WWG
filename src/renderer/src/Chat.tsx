@@ -5,6 +5,7 @@ import { imageProblem } from '../../shared/attachments'
 import { CLAUDE, type Entry, type SessionView } from '../../shared/types'
 import { inputGuide, showStart, workOpen, readingRange, requestJump, restoreTop, threadStart, editDraft, draftAfterSend, initialDraft, type Draft, clip, elapsed, errorText, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary } from './chatLogic'
 import { FindBar } from './Find'
+import { Recover } from './Recover'
 import { focusRequest, RequestCard } from './RequestCard'
 import { OpenError, STATE_LABEL, StateDot } from './SessionList'
 import { rowFocusStep } from './shortcuts'
@@ -37,9 +38,13 @@ function Code({ node: _node, ...props }: ComponentProps<'pre'> & { node?: unknow
   )
 }
 
-const components: Components = { a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />, pre: Code }
+const components: Components = {
+  a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
+  img: ({ src, alt }) => <a href={typeof src === 'string' && src ? src : undefined} target="_blank" rel="noreferrer">{alt || '이미지'}</a>,
+  pre: Code,
+}
 
-const Prose = memo(function Prose({ text }: { text: string }) {
+export const Prose = memo(function Prose({ text }: { text: string }) {
   return (
     <div className="prose">
       <Markdown remarkPlugins={plugins} components={components}>{text}</Markdown>
@@ -476,7 +481,7 @@ export function Chat({ notice, cli, model, view, opening, title, findAt, onClose
         </button>
         <div className="chat-title">
           <h1>{title}</h1>
-          <p title={`${cli} · ${view.dir}`}>{cli} · {view.dir}</p>
+          <p title={`${view.dir} · 폴더 경로 복사`}><Copy key={view.dir} text={() => view.dir} label={`${cli} · ${view.dir}`} /></p>
         </div>
         {view.contextPercent !== null && <span className={view.contextPercent >= 80 ? 'chat-context chat-context-high' : 'chat-context'} title={view.agent === CLAUDE ? '컨텍스트 사용량. 길어지면 설정의 자동 압축이 줄입니다' : 'CLI가 알려 준 컨텍스트 사용량'}>컨텍스트 {Math.round(view.contextPercent)}%</span>}
         <span className="chat-state">
@@ -493,7 +498,9 @@ export function Chat({ notice, cli, model, view, opening, title, findAt, onClose
         </button>
       </header>
       {findAt > 0 && <FindBar key={`find:${view.key}`} at={findAt} onClose={onCloseFind} />}
-      <Thread cli={cli} model={model} key={`thread:${view.key}`} view={view} rewinds={rewinds} />
+      <Recover key={`thread:${key}`} title="이 대화를 그리지 못했습니다">
+        <Thread cli={cli} model={model} view={view} rewinds={rewinds} />
+      </Recover>
       <Composer cli={cli} notice={notice} key={`composer:${view.key}`} view={view} />
     </main>
   )

@@ -27,8 +27,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 /* 왼쪽 목록을 접으면 창의 신호등 단추 자리를 비워 둔다 */
 .app-nolist .chat-head { padding-left: 84px; }
 .app > [hidden] { display: none; }
-#root > .empty { display: grid; gap: 12px; place-content: center; justify-items: start; height: 100%; }
-#root > .empty p { margin: 0; max-width: 480px; overflow-wrap: anywhere; }
+#root > .empty { height: 100%; }
+.empty p { margin: 0; max-width: 480px; overflow-wrap: anywhere; }
 
 /* 상태 점 */
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--idle); }
@@ -127,9 +127,10 @@ input[type='checkbox'], input[type='radio'] { flex: none; margin: 4px 0 0; accen
 .chat { display: flex; flex-direction: column; min-width: 0; background: var(--bg); container-type: inline-size; }
 .chat-head { display: flex; align-items: center; gap: 12px; padding: 10px 20px; border-bottom: 1px solid var(--line); -webkit-app-region: drag; }
 .chat-title { flex: 1; min-width: 0; }
-.chat-title h1, .chat-title p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-title h1, .chat-title p, .chat-title .quiet { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-title h1 { font-size: 14px; font-weight: 600; }
-.chat-title p { color: var(--muted); font-size: 12px; }
+.chat-title .quiet { width: fit-content; max-width: 100%; height: auto; padding: 0; font-size: 12px; }
+.chat-title .quiet, .chat-context { -webkit-app-region: no-drag; }
 .chat-state { display: flex; flex: none; align-items: center; gap: 6px; color: var(--muted); }
 .thread { flex: 1; min-height: 0; overflow-y: auto; }
 .thread-inner { display: flex; flex-direction: column; gap: 10px; max-width: 780px; margin: 0 auto; padding: 20px 20px 28px; font-size: 14px; line-height: 1.6; }
@@ -161,7 +162,6 @@ input[type='checkbox'], input[type='radio'] { flex: none; margin: 4px 0 0; accen
 .prose th, .prose td { padding: 4px 10px; border: 1px solid var(--line); text-align: left; }
 .prose blockquote { padding-left: 12px; border-inline-start: 2px solid var(--line); color: var(--muted); }
 .prose hr { margin: 14px 0; border: 0; border-top: 1px solid var(--line); }
-.prose img { max-width: 100%; }
 
 /* 도구 호출: 한 줄로 접어 두고 펼치면 입력과 결과 */
 .tool { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 12.5px; }
@@ -284,8 +284,8 @@ progress::-webkit-progress-value { border-radius: 2px; background: var(--accent)
 .active-row[aria-current='true'] { background: var(--selected); font-weight: 600; }
 .active-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .active-row progress { grid-column: 2 / -1; }
-.empty { margin: auto; padding: 24px; color: var(--muted); }
-.empty h1 { margin: 0 0 14px; color: var(--ink); font-size: 16px; font-weight: 600; text-wrap: balance; }
+.empty { display: grid; gap: 12px; place-content: center; justify-items: start; margin: auto; padding: 24px; overflow-y: auto; color: var(--muted); }
+.empty h1 { margin: 0; color: var(--ink); font-size: 16px; font-weight: 600; text-wrap: balance; }
 .keys { display: grid; gap: 6px; margin: 0; }
 .keys div { display: grid; grid-template-columns: 76px 1fr; align-items: center; }
 .keys dt kbd { margin-left: 0; }

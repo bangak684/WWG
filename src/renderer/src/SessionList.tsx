@@ -81,7 +81,7 @@ function Group({ name, found, selected, agents, onOpen, onSelect, onManage }: { 
   )
 }
 
-function Folder({ dir, rows, waiting, wanted, open, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, onManage, onToggleFolder, run }: { dir: string; rows: Row[]; waiting: number; wanted: string | null; open: boolean; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
+function Folder({ dir, rows, empty, waiting, wanted, open, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, onManage, onToggleFolder, run }: { dir: string; rows: Row[]; empty: boolean; waiting: number; wanted: string | null; open: boolean; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
   const [limit, setLimit] = useState(LIST_PAGE)
   const count = useMemo(() => folderLimit(rows, limit, selected, wanted), [rows, limit, selected, wanted])
   useLayoutEffect(() => {
@@ -107,6 +107,7 @@ function Folder({ dir, rows, waiting, wanted, open, selected, agents, providers,
       </div>
       {open && (
         <>
+          {empty && <p className="hint">아직 세션이 없습니다</p>}
           <ul className="rows">
             {shown.map((row) => <RowLine key={row.key ?? row.sessionId} dir={dir} row={row} selected={selected} agents={agents} onOpen={onOpen} onSelect={onSelect} onManage={onManage} />)}
           </ul>
@@ -169,7 +170,7 @@ function Bars() {
   )
 }
 
-export function SessionList({ state, rows, agents, providers, pins, closed, sort, multi, usage, width, maxWidth, onWidth, hidden, newSession, ...handlers }: { state: Pick<AppState, 'workspaces' | 'opening' | 'wanted' | 'selected' | 'schedules'>; rows: ReturnType<typeof sessionList>; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; maxWidth: number; onWidth: (width: number) => void; hidden: boolean; newSession: NewSessionProps } & Handlers) {
+export function SessionList({ state, rows, agents, providers, pins, closed, sort, multi, usage, width, maxWidth, onWidth, hidden, newSession, ...handlers }: { state: Pick<AppState, 'workspaceStatus' | 'workspaces' | 'opening' | 'wanted' | 'selected' | 'schedules'>; rows: ReturnType<typeof sessionList>; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; maxWidth: number; onWidth: (width: number) => void; hidden: boolean; newSession: NewSessionProps } & Handlers) {
   const resize = (w: number) => {
     const next = Math.round(Math.min(maxWidth, Math.max(LIST_MIN, w)))
     if (next !== width) onWidth(next)
@@ -207,7 +208,7 @@ export function SessionList({ state, rows, agents, providers, pins, closed, sort
         const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('button.row:enabled')]
         buttons[buttons.indexOf(e.target) + step]?.focus()
       }}>
-        {state.workspaces.length === 0 && <p className="hint">폴더를 추가하면 그 폴더의 세션이 여기에 나옵니다.</p>}
+        {state.workspaceStatus === 'ready' && state.workspaces.length === 0 && <p className="hint">폴더를 추가하면 그 폴더의 세션이 여기에 나옵니다.</p>}
         {/* 상태 묶음의 세션은 잠깐 머물다 가므로 폴더에도 그대로 둔다 */}
         <Group name="확인 필요" found={waiting} {...group} />
         <Group name="작업 중" found={working} {...group} />
