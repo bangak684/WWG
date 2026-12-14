@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { ProviderView } from '../../shared/providers'
 import { ruleLabel } from '../../shared/allowRules'
-import { formatCost, formatTokens } from '../../shared/usage'
+import { formatCost } from '../../shared/usage'
 import { CLAUDE, type AgentChoice, type BgTask, type GitInfo, type ModelChoice, type PermissionModeChoice, type SessionView } from '../../shared/types'
 import { cliChoices, cliValue } from './cli'
 import { errorText } from './chatLogic'
@@ -114,10 +114,18 @@ function Info({ view, agents, providers, onNotice }: { view: SessionView; agents
             </>
           )}
         </dd>
-        <dt>비용</dt>
-        <dd title="이 세션이 지금까지 쓴 추정 비용. 청구서가 아닙니다">{view.usage ? formatCost(view.usage.costUsd) : '—'}</dd>
+        <dt>API 기준 예상</dt>
+        <dd title={view.usage?.costUsd == null ? '이 CLI에서 세션의 달러 금액을 받지 못했습니다.' : '이 세션의 API 기준 예상 금액입니다. 실제 구독 청구액과 다를 수 있습니다.'}>
+          {fresh ? '집계 전' : formatCost(view.usage?.costUsd ?? null)}
+        </dd>
         <dt>토큰</dt>
-        <dd>{view.usage ? `입력 ${formatTokens(view.usage.inputTokens)} · 출력 ${formatTokens(view.usage.outputTokens)}` : '—'}</dd>
+        <dd className="info-tokens">{view.usage ? (
+          <>
+            <span>입력 {view.usage.inputTokens.toLocaleString('ko-KR')}</span>
+            <span>출력 {view.usage.outputTokens.toLocaleString('ko-KR')}</span>
+            <strong>합계 {(view.usage.inputTokens + view.usage.outputTokens).toLocaleString('ko-KR')}</strong>
+          </>
+        ) : '—'}</dd>
       </dl>
       {error && <p className="notice" role="alert">{error}</p>}
     </details>

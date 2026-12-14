@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
 import type { Look } from '../../shared/themes'
 import type { MultiSettings } from '../../shared/multi'
-import type { LibraryItem, SessionMeta } from '../../shared/types'
+import type { AgentChoice, LibraryItem, SessionMeta } from '../../shared/types'
 import { ArchiveList } from './Archive'
 import { CompactSettingsForm } from './Compact'
 import { Library } from './Library'
@@ -30,6 +30,7 @@ export function Gear() {
 type Props = {
   look: Look
   onLook: (look: Look) => void
+  agents: AgentChoice[]
   providers: ProviderState
   onProviders: (s: ProviderState) => void
   workspaces: string[]
@@ -50,7 +51,7 @@ type Props = {
 }
 
 // 설정 화면. 창 전체를 덮고, 왼쪽에서 구획을 고른다. 모달 대화 상자라 Esc로 돌아가고 뒤의 화면은 그대로 남는다
-export function Settings({ look, onLook, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, library, onInstallLibrary, onRemoveLibrary, onSessionsChanged, multi, savingMulti, archivePreview, onMulti, start, notice, onClose }: Props) {
+export function Settings({ look, onLook, agents, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, library, onInstallLibrary, onRemoveLibrary, onSessionsChanged, multi, savingMulti, archivePreview, onMulti, start, notice, onClose }: Props) {
   const box = useRef<HTMLDialogElement>(null)
   const [section, setSection] = useState<Section>(start ?? lastSection)
   lastSection = section
@@ -99,7 +100,7 @@ export function Settings({ look, onLook, providers, onProviders, workspaces, onA
           {section === 'library' && <Library items={library} onInstall={onInstallLibrary} onRemove={onRemoveLibrary} />}
           {section === 'archive' && <ArchiveList onChanged={onSessionsChanged} />}
           {section === 'compact' && <CompactSettingsForm />}
-          {section === 'usage' && <UsageReportView providers={providers.providers} />}
+          {section === 'usage' && <UsageReportView clis={[...providers.providers, ...agents]} />}
           {section === 'keys' && (
             <dl className="keys">
               {KEYS.map(([keys, does]) => <div key={keys}><dt><kbd>{keys}</kbd></dt><dd>{does}</dd></div>)}

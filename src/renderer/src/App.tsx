@@ -261,6 +261,7 @@ export function App() {
           }}
           look={look}
           onLook={changeLook}
+          agents={agents}
           providers={providers}
           onProviders={setProviders}
           workspaces={state.workspaces}

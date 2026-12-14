@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { MultiSettings } from '../../shared/multi'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
-import { formatCost, formatTokens, type Usage } from '../../shared/usage'
+import { formatTotalCost, formatTokens, type Usage } from '../../shared/usage'
 import { CLAUDE, type AgentChoice, type OpenOptions, type Schedule, type SessionState } from '../../shared/types'
 import { FolderSchedules } from './Schedules'
 import { Gear } from './Settings'
@@ -200,9 +200,9 @@ export function SessionList({ state, notice, agents, providers, pins, closed, so
         {/* 새 세션과 폴더 추가는 목록을 얼마나 내렸든 늘 여기 있다 */}
         <NewSession state={state} agents={agents} {...newSession} onOpen={handlers.onOpen} />
         <button className="quiet foot-add" onClick={handlers.onAddWorkspace}>+ 폴더 추가</button>
-        <button className="quiet" title={usage ? `오늘 ${formatTokens(usage.today.inputTokens + usage.today.outputTokens)} 토큰 · 이번 달 ${formatTokens(usage.month.inputTokens + usage.month.outputTokens)} 토큰 (추정)` : '폴더별, 프로바이더별 사용량'} onClick={handlers.onShowUsage}>
+        <button className="quiet" title={usage ? `오늘 ${formatTokens(usage.today.inputTokens + usage.today.outputTokens)} 토큰 · 이번 달 ${formatTokens(usage.month.inputTokens + usage.month.outputTokens)} 토큰\nCLI가 알려 준 API 기준 예상 금액만 합산합니다. 실제 구독 청구액과 다를 수 있습니다.` : '폴더별, 사용 CLI별 토큰과 API 기준 예상 금액'} onClick={handlers.onShowUsage}>
           <Bars />사용량
-          {usage && <span className="foot-usage">오늘 {formatCost(usage.today.costUsd)} · 이번 달 {formatCost(usage.month.costUsd)}</span>}
+          {usage && <span className="foot-usage">오늘 {formatTotalCost(usage.today)} · 이번 달 {formatTotalCost(usage.month)}</span>}
         </button>
         <button className="quiet" onClick={handlers.onShowSettings}><Gear />설정<kbd>⌘,</kbd></button>
       </div>

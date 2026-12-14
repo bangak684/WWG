@@ -18,6 +18,7 @@ const LIB_CLOSE = '</wwg-library>'
 export const withLibrary = (intro: string, text: string): string => (intro ? `${LIB_OPEN}\n${intro}\n${LIB_CLOSE}\n\n${text}` : text)
 export const withoutLibrary = (text: string): string => text.replace(new RegExp(`${LIB_OPEN}[\\s\\S]*?${LIB_CLOSE}\\s*`, 'g'), '')
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 
 // ACP의 도구 종류를 화면이 아는 도구 이름으로 바꾼다. 작업 기록 요약의 편집/명령/읽기/검색 분류가 그대로 맞는다
 const KIND_NAME: Record<string, string> = { read: 'Read', edit: 'Edit', delete: 'Edit', move: 'Edit', search: 'Grep', execute: 'Bash', fetch: 'WebFetch' }
@@ -55,6 +56,9 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
   let text = '' // 아직 내보내지 않은 응답 글
   let userText = '' // 지난 기록의 사용자 글
   let plans = 0
+  let costUsd: number | undefined
+  let context: { totalTokens: number; maxTokens: number; percentage: number } | undefined
+  const models = new Map<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number }>()
   const calls = new Map<string, Json>()
   const notes = new Map<string, string>() // WWG가 대신 답한 권한 요청. 도구 결과 앞에 보인다
   const out = (msg: Json) => emit({ parent_tool_use_id: null, ...msg } as unknown as SDKMessage)
@@ -69,11 +73,41 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
 
   return {
     flush,
+    async getContextUsage() {
+      if (!context) throw new Error('컨텍스트 사용량을 받지 못했습니다')
+      return context
+    },
+    result(response: unknown, model: string) {
+      flush()
+      // session/prompt는 차례별 토큰을 주지만 usage_update의 비용은 이미 누적값이다
+      const usage = isObj(response) && isObj(response.usage) ? response.usage : {}
+      const { inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens } = usage
+      if ([inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens].some(isCount)) {
+        const prev = models.get(model)
+        models.set(model, {
+          inputTokens: (prev?.inputTokens ?? 0) + (isCount(inputTokens) ? inputTokens : 0),
+          outputTokens: (prev?.outputTokens ?? 0) + (isCount(outputTokens) ? outputTokens : 0),
+          cacheReadInputTokens: (prev?.cacheReadInputTokens ?? 0) + (isCount(cachedReadTokens) ? cachedReadTokens : 0),
+          cacheCreationInputTokens: (prev?.cacheCreationInputTokens ?? 0) + (isCount(cachedWriteTokens) ? cachedWriteTokens : 0),
+        })
+      }
+      out({
+        type: 'result', subtype: 'success', is_error: false, result: '',
+        ...(costUsd !== undefined && { total_cost_usd: costUsd }),
+        ...(models.size && { modelUsage: Object.fromEntries(models) }),
+      })
+    },
     call: (id: string): Json => calls.get(id) ?? {},
     note: (id: string, text: string): void => void notes.set(id, text),
     update(u: unknown): void {
       if (!isObj(u)) return
       switch (u.sessionUpdate) {
+        case 'usage_update': {
+          const { used, size, cost } = u
+          if (isCount(used) && isCount(size) && size > 0) context = { totalTokens: used, maxTokens: size, percentage: Math.min(100, used / size * 100) }
+          if (isObj(cost) && cost.currency === 'USD' && typeof cost.amount === 'number' && Number.isFinite(cost.amount) && cost.amount >= 0) costUsd = cost.amount
+          return
+        }
         case 'agent_message_chunk': {
           const piece = textOf(u.content)
           if (!piece) return
@@ -298,9 +332,8 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
           try {
             const sent = withLibrary(intro, text)
             intro = '' // 한 번만 붙인다. 실패해도 에이전트가 이미 받았을 수 있다
-            await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: sent }] })
-            tr.flush()
-            out.push({ type: 'result', subtype: 'success', is_error: false, result: '' } as unknown as SDKMessage)
+            const response = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: sent }] })
+            tr.result(response, model?.current ?? def.id)
           } catch (err) {
             tr.flush()
             out.push(errorResult(err instanceof Error ? err.message : String(err)))
@@ -338,7 +371,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
         setPermissionMode: async () => {
           throw new Error(`${def.name}의 권한 모드는 그 에이전트의 설정에서 바꿉니다`)
         },
-        getContextUsage: () => Promise.reject(new Error('지원하지 않음')),
+        getContextUsage: tr.getContextUsage,
         close() {
           closed = true
           aborter.abort()

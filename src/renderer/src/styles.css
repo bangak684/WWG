@@ -216,6 +216,8 @@ progress::-webkit-progress-value { border-radius: 2px; background: var(--accent)
 .info { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; align-items: center; margin: 0; }
 .info dt { color: var(--muted); }
 .info dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.info-tokens { display: flex; flex-wrap: wrap; column-gap: 10px; }
+.info-tokens strong { flex-basis: 100%; font-weight: 600; }
 .info select { width: 100%; height: 24px; padding: 0 4px; border: 1px solid var(--line); border-radius: 5px; background: var(--raised); color: inherit; font: inherit; }
 .meter { display: flex; align-items: center; gap: 8px; }
 .meter span { flex: none; font-variant-numeric: tabular-nums; }
@@ -322,12 +324,11 @@ kbd { display: inline-block; margin-left: 6px; padding: 0 4px; border: 1px solid
 /* 사용량 */
 /* 두 표의 열이 같은 자리에 오도록 숫자 열의 폭을 고정한다 */
 .usage-table { width: 100%; margin-top: 14px; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
-.usage-table thead th:not(:first-child) { width: 120px; }
+.usage-table th[scope="colgroup"] { width: 34%; text-align: center; }
 .usage-table caption { padding-bottom: 4px; font-weight: 600; text-align: left; }
 .usage-table th, .usage-table td { padding: 5px 0; border-bottom: 1px solid var(--line); font-weight: 400; text-align: right; }
-.usage-table th:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.usage-table th[scope="row"], .usage-table th[rowspan] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .usage-table thead th { color: var(--muted); font-size: 12px; }
-.usage-table small { display: block; color: var(--muted); font-size: 11px; }
 
 /* 붙인 이미지 */
 .attached { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; padding: 0; list-style: none; }

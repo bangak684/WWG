@@ -6,6 +6,7 @@ const update = (sessionId, u) => send({ method: 'session/update', params: { sess
 const text = (t) => ({ type: 'text', text: t })
 const waiting = new Map()
 let next = 1000
+let cost = 0
 // 모델을 고를 수 있다고 알리는 에이전트(OpenCode 등)의 모양
 const model = { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'a/one', options: [{ value: 'a/one', name: 'a/One' }, { value: 'b/two', name: 'b/Two' }] }
 
@@ -42,6 +43,16 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     case 'session/prompt': {
       const said = p.prompt?.[0]?.text ?? ''
       if (said === '죽어') process.exit(3)
+      if (said === '사용량') {
+        cost += 0.25
+        update(p.sessionId, { sessionUpdate: 'usage_update', used: 11298, size: 200000, cost: { amount: cost, currency: 'USD' } })
+        return send({ id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 11037, outputTokens: 5, totalTokens: 11298, cachedReadTokens: 256 } } })
+      }
+      if (said === '토큰만') return send({ id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 20, cachedWriteTokens: 3, outputTokens: 2 } } })
+      if (said === '무료') {
+        update(p.sessionId, { sessionUpdate: 'usage_update', cost: { amount: 0, currency: 'USD' } })
+        return send({ id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 1 } } })
+      }
       // 실시간으로 받은 글을 되울려 보내는 에이전트도 있다
       update(p.sessionId, { sessionUpdate: 'user_message_chunk', content: text(said) })
       update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text('고치겠') })

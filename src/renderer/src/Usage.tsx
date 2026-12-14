@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react'
 import { inTime, type CliLimits } from '../../shared/limits'
-import type { ProviderView } from '../../shared/providers'
-import { formatCost, formatTokens, type Usage, type UsageReport, type UsageRow } from '../../shared/usage'
+import type { AgentChoice } from '../../shared/types'
+import { formatTotalCost, formatTokens, type Usage, type UsageReport, type UsageRow } from '../../shared/usage'
 import { errorText } from './chatLogic'
 
-const cell = (u: Usage) => (
-  <td title={`입력 ${formatTokens(u.inputTokens)} · 출력 ${formatTokens(u.outputTokens)}`}>
-    {formatCost(u.costUsd)}
-    <small>{formatTokens(u.inputTokens + u.outputTokens)}</small>
-  </td>
+const cells = (u: Usage) => (
+  <>
+    <td>{formatTotalCost(u)}</td>
+    <td title={`입력 ${u.inputTokens.toLocaleString('ko-KR')} · 출력 ${u.outputTokens.toLocaleString('ko-KR')}`}>{formatTokens(u.inputTokens + u.outputTokens)}</td>
+  </>
 )
 
 function Table({ caption, rows, name }: { caption: string; rows: UsageRow[]; name: (id: string) => string }) {
@@ -16,14 +16,15 @@ function Table({ caption, rows, name }: { caption: string; rows: UsageRow[]; nam
     <table className="usage-table">
       <caption>{caption}</caption>
       <thead>
-        <tr><th scope="col">이름</th><th scope="col">오늘</th><th scope="col">이번 달</th></tr>
+        <tr><th scope="col" rowSpan={2}>이름</th><th scope="colgroup" colSpan={2}>오늘</th><th scope="colgroup" colSpan={2}>이번 달</th></tr>
+        <tr><th scope="col">예상 금액</th><th scope="col">토큰 합계</th><th scope="col">예상 금액</th><th scope="col">토큰 합계</th></tr>
       </thead>
       <tbody>
         {rows.map((r) => (
           <tr key={r.id}>
             <th scope="row" title={r.id}>{name(r.id)}</th>
-            {cell(r.today)}
-            {cell(r.month)}
+            {cells(r.today)}
+            {cells(r.month)}
           </tr>
         ))}
       </tbody>
@@ -69,8 +70,7 @@ function Limits() {
   )
 }
 
-// 폴더별, 프로바이더별로 오늘과 이번 달에 쓴 추정 비용과 토큰
-export function UsageReportView({ providers }: { providers: ProviderView[] }) {
+export function UsageReportView({ clis }: { clis: AgentChoice[] }) {
   const [report, setReport] = useState<UsageReport | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -80,13 +80,13 @@ export function UsageReportView({ providers }: { providers: ProviderView[] }) {
     <>
       <Limits />
       <h2 className="usage-title">WWG에서 쓴 양</h2>
-      <p className="none">WWG에서 돌린 세션의 추정 비용과 토큰입니다. 청구서가 아니며, 비용을 알려 주지 않는 에이전트는 빠집니다.</p>
+      <p className="none">API 기준 예상 금액은 실제 구독 청구액과 다를 수 있습니다. CLI가 알려 준 달러 금액만 더하며, 금액이 없어도 토큰은 합계에 포함합니다.</p>
       {error && <p className="notice" role="alert">{error}</p>}
       {report && report.folders.length === 0 && <p className="none">이번 달에 기록된 사용량이 없습니다.</p>}
       {report && report.folders.length > 0 && (
         <>
           <Table caption="폴더별" rows={report.folders} name={(id) => id.split('/').filter(Boolean).at(-1) ?? id} />
-          <Table caption="사용 CLI별" rows={report.providers} name={(id) => providers.find((p) => p.id === id)?.name ?? id} />
+          <Table caption="사용 CLI별" rows={report.providers} name={(id) => clis.find((c) => c.id === id)?.name ?? id} />
         </>
       )}
     </>

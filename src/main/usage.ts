@@ -2,8 +2,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { addUsage, dayKey, NO_USAGE, usageDelta, type Usage, type UsageReport, type UsageRow } from '../shared/usage'
 
-// fresh: WWG에서 새로 시작한 세션. 이어 한 세션은 저장해 둔 누적값과 비교한다
-export type UsageRecord = { sessionId: string; workspace: string; provider: string; total: Usage; fresh: boolean; now: number }
+// 이어 한 ACP 세션은 토큰만 이번 실행에서 새로 센다
+export type UsageRecord = { sessionId: string; workspace: string; provider: string; total: Usage; fresh: boolean | 'tokens'; now: number }
 export type UsageStore = { record(r: UsageRecord): void; of(sessionId: string): Usage | null; report(now: number): UsageReport }
 
 type Days = Record<string, Record<string, Record<string, Usage>>> // 날짜 → 폴더 → 프로바이더
@@ -14,7 +14,7 @@ const KEEP_SESSIONS = 500
 
 const isUsage = (v: unknown): v is Usage => {
   const u = v as Usage | null
-  return typeof u === 'object' && u !== null && [u.costUsd, u.inputTokens, u.outputTokens].every((n) => typeof n === 'number' && Number.isFinite(n))
+  return typeof u === 'object' && u !== null && (u.costUsd === null || Number.isFinite(u.costUsd)) && Number.isFinite(u.inputTokens) && Number.isFinite(u.outputTokens)
 }
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
@@ -56,11 +56,11 @@ export function createUsageStore(file: string): UsageStore {
     record({ sessionId, workspace, provider, total, fresh, now }) {
       const d = all()
       const prev = d.sessions[sessionId]
-      // shortcut: WWG 밖에서 쓰던 세션을 이어 하면 첫 결과의 누적값에 예전 것이 섞여 있어 기준으로만 삼는다(그 차례의 비용은 빠진다), 정확히 세려면 세션 기록 파일에서 예전 누적값을 읽는다
-      const spent = prev ? usageDelta(prev, total) : fresh ? total : NO_USAGE
+      // shortcut: 저장된 기준이 없으면 이어 한 첫 차례의 비용은 빠진다, CLI가 전송 전 누적 비용을 알려 주면 그 차이부터 센다
+      const spent = prev ? usageDelta(prev, total) : fresh === 'tokens' ? { ...total, costUsd: total.costUsd === 0 ? 0 : null } : fresh ? total : NO_USAGE
       delete d.sessions[sessionId]
       d.sessions[sessionId] = total
-      if (spent.costUsd > 0 || spent.inputTokens > 0 || spent.outputTokens > 0) {
+      if ((spent.costUsd ?? 0) > 0 || spent.inputTokens > 0 || spent.outputTokens > 0) {
         const slot = ((d.days[dayKey(now)] ??= {})[workspace] ??= {})
         slot[provider] = addUsage(slot[provider] ?? NO_USAGE, spent)
       }
@@ -85,7 +85,7 @@ export function createUsageStore(file: string): UsageStore {
           }
         }
       }
-      const sorted = (map: Map<string, UsageRow>) => [...map.values()].sort((a, b) => b.month.costUsd - a.month.costUsd || a.id.localeCompare(b.id))
+      const sorted = (map: Map<string, UsageRow>) => [...map.values()].sort((a, b) => (b.month.costUsd ?? 0) - (a.month.costUsd ?? 0) || a.id.localeCompare(b.id))
       return { folders: sorted(folders), providers: sorted(providers) }
     },
   }
