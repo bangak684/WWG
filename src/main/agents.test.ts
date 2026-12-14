@@ -36,7 +36,7 @@ test('파일의 에이전트를 더하고, 같은 id는 파일이 이기고, 틀
 })
 
 test('OpenCode가 기본 목록에 있다', () => {
-  expect(AGENT_PRESETS.find((a) => a.id === 'opencode')).toEqual({ id: 'opencode', name: 'OpenCode', command: 'opencode', args: ['acp'] })
+  expect(AGENT_PRESETS.find((a) => a.id === 'opencode')).toEqual({ id: 'opencode', name: 'OpenCode', command: 'opencode', args: ['acp'], login: 'opencode auth login' })
 })
 
 test('세션 목록은 에이전트와 폴더로 나누고, 첫 제목을 지키고, 최근 것을 앞에 둔다', () => {

@@ -386,6 +386,23 @@ export class SessionManager {
     return state === 'running' || state === 'requires_action'
   }
 
+  busyAgent(id: string): boolean {
+    // 첫 상태를 받기 전에는 화면에 대기로 보여도 ACP가 세션을 열고 있다.
+    return [...this.sessions.values()].some((s) => s.view.agent === id && (this.isActive(s.view.key) || (s.run && s.sdkState === null)))
+  }
+
+  agentChanged(id: string, removed: boolean): void {
+    this.modelLists.delete(id)
+    for (const s of this.sessions.values()) {
+      if (s.view.agent !== id) continue
+      if (removed) this.drop(s)
+      else if (this.park(s)) this.sync(s, { model: null })
+    }
+    if (removed) {
+      for (const [key, meta] of this.metas) if (meta.agent === id) this.metas.delete(key)
+    }
+  }
+
   worktreeOf(key: string): WorktreeRef | null {
     return this.get(key).view.worktree ?? null
   }

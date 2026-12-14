@@ -1,23 +1,28 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { CLAUDE } from '../shared/types'
+import { randomUUID } from 'node:crypto'
+import { accessSync, constants, statSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { commandText, type AgentInput, type AgentSettings } from '../shared/agents'
+import { CLAUDE, type AgentChoice } from '../shared/types'
+import { acpSdk } from './acp'
+import { saveJson } from './json-file'
+import type { SessionManager } from './sessions'
 
 // ACP(Agent Client Protocol)를 stdio로 말하는 명령 하나가 에이전트 하나다
 // approval: 'ask'(기본, 모든 권한 요청을 묻는다) 또는 'auto'(물어볼 기준에 걸리는 것만 묻는다. approval.ts)
 // subagent: true면 Claude 세션이 이 에이전트를 하위 에이전트로 부를 수 있다. 그때 권한 요청은 AI가 검토한다
-export type AgentDef = { id: string; name: string; command: string; args: string[]; approval?: 'ask' | 'auto'; subagent?: boolean }
+export type AgentDef = { id: string; name: string; command: string; args: string[]; login?: string; approval?: 'ask' | 'auto'; subagent?: boolean }
 
 // Codex는 ACP를 직접 말하지 않아 어댑터를 거친다. 처음 쓸 때 npx가 그 버전을 내려받는다
 export const AGENT_PRESETS: AgentDef[] = [
-  { id: 'codex', name: 'Codex', command: 'npx', args: ['-y', '@zed-industries/codex-acp@0.16.0'] },
+  { id: 'codex', name: 'Codex', command: 'npx', args: ['-y', '@zed-industries/codex-acp@0.16.0'], login: 'codex login' },
   { id: 'muse', name: 'Muse Code', command: 'muse', args: ['acp'] },
   { id: 'omp', name: 'Oh My Pi', command: 'omp', args: ['--mode', 'acp'] },
   { id: 'hermes', name: 'Hermes', command: 'hermes', args: ['acp'] },
   // Antigravity CLI(agy)는 1.5.0부터 ACP를 직접 말한다. 로그인은 터미널에서 `agy` 또는 `agy acp --login`으로 한 번 해 둔다
   // 묻는 횟수가 많아 자동 허용과 하위 에이전트를 켠다(사용자 요청). 끄려면 agents.json에 같은 id로 approval: "ask", subagent: false
-  { id: 'antigravity', name: 'Antigravity', command: 'agy', args: ['acp'], approval: 'auto', subagent: true },
+  { id: 'antigravity', name: 'Antigravity', command: 'agy', args: ['acp'], login: 'agy acp --login', approval: 'auto', subagent: true },
   // OpenCode는 ACP를 직접 말한다. OpenCode Go·Zen 같은 구독은 터미널에서 `opencode auth login`으로 한 번 연결해 두면 모델 목록에 나온다
-  { id: 'opencode', name: 'OpenCode', command: 'opencode', args: ['acp'] },
+  { id: 'opencode', name: 'OpenCode', command: 'opencode', args: ['acp'], login: 'opencode auth login' },
 ]
 
 function isDef(v: unknown): v is AgentDef {
@@ -35,16 +40,140 @@ function isDef(v: unknown): v is AgentDef {
 
 // 파일 내용: {"agents": [{"id": "...", "name": "...", "command": "...", "args": ["..."]}]}
 // 기본 목록에 더하고, 같은 id는 파일의 것이 이긴다. 파일이 없거나 틀리면 기본 목록만 쓴다.
-export function loadAgents(file: string): AgentDef[] {
-  let extra: AgentDef[] = []
+type AgentFile = { agents: unknown[]; enabled?: Record<string, boolean> }
+
+function readAgents(file: string): AgentFile {
   try {
-    const list = (JSON.parse(readFileSync(file, 'utf8')) as { agents?: unknown }).agents
-    if (Array.isArray(list)) extra = list.filter(isDef)
+    const data = JSON.parse(readFileSync(file, 'utf8'))
+    if (Array.isArray(data?.agents)) return data
   } catch {
-    // 기본 목록만 쓴다
+    // 기존 파일이 없거나 깨졌으면 기본 목록만 쓴다.
   }
+  return { agents: [] }
+}
+
+function mergeAgents(data: AgentFile): AgentDef[] {
+  const extra = data.agents.filter(isDef)
   return [...AGENT_PRESETS.filter((p) => !extra.some((e) => e.id === p.id)), ...extra]
 }
+
+export function loadAgents(file: string): AgentDef[] {
+  return mergeAgents(readAgents(file))
+}
+
+function installed(command: string, path: string): boolean {
+  const files = isAbsolute(command) ? [command] : command.includes('/') ? [] :
+    path.split(delimiter).filter(isAbsolute).map((dir) => join(dir, command))
+  return files.some((file) => {
+    try {
+      if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return false
+      accessSync(file, constants.X_OK)
+      return true
+    } catch {
+      return false
+    }
+  })
+}
+
+function bad(): never {
+  throw new Error('잘못된 요청')
+}
+
+function parseInput(value: unknown): AgentInput {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) bad()
+  const { id, name, command, args } = value as AgentInput
+  const line = (s: unknown, max: number) => typeof s === 'string' && s.length <= max && !/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(s)
+  if ((id !== undefined && typeof id !== 'string') || !line(name, 60) || !name.trim() ||
+    !line(command, 200) || !command.trim() || !Array.isArray(args) || args.length > 32 ||
+    ![...args].every((arg) => line(arg, 500))) bad()
+  return { id, name, command, args: [...args] }
+}
+
+const preset = (id: string) => AGENT_PRESETS.find((a) => a.id === id)
+type AgentSessions = Pick<SessionManager, 'busyAgent' | 'agentChanged'>
+
+export function createAgentStore(file: string, path: string, index: SessionIndex) {
+  let data = readAgents(file)
+  let all = mergeAgents(data)
+  const build = () => Object.fromEntries(all.map((def) => [def.id, acpSdk(def, index)]))
+  let sdks = build()
+  const scan = () => new Set(all.filter((a) => installed(a.command, path)).map((a) => a.id))
+  let found = scan()
+  const enabled = ({ id }: AgentDef) => typeof data.enabled?.[id] === 'boolean' ? data.enabled[id] : found.has(id)
+  const delegates = new Map<string, number>()
+
+  function save(next: AgentFile) {
+    saveJson(file, next)
+    data = next
+    all = mergeAgents(data)
+    sdks = build()
+    found = scan()
+  }
+
+  function editable(id: string, manager: AgentSessions) {
+    const def = all.find((a) => a.id === id)
+    if (!def || preset(id)) bad()
+    if (manager.busyAgent(id) || delegates.has(id)) throw new Error('이 CLI에서 실행 중인 세션이 있어 고치거나 지울 수 없습니다. 먼저 중단하거나 끝나기를 기다리세요.')
+    return def
+  }
+
+  return {
+    get all() { return all },
+    get sdks() { return sdks },
+    get enabled() { return all.filter(enabled) },
+    get choices(): AgentChoice[] {
+      return [{ id: CLAUDE, name: 'Claude' }, ...all.filter(enabled).map(({ id, name, approval, subagent }) =>
+        ({ id, subagent, name: approval === 'auto' ? `${name} · 자동 허용` : name }))]
+    },
+    settings(): AgentSettings[] {
+      found = scan()
+      return all.map((def) => {
+        const { id, name, command, args } = def
+        const base = preset(id)
+        return { id, name, command, args, preset: !!base, login: base?.login, installed: found.has(id), enabled: enabled(def) }
+      })
+    },
+    setEnabled(id: string, value: unknown) {
+      if (!all.some((a) => a.id === id) || typeof value !== 'boolean') bad()
+      save({ ...data, enabled: { ...data.enabled, [id]: value } })
+    },
+    async save(value: unknown, ask: (message: string, yes: string) => Promise<boolean>, manager: AgentSessions) {
+      const input = parseInput(value)
+      const old = input.id === undefined ? undefined : editable(input.id, manager)
+      if (!await ask(`${input.name}을(를) 저장할까요?\n이 CLI를 쓸 때 다음 명령이 실행됩니다.\n\n${commandText(input)}`, '저장')) return false
+      // 확인 창이 떠 있는 동안 세션이 시작되거나 같은 항목이 바뀔 수 있다.
+      if (old && editable(old.id, manager) !== old) bad()
+      let id = old?.id
+      if (!id) {
+        do { id = randomUUID().replaceAll('-', '') } while (all.some((a) => a.id === id) || id === CLAUDE)
+      }
+      const def: AgentDef = { ...input, id, approval: 'ask' }
+      if (old?.subagent !== undefined) def.subagent = old.subagent
+      save({ ...data, agents: old ? data.agents.map((a) => a === old ? def : a) : [...data.agents, def] })
+      if (old) manager.agentChanged(id, false)
+      return true
+    },
+    remove(id: string, manager: AgentSessions) {
+      editable(id, manager)
+      const enabled = { ...data.enabled }
+      delete enabled[id]
+      save({ ...data, enabled, agents: data.agents.filter((a) => !isDef(a) || a.id !== id) })
+      manager.agentChanged(id, true)
+    },
+    // 이미 열린 Claude 세션에 남아 있는 도구도 실행 직전에 현재 명령과 쓰기 선택을 확인한다.
+    beginDelegate(def: AgentDef) {
+      if (!all.includes(def) || !enabled(def)) throw new Error('사용 CLI가 바뀌었거나 꺼져 있습니다.')
+      delegates.set(def.id, (delegates.get(def.id) ?? 0) + 1)
+      return () => {
+        const count = delegates.get(def.id)! - 1
+        if (count) delegates.set(def.id, count)
+        else delegates.delete(def.id)
+      }
+    },
+  }
+}
+
+export type AgentStore = ReturnType<typeof createAgentStore>
 
 export type AgentSession = { agent: string; sessionId: string; dir: string; title: string; lastModified: number }
 export type SessionIndex = { list(agent: string, dir: string): AgentSession[]; touch(session: AgentSession): void; rename(agent: string, sessionId: string, title: string): void; remove(agent: string, sessionId: string): void }

@@ -31,13 +31,13 @@ function setup(over: { busy?: boolean; dirty?: boolean; confirm?: boolean } = {}
   const limits = vi.fn(async (_force: boolean) => [{ id: 'claude' }])
   const ask = vi.fn(async (_message: string, _yes: string) => over.confirm ?? true)
   const openPath = vi.fn(async (_dir: string) => '')
-  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: { ...manager, cliModels } as never, models, hasProvider, worktrees, scheduler: scheduler as never, agents: ['claude', 'codex'], getWorkspaces: () => ['/a'], git, confirm, ask, compact, multi, subagents, setLook, setBadge, limits: limits as never, openPath })
+  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: { ...manager, cliModels } as never, models, hasProvider, worktrees, scheduler: scheduler as never, agents: { all: [{ id: 'codex' }], choices: [{ id: 'claude' }, { id: 'codex' }] } as never, getWorkspaces: () => ['/a'], git, confirm, ask, compact, multi, subagents, setLook, setBadge, limits: limits as never, openPath })
   const call = (channel: string, ...args: unknown[]) => handlers.get(`wwg:${channel}`)!(...args)
   return { call, handlers, manager, models, cliModels, worktrees, scheduler, git, confirm, ask, compact, multi, subagents, setLook, setBadge, limits, openPath }
 }
 
 test('채널 목록', () => {
-  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'archiveSession', 'archived', 'cliModels', 'compactSettings', 'deleteSession', 'fork', 'limits', 'mergeWorktree', 'modelSettings', 'multiSettings', 'openWorkspace', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'rewindFiles', 'runScheduleNow', 'schedules', 'setBadge', 'setCompactSettings', 'setLook', 'setModelSettings', 'setMultiSettings', 'setScheduleEnabled', 'setSubagentSettings', 'subagentSettings'].map((n) => `wwg:${n}`))
+  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'agentSettings', 'archiveSession', 'archived', 'cliModels', 'compactSettings', 'deleteSession', 'fork', 'limits', 'mergeWorktree', 'modelSettings', 'multiSettings', 'openWorkspace', 'pushWorktree', 'removeAgent', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'rewindFiles', 'runScheduleNow', 'saveAgent', 'schedules', 'setAgentEnabled', 'setBadge', 'setCompactSettings', 'setLook', 'setModelSettings', 'setMultiSettings', 'setScheduleEnabled', 'setSubagentSettings', 'subagentSettings'].map((n) => `wwg:${n}`))
 })
 
 test('WWG가 만든 워크트리만, 도는 세션이 없을 때만 지운다', async () => {

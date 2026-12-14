@@ -364,6 +364,18 @@ progress::-webkit-progress-value { border-radius: 2px; background: var(--accent)
 .subagent-fields input[type='text'], .form input[type='password'], .form input[type='number'], .form select { font: inherit; color: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--raised); }
 .form-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 4px; }
 
+.other-clis { margin-top: 24px; }
+.other-clis h2 { margin: 0; font-size: inherit; }
+.other-clis .model-tools { align-items: center; margin-bottom: 8px; }
+.other-clis .item-list li { flex-wrap: wrap; padding-block: 10px; overflow-wrap: anywhere; }
+.other-clis .check { display: flex; align-items: center; gap: 4px; }
+.other-clis textarea { resize: vertical; }
+.cli-description { flex: 1 1 190px; min-width: 0; }
+.cli-description .item-meta { white-space: normal; }
+.cli-description span { margin-left: 8px; }
+.cli-description code { display: block; font-family: var(--mono); white-space: pre-wrap; }
+.cli-result { flex: 1 0 100%; min-width: 0; display: block; margin: 0; white-space: pre-wrap; font-size: var(--text-s); }
+
 .multi-form { min-width: 0; margin-inline: 0; padding: 0; border: 0; }
 .model-tools { display: flex; align-items: end; gap: 8px; }
 .model-tools > :first-child { flex: 1; min-width: 0; }

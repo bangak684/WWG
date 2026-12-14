@@ -9,7 +9,7 @@ import { Library } from './Library'
 import { LookPicker } from './Look'
 import { ModelSettingsForm, type ModelFormProps } from './ModelSettingsForm'
 import { MultiSettingsForm } from './Multi'
-import { ProviderSettings } from './Providers'
+import { OtherClis, ProviderSettings } from './Providers'
 import { Recover } from './Recover'
 import { SubagentSettingsForm } from './Subagents'
 import { KEYS } from './shortcuts'
@@ -34,6 +34,7 @@ type Props = {
   look: Look
   onLook: (look: Look) => void
   agents: AgentChoice[]
+  onAgents: (agents: AgentChoice[]) => void
   providers: ProviderState
   onProviders: (s: ProviderState) => void
   workspaces: string[]
@@ -56,7 +57,7 @@ type Props = {
 }
 
 // 설정 화면. 창 전체를 덮고, 왼쪽에서 구획을 고른다. 모달 대화 상자라 Esc로 돌아가고 뒤의 화면은 그대로 남는다
-export function Settings({ look, onLook, agents, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, library, onInstallLibrary, onRemoveLibrary, onSessionsChanged, models, multi, savingMulti, archivePreview, onMulti, start, notice, run, onClose }: Props) {
+export function Settings({ look, onLook, agents, onAgents, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, library, onInstallLibrary, onRemoveLibrary, onSessionsChanged, models, multi, savingMulti, archivePreview, onMulti, start, notice, run, onClose }: Props) {
   const box = useRef<HTMLDialogElement>(null)
   const [section, setSection] = useState<Section>(start ?? lastSection)
   lastSection = section
@@ -77,7 +78,12 @@ export function Settings({ look, onLook, agents, providers, onProviders, workspa
           <h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1>
           {notice}
           {section === 'look' && <LookPicker look={look} onChange={onLook} />}
-          {section === 'providers' && <ProviderSettings state={providers} onChange={onProviders} />}
+          {section === 'providers' && (
+            <>
+              <ProviderSettings state={providers} onChange={onProviders} />
+              <OtherClis onAgents={onAgents} onRemoved={onSessionsChanged} run={run} />
+            </>
+          )}
           {section === 'models' && <ModelSettingsForm {...models} />}
           {section === 'folders' && (
             <>
