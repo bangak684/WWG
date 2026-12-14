@@ -49,7 +49,7 @@ export function reducer(state: AppState, action: Action): AppState {
   }
 }
 
-export type Row = { key: string | null; sessionId: string | null; agent: string; title: string; state: SessionState; needsAnswer: boolean; unread: boolean; worktree?: string }
+export type Row = { key: string | null; sessionId: string | null; agent: string; title: string; state: SessionState; needsAnswer: boolean; unread: boolean; worktree?: string; lastModified?: number }
 
 const withWorktree = (branch: string | undefined) => (branch ? { worktree: branch } : {})
 const toRow = (view: SessionView, unread: boolean, title = view.title): Row => ({ key: view.key, sessionId: view.sessionId, agent: view.agent, title, state: view.state, needsAnswer: view.state === 'requires_action', unread, ...withWorktree(view.worktree?.branch) })
@@ -67,9 +67,27 @@ export function rowsFor(state: AppState, dir: string): Row[] {
     ...fresh.map((v) => toRow(v, state.unread[v.key] === true)),
     ...list.map((m) => {
       const open = views.find((v) => v.sessionId === m.sessionId)
-      return open ? toRow(open, state.unread[open.key] === true, m.title) : { key: null, sessionId: m.sessionId, agent: m.agent, title: m.title, state: 'idle' as const, needsAnswer: false, unread: false, ...withWorktree(m.worktree?.branch) }
+      return open ? { ...toRow(open, state.unread[open.key] === true, m.title), lastModified: m.lastModified } : { key: null, sessionId: m.sessionId, agent: m.agent, title: m.title, state: 'idle' as const, needsAnswer: false, unread: false, lastModified: m.lastModified, ...withWorktree(m.worktree?.branch) }
     }),
   ]
+}
+
+// 고정한 세션을 고정한 순서대로. 지웠거나 보관해서 목록에 없는 것은 빠진다
+export function pinnedRows(state: AppState, pins: string[]): Array<{ dir: string; row: Row }> {
+  if (!pins.length) return []
+  const all = state.workspaces.flatMap((dir) => rowsFor(state, dir).map((row) => ({ dir, row })))
+  return pins.flatMap((id) => all.find((f) => f.row.sessionId === id) ?? [])
+}
+
+const MIN = 60_000
+// 마지막 활동이 얼마나 전인지 짧게
+export function ago(then: number, now: number): string {
+  const min = Math.floor((now - then) / MIN)
+  if (min < 1) return '방금'
+  if (min < 60) return `${min}분`
+  if (min < 60 * 24) return `${Math.floor(min / 60)}시간`
+  const days = Math.floor(min / (60 * 24))
+  return days < 7 ? `${days}일` : days < 365 ? `${Math.floor(days / 7)}주` : `${Math.floor(days / 365)}년`
 }
 
 // 같은 세션은 어디서나 왼쪽 목록에 보이는 제목으로 부른다

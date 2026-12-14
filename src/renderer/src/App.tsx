@@ -12,6 +12,7 @@ import { Settings } from './Settings'
 import { applyLook, onSystemChange } from './applyLook'
 import type { Look } from '../../shared/themes'
 import { shortcutOf } from './shortcuts'
+import { useStored } from './stored'
 import { activeSessions, initialState, reducer, titleOf, workspaceOf } from './store'
 
 export function App() {
@@ -24,7 +25,12 @@ export function App() {
   const [library, setLibrary] = useState<LibraryItem[]>([])
   const [showPalette, setShowPalette] = useState(false)
   const [look, setLook] = useState<Look>(window.wwg.look)
-  const [rail, setRail] = useState(() => localStorage.getItem('wwg.rail') !== 'off') // 오른쪽 요약을 펴 둘지. 다음에 켤 때도 그대로다
+  // 화면 배치와 고정한 세션. 다음에 켤 때도 그대로다
+  const [rail, setRail] = useStored('wwg.rail', true)
+  const [list, setList] = useStored('wwg.list', true)
+  const [listWidth, setListWidth] = useStored('wwg.listWidth', 240)
+  const [pins, setPins] = useStored<string[]>('wwg.pins', [])
+  const [closed, setClosed] = useStored<string[]>('wwg.closedFolders', [])
   const [seed, setSeed] = useState<{ key: string; text: string } | null>(null) // 갈라낸 세션의 입력창에 채울 글
   const latest = useRef(state)
   latest.current = state
@@ -77,10 +83,9 @@ export function App() {
     run(window.wwg.setLook(next))
   }, [run])
 
-  const toggleRail = useCallback(() => setRail((on) => {
-    localStorage.setItem('wwg.rail', on ? 'off' : 'on')
-    return !on
-  }), [])
+  const toggleRail = useCallback(() => setRail((on) => !on), [setRail])
+  const toggleList = useCallback(() => setList((on) => !on), [setList])
+  const toggle = (id: string) => (ids: string[]) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id])
 
   const rewind = useCallback((key: string, entryId: string) => run(window.wwg.rewindFiles(key, entryId).then((text) => { if (text) setNotice(text) })), [run])
   const fork = useCallback((key: string, entryId: string) => {
@@ -102,6 +107,9 @@ export function App() {
       if (shortcut.type === 'find') setShowPalette(true)
       else if (shortcut.type === 'settings') setShowSettings(true)
       else if (shortcut.type === 'rail') toggleRail()
+      else if (shortcut.type === 'list') {
+        if (view) toggleList() // 세션을 고르기 전에는 목록을 접지 않는다
+      }
       else if (shortcut.type === 'new') {
         const dir = view ? workspaceOf(view) : s.workspaces[0]
         if (dir) open(dir, null)
@@ -116,10 +124,11 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [run, open, toggleRail])
+  }, [run, open, toggleRail, toggleList])
 
   const view = state.selected ? (state.views[state.selected] ?? null) : null
   const select = (key: string) => dispatch({ type: 'select', key })
+  const listOpen = list || !view // 세션을 고르기 전에는 목록이 있어야 한다
   const refreshAll = () => state.workspaces.forEach(refreshList)
   // 왼쪽 목록과 설정 화면이 같이 쓴다
   const addWorkspace = () => run(window.wwg.addWorkspace().then(setWorkspaces))
@@ -127,7 +136,7 @@ export function App() {
   const folderProvider = (dir: string, id: string) => run(window.wwg.setFolderProvider(dir, id).then(setProviders))
 
   return (
-    <div className={rail ? 'app' : 'app app-wide'}>
+    <div className={listOpen ? 'app' : 'app app-nolist'} style={{ gridTemplateColumns: `${listOpen ? `${listWidth}px ` : ''}minmax(0, 1fr)${rail ? ' 300px' : ''}` }}>
       <SessionList
         state={state}
         notice={notice}
@@ -138,19 +147,25 @@ export function App() {
         onOpen={open}
         onFind={() => setShowPalette(true)}
         onManage={(sessionId, title) => setManaging({ sessionId, title })}
+        pins={pins}
+        closed={closed}
+        onToggleFolder={(dir) => setClosed(toggle(dir))}
+        width={listWidth}
+        onWidth={setListWidth}
+        hidden={!listOpen}
         run={run}
         onSelect={select}
         onAddWorkspace={addWorkspace}
         onRemoveWorkspace={removeWorkspace}
       />
-      <Chat view={view} title={view ? titleOf(state, view) : ''} seed={view && seed?.key === view.key ? seed.text : ''} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />
+      <Chat view={view} title={view ? titleOf(state, view) : ''} seed={view && seed?.key === view.key ? seed.text : ''} list={listOpen} onToggleList={toggleList} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />
       <aside className="rail" aria-label="세션 요약" hidden={!rail}>
         {/* 세션을 바꾸면 모델 목록과 오류 표시를 새로 시작한다 */}
         <Rail key={view?.key ?? ''} view={view} providers={providers.providers} agentName={agents.find((a) => a.id === view?.agent)?.name ?? view?.agent ?? ''} onNotice={setNotice} />
         <ActiveSessions state={state} onSelect={select} />
       </aside>
       {showPalette && <Palette state={state} onPick={({ dir, row }) => (row.key ? select(row.key) : open(dir, row.sessionId))} onClose={() => setShowPalette(false)} />}
-      {managing && <SessionSheet key={managing.sessionId} sessionId={managing.sessionId} title={managing.title} onChanged={refreshAll} onClose={() => setManaging(null)} />}
+      {managing && <SessionSheet key={managing.sessionId} sessionId={managing.sessionId} title={managing.title} pinned={pins.includes(managing.sessionId)} onTogglePin={() => setPins(toggle(managing.sessionId))} onChanged={refreshAll} onClose={() => setManaging(null)} />}
       {showSettings && (
         <Settings
           look={look}

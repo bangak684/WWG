@@ -20,13 +20,14 @@ function setup(over: { busy?: boolean; dirty?: boolean; confirm?: boolean } = {}
   const compact = { get: () => saved, set: vi.fn((next: typeof saved) => { saved = next }) }
   const setLook = vi.fn()
   const ask = vi.fn(async (_message: string, _yes: string) => over.confirm ?? true)
-  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: manager as never, worktrees, scheduler: scheduler as never, agents: ['claude'], getWorkspaces: () => ['/a'], git, confirm, ask, compact, setLook })
+  const openPath = vi.fn(async (_dir: string) => '')
+  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: manager as never, worktrees, scheduler: scheduler as never, agents: ['claude'], getWorkspaces: () => ['/a'], git, confirm, ask, compact, setLook, openPath })
   const call = (channel: string, ...args: unknown[]) => handlers.get(`wwg:${channel}`)!(...args)
-  return { call, handlers, manager, worktrees, scheduler, git, confirm, ask, compact, setLook }
+  return { call, handlers, manager, worktrees, scheduler, git, confirm, ask, compact, setLook, openPath }
 }
 
 test('채널 목록', () => {
-  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'archiveSession', 'archived', 'compactSettings', 'deleteSession', 'fork', 'mergeWorktree', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'rewindFiles', 'runScheduleNow', 'schedules', 'setCompactSettings', 'setLook', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
+  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'archiveSession', 'archived', 'compactSettings', 'deleteSession', 'fork', 'mergeWorktree', 'openWorkspace', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'rewindFiles', 'runScheduleNow', 'schedules', 'setCompactSettings', 'setLook', 'setScheduleEnabled'].map((n) => `wwg:${n}`))
 })
 
 test('WWG가 만든 워크트리만, 도는 세션이 없을 때만 지운다', async () => {
@@ -133,4 +134,15 @@ test('세션 이름 바꾸기·보관·삭제는 글자 값만 받고, 삭제는
   expect(await t.call('restoreSession', 's1')).toEqual([{ sessionId: 's1' }])
   expect(t.manager.restore).toHaveBeenCalledWith('s1')
   expect(await t.call('archived')).toEqual([{ sessionId: 's1' }])
+})
+
+test('Finder에서는 등록한 폴더만 연다', async () => {
+  const t = setup()
+  await expect(t.call('openWorkspace', '/etc')).rejects.toThrow('잘못된 요청')
+  await expect(t.call('openWorkspace', 3)).rejects.toThrow('잘못된 요청')
+  expect(t.openPath).not.toHaveBeenCalled()
+  await t.call('openWorkspace', '/a')
+  expect(t.openPath).toHaveBeenCalledWith('/a')
+  t.openPath.mockResolvedValueOnce('폴더가 없습니다')
+  await expect(t.call('openWorkspace', '/a')).rejects.toThrow('폴더가 없습니다')
 })

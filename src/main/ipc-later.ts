@@ -24,6 +24,7 @@ export function registerLaterIpc(deps: {
   ask: (message: string, yes: string) => Promise<boolean>
   compact: { get: () => CompactSettings; set: (settings: CompactSettings) => void }
   setLook: (look: Look) => void // 저장하고 창과 시스템 대화 상자의 밝기를 맞춘다
+  openPath: (dir: string) => Promise<string> // Finder에서 연다. 실패하면 까닭, 되면 빈 글
 }): void {
   const on = (name: string, fn: (...args: unknown[]) => Promise<unknown>) => deps.handle(`wwg:${name}`, fn)
 
@@ -57,6 +58,14 @@ export function registerLaterIpc(deps: {
     return deps.manager.archived()
   })
   on('deleteSession', async (sessionId) => deps.manager.remove(str(sessionId), (message) => deps.ask(message, '영구 삭제')))
+
+  // 등록한 폴더만 Finder에서 연다
+  on('openWorkspace', async (dir) => {
+    const d = str(dir)
+    if (!deps.getWorkspaces().includes(d)) bad()
+    const problem = await deps.openPath(d)
+    if (problem) throw new Error(problem)
+  })
 
   on('compactSettings', async () => deps.compact.get())
   on('setCompactSettings', async (settings) => {
