@@ -8,13 +8,13 @@ export function Library({ items, onInstall, onRemove }: { items: LibraryItem[]; 
   return (
     <>
       <p className="none">설치하면 에이전트가 요약만 기억하고, 필요할 때 본문을 불러옵니다.</p>
-      <ul className="provider-list">
+      <ul className="item-list">
         {items.map((item) => {
           const detail = [item.summary, item.whenToUse && `쓸 때: ${item.whenToUse}`, item.items.length > 0 && `항목 ${item.items.length}개: ${item.items.map((i) => i.name).join(', ')}`].filter(Boolean).join('\n')
           return (
             <li key={item.name} title={detail}>
-              <span className="provider-name">{item.name}</span>
-              <span className="provider-kind">{KIND[item.kind]}{item.summary ? ` · ${item.summary}` : ''}</span>
+              <span className="item-name">{item.name}</span>
+              <span className="item-meta">{KIND[item.kind]}{item.summary ? ` · ${item.summary}` : ''}</span>
               <ConfirmButton label={`${item.name} 지우기`} title="WWG에 복사해 둔 것만 지웁니다" onConfirm={() => onRemove(item.name)}>지우기</ConfirmButton>
             </li>
           )

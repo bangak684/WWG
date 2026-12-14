@@ -53,7 +53,7 @@ function Form({ draft, secretsAvailable, onSave, onCancel }: { draft: Draft; sec
     onSave(d).catch((err) => setError(errorText(err))).finally(() => setBusy(false))
   }
   return (
-    <form className="provider-form" onSubmit={submit}>
+    <form className="form" onSubmit={submit}>
       <label>
         <span>이름</span>
         <input type="text" value={d.name} maxLength={60} required onChange={(e) => setD({ ...d, name: e.target.value })} />
@@ -97,7 +97,7 @@ function Form({ draft, secretsAvailable, onSave, onCancel }: { draft: Draft; sec
       })}
       {!secretsAvailable && fields.includes('secret') && <p className="none">이 Mac의 키체인을 쓸 수 없어 키를 저장할 수 없습니다.</p>}
       {error && <p className="notice" role="alert">{error}</p>}
-      <div className="provider-actions">
+      <div className="form-actions">
         <button type="button" className="button" onClick={onCancel}>취소</button>
         <button type="submit" className="button button-primary" disabled={busy}>저장</button>
       </div>
@@ -119,11 +119,11 @@ export function ProviderSettings({ state, onChange }: { state: ProviderState; on
   return (
     <>
       <p className="none">Claude Code가 모델을 부르는 연결입니다. 키는 키체인으로 암호화해 이 Mac에만 둡니다. Codex, OpenCode 같은 다른 CLI는 각자의 로그인을 쓰며, 세션을 연 뒤 오른쪽 "정보"의 "사용 CLI"에서 고릅니다.</p>
-      <ul className="provider-list">
+      <ul className="item-list">
         {state.providers.map((p) => (
           <li key={p.id}>
-            <span className="provider-name">{p.name}</span>
-            <span className="provider-kind">{kindLabel(p.kind)}{p.hasSecret ? ' · 키 있음' : ''}</span>
+            <span className="item-name">{p.name}</span>
+            <span className="item-meta">{kindLabel(p.kind)}{p.hasSecret ? ' · 키 있음' : ''}</span>
             {p.id !== LOGIN_PROVIDER && (
               <>
                 <button className="button" onClick={() => setDraft(fromView(p))}>편집</button>

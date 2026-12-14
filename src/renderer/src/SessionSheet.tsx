@@ -28,14 +28,14 @@ export function SessionSheet({ sessionId, title, pinned, onTogglePin, onChanged,
   }
   return (
     <dialog ref={box} className="sheet" aria-label="세션 관리" onClose={onClose} {...backdrop}>
-      <form className="provider-form" onSubmit={rename}>
+      <form className="form" onSubmit={rename}>
         <label>
           <span>세션 이름</span>
           <input type="text" value={name} maxLength={120} required onChange={(e) => setName(e.target.value)} />
         </label>
         {error && <p className="notice" role="alert">{error}</p>}
         <small>보관하면 {ARCHIVE_DAYS}일 뒤 기록까지 영구 삭제됩니다. 그전에는 설정의 보관함에서 되살릴 수 있습니다.</small>
-        <div className="provider-actions">
+        <div className="form-actions">
           <button type="button" className="button" title="목록 맨 위의 고정 묶음에 둡니다" onClick={() => { onTogglePin(); box.current?.close() }}>{pinned ? '고정 풀기' : '고정'}</button>
           <button type="button" className="button" title={`목록에서 숨깁니다. ${ARCHIVE_DAYS}일 뒤 기록까지 지워지고, 그 전에는 설정의 보관함에서 되살릴 수 있습니다`} onClick={() => run(window.wwg.archiveSession(sessionId))}>보관</button>
           <button type="button" className="button button-danger" title="대화 기록 파일을 지웁니다. 되돌릴 수 없습니다" onClick={() => run(window.wwg.deleteSession(sessionId))}>영구 삭제</button>

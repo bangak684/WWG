@@ -22,11 +22,11 @@ export function ArchiveList({ onChanged }: { onChanged: () => void }) {
       <p className="none">보관한 세션은 목록에서 숨기고 {ARCHIVE_DAYS}일 뒤에 대화 기록까지 지웁니다. 그 전에는 되살릴 수 있습니다.</p>
       {error && <p className="notice" role="alert">{error}</p>}
       {items?.length === 0 && <p className="none settings-empty">보관한 세션이 없습니다.</p>}
-      <ul className="provider-list">
+      <ul className="item-list">
         {items?.map((a) => (
           <li key={a.sessionId}>
-            <span className="provider-name" title={a.title}>{a.title}</span>
-            <span className="provider-kind" title={a.dir}>{a.dir.split('/').filter(Boolean).at(-1)} · {daysLeft(a.archivedAt, Date.now())}일 뒤 삭제</span>
+            <span className="item-name" title={a.title}>{a.title}</span>
+            <span className="item-meta" title={a.dir}>{a.dir.split('/').filter(Boolean).at(-1)} · {daysLeft(a.archivedAt, Date.now())}일 뒤 삭제</span>
             <button className="button" onClick={() => run(window.wwg.restoreSession(a.sessionId))}>되살리기</button>
             <button className="button button-danger" onClick={() => run(window.wwg.deleteSession(a.sessionId))}>영구 삭제</button>
           </li>

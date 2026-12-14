@@ -11,7 +11,7 @@ export function MultiSettingsForm({ settings, saving, preview, onChange }: { set
   return (
     <>
       <p className="none">세션 여러 개를 함께 돌릴 때 쓰는 설정입니다.</p>
-      <fieldset className="provider-form multi-form" disabled={saving}>
+      <fieldset className="form multi-form" disabled={saving}>
         <label>
           <span>알림</span>
           <select value={settings.notify} onChange={(e) => set({ notify: e.target.value as NotifyLevel })}>
@@ -58,7 +58,7 @@ export function MultiSettingsForm({ settings, saving, preview, onChange }: { set
                 <ul className="archive-targets">{targets.map((m) => <li key={m.sessionId}>{m.title} · {m.dir}</li>)}</ul>
               </details>
             )}
-            <div className="provider-actions">
+            <div className="form-actions">
               <button className="button" onClick={() => setDays(null)}>취소</button>
               <button className="button button-primary" disabled={!targets} onClick={() => {
                 if (!targets) return
