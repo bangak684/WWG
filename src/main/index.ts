@@ -183,7 +183,7 @@ app.whenReady().then(async () => {
     fire: async (s) => {
       const view = await manager.open(s.workspace, null, s.agent, { worktree: s.worktree })
       send({ type: 'opened', view })
-      await manager.send(view.key, s.prompt)
+      await manager.send(view.key, s.prompt, [], true) // 일이 끝나면 프로세스를 닫는다
       return view.key
     },
     isActive: (key) => manager.isActive(key),
