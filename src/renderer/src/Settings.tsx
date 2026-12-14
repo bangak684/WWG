@@ -7,6 +7,7 @@ import { ArchiveList } from './Archive'
 import { CompactSettingsForm } from './Compact'
 import { Library } from './Library'
 import { LookPicker } from './Look'
+import { ModelSettingsForm, type ModelFormProps } from './ModelSettingsForm'
 import { MultiSettingsForm } from './Multi'
 import { ProviderSettings } from './Providers'
 import { Recover } from './Recover'
@@ -14,7 +15,7 @@ import { SubagentSettingsForm } from './Subagents'
 import { KEYS } from './shortcuts'
 import { UsageReportView } from './Usage'
 
-const SECTIONS = [['look', '모양'], ['providers', '사용 CLI'], ['folders', '폴더'], ['multi', '여러 세션'], ['subagents', '하위 에이전트'], ['library', '스킬·플러그인'], ['archive', '보관함'], ['compact', '자동 압축'], ['usage', '사용량'], ['keys', '단축키']] as const
+const SECTIONS = [['look', '모양'], ['providers', '사용 CLI'], ['models', '모델'], ['folders', '폴더'], ['multi', '여러 세션'], ['subagents', '하위 에이전트'], ['library', '스킬·플러그인'], ['archive', '보관함'], ['compact', '자동 압축'], ['usage', '사용량'], ['keys', '단축키']] as const
 export type Section = (typeof SECTIONS)[number][0]
 let lastSection: Section = 'look' // 다시 열면 보던 구획부터 보인다
 
@@ -43,6 +44,7 @@ type Props = {
   onInstallLibrary: () => void
   onRemoveLibrary: (name: string) => void
   onSessionsChanged: () => void // 보관함에서 되살리거나 지웠다
+  models: ModelFormProps
   multi: MultiSettings
   savingMulti: boolean
   archivePreview: (days: number) => SessionMeta[] | null
@@ -54,7 +56,7 @@ type Props = {
 }
 
 // 설정 화면. 창 전체를 덮고, 왼쪽에서 구획을 고른다. 모달 대화 상자라 Esc로 돌아가고 뒤의 화면은 그대로 남는다
-export function Settings({ look, onLook, agents, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, library, onInstallLibrary, onRemoveLibrary, onSessionsChanged, multi, savingMulti, archivePreview, onMulti, start, notice, run, onClose }: Props) {
+export function Settings({ look, onLook, agents, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, library, onInstallLibrary, onRemoveLibrary, onSessionsChanged, models, multi, savingMulti, archivePreview, onMulti, start, notice, run, onClose }: Props) {
   const box = useRef<HTMLDialogElement>(null)
   const [section, setSection] = useState<Section>(start ?? lastSection)
   lastSection = section
@@ -76,6 +78,7 @@ export function Settings({ look, onLook, agents, providers, onProviders, workspa
           {notice}
           {section === 'look' && <LookPicker look={look} onChange={onLook} />}
           {section === 'providers' && <ProviderSettings state={providers} onChange={onProviders} />}
+          {section === 'models' && <ModelSettingsForm {...models} />}
           {section === 'folders' && (
             <>
               <p className="none">세션을 여는 폴더입니다. 목록에서 빼도 폴더와 세션 기록은 지우지 않습니다.</p>

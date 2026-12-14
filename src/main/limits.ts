@@ -29,7 +29,7 @@ export function createLimits(deps: { sources: LimitSource[]; now?: () => number 
   }
 }
 
-const late = <T>(work: Promise<T>): Promise<T> => {
+export const late = <T>(work: Promise<T>): Promise<T> => {
   let timer: ReturnType<typeof setTimeout>
   return Promise.race([work, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('시간 초과')), TIMEOUT_MS)))]).finally(() => clearTimeout(timer))
 }

@@ -1,5 +1,6 @@
 import { isCompactSettings, type CompactSettings } from '../shared/compaction'
 import type { CliLimits } from '../shared/limits'
+import { isModelSettings, type ModelSettings } from '../shared/models'
 import { isMultiSettings, type MultiSettings } from '../shared/multi'
 import { isSubagentSettings, type SubagentSettings } from '../shared/subagents'
 import { CLAUDE } from '../shared/types'
@@ -18,7 +19,7 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 // 워크트리 정리·합치기, 되돌리기·갈라내기, 세션 이름 바꾸기·보관·삭제, 자동 압축·여러 세션·모양 설정, 예약 실행의 채널. 화면에서 온 값은 믿지 않는다
 export function registerLaterIpc(deps: {
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void
-  manager: Pick<SessionManager, 'worktreeOf' | 'busyIn' | 'dropWorktree' | 'rewind' | 'fork' | 'rename' | 'archive' | 'archived' | 'restore' | 'remove'>
+  manager: Pick<SessionManager, 'cliModels' | 'worktreeOf' | 'busyIn' | 'dropWorktree' | 'rewind' | 'fork' | 'rename' | 'archive' | 'archived' | 'restore' | 'remove'>
   worktrees: Pick<WorktreeStore, 'find' | 'remove'>
   scheduler: Pick<Scheduler, 'all' | 'add' | 'remove' | 'setEnabled' | 'runNow'>
   agents: string[]
@@ -27,6 +28,8 @@ export function registerLaterIpc(deps: {
   confirm: (message: string) => Promise<boolean>
   ask: (message: string, yes: string) => Promise<boolean>
   compact: { get: () => CompactSettings; set: (settings: CompactSettings) => void }
+  hasProvider: (id: string) => boolean
+  models: { get: () => ModelSettings; set: (settings: ModelSettings) => void }
   multi: { get: () => MultiSettings; set: (settings: MultiSettings) => void }
   subagents: { get: () => SubagentSettings; set: (settings: SubagentSettings) => void }
   setLook: (look: Look) => void // 저장하고 창과 시스템 대화 상자의 밝기를 맞춘다
@@ -87,6 +90,25 @@ export function registerLaterIpc(deps: {
   on('setBadge', async (count) => {
     if (!Number.isInteger(count) || (count as number) < 0 || (count as number) > 999) bad()
     deps.setBadge(count as number)
+  })
+
+  const knownCli = (cli: string) => cli.startsWith(`${CLAUDE}:`)
+    ? deps.hasProvider(cli.slice(CLAUDE.length + 1))
+    : cli !== CLAUDE && deps.agents.includes(cli)
+  on('cliModels', async (cli, force) => {
+    if (typeof cli !== 'string' || !knownCli(cli) || typeof force !== 'boolean') bad()
+    return deps.manager.cliModels(cli, force)
+  })
+  // 연결을 지운 뒤에도 다른 CLI의 설정은 그대로 쓸 수 있어야 한다.
+  const modelSettings = (): ModelSettings => ({
+    hidden: Object.fromEntries(Object.entries(deps.models.get().hidden).filter(([cli]) => knownCli(cli))),
+  })
+  on('modelSettings', async () => modelSettings())
+  on('setModelSettings', async (s) => {
+    if (!isModelSettings(s) || !Object.keys(s.hidden).every(knownCli)) bad()
+    const next = { hidden: Object.fromEntries(Object.entries(s.hidden).filter(([, values]) => values.length)) }
+    deps.models.set(next)
+    return next
   })
 
   on('multiSettings', async () => deps.multi.get())

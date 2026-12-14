@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { isAbsolute, relative } from 'node:path'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join, relative } from 'node:path'
 import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { ImageInput } from '../shared/attachments'
 import { acpDraft, draftsFromSuggestions, matchesAcp, ruleLabel, ruleString, type RuleDraft } from '../shared/allowRules'
@@ -14,6 +16,7 @@ import { createRuleStore, type RuleStore } from './allow-rules'
 import { PendingRequests, type Always, type AlwaysPolicy } from './permissions'
 import type { ProviderStore } from './providers'
 import type { UsageStore } from './usage'
+import { late } from './limits'
 import { createQueue } from './queue'
 import { isExpired, type Archived } from '../shared/archive'
 import type { ArchiveStore } from './archive'
@@ -35,6 +38,14 @@ export const NOT_LOGGED_IN_HINT = '터미널에서 `claude`를 실행해 로그�
 export const PROVIDER_HINT = '설정의 사용 CLI에서 키, 주소, 지역을 확인한 뒤 다시 시도하세요.'
 
 const toChoices = (models: Awaited<ReturnType<Query['supportedModels']>>): ModelChoice[] => models.map((m) => ({ value: m.value, displayName: m.displayName, supportsAutoMode: m.supportsAutoMode === true }))
+// ACP는 session/new 응답을 받아야 목록이 채워진다.
+async function acpModels(query: AgentRun) {
+  for await (const msg of query) {
+    if (msg.type === 'system' && msg.subtype === 'init') return query.supportedModels()
+  }
+  throw new Error('모델 목록을 받기 전에 CLI가 종료되었습니다.')
+}
+
 export const NEW_SESSION_TITLE = '새 세션'
 export const RECENT_EXTERNAL_MS = 120_000
 export const IMAGES_CLAUDE_ONLY = '이미지는 Claude 세션에서만 보낼 수 있습니다.'
@@ -293,30 +304,36 @@ export class SessionManager {
   async models(key: string): Promise<ModelChoice[]> {
     const s = this.get(key)
     if (s.run) return toChoices(await s.run.query.supportedModels())
-    return s.view.agent === CLAUDE ? this.idleModels(s) : []
+    return s.view.agent === CLAUDE ? this.cliModels(`${CLAUDE}:${s.view.provider ?? LOGIN_PROVIDER}`, false, s.view.dir) : []
   }
 
-  // 프로세스가 없는 Claude 세션의 모델 목록. 글을 보내지 않는 실행을 잠깐 띄워 묻고 닫는다(모델 요청도, 기록도 없다).
-  // 목록은 사용 CLI(프로바이더)마다 달라서 그 단위로 기억한다. 실패한 것은 기억하지 않아 다음에 다시 묻는다
-  private idleModels(s: Session): Promise<ModelChoice[]> {
-    const id = s.view.provider ?? LOGIN_PROVIDER
-    let list = this.modelLists.get(id)
-    if (!list) {
-      list = (async () => {
-        const never = (async function* (): AsyncGenerator<SDKUserMessage> {
-          await new Promise(() => {})
-        })()
-        const query = this.deps.sdk.query({ prompt: never, options: { cwd: s.view.dir, env: this.providerEnv(s), persistSession: false, ...(this.deps.claudePath ? { pathToClaudeCodeExecutable: this.deps.claudePath } : {}) } })
-        try {
-          return toChoices(await query.supportedModels())
-        } finally {
-          query.close()
-        }
-      })()
-      list.catch(() => this.modelLists.delete(id))
-      this.modelLists.set(id, list)
-    }
+  cliModels(cli: string, force: boolean, dir?: string): Promise<ModelChoice[]> {
+    const saved = this.modelLists.get(cli)
+    if (saved && !force) return saved
+    const list = this.idleModels(cli, dir)
+    this.modelLists.set(cli, list)
+    list.catch(() => {
+      if (this.modelLists.get(cli) === list) this.modelLists.delete(cli)
+    })
     return list
+  }
+
+  private async idleModels(cli: string, dir?: string): Promise<ModelChoice[]> {
+    const provider = cli.startsWith(`${CLAUDE}:`) ? cli.slice(CLAUDE.length + 1) : null
+    const sdk = this.sdkOf(provider ? CLAUDE : cli)
+    const env = provider && this.deps.providers ? this.deps.providers.env(provider, this.deps.env) : this.deps.env
+    const cwd = dir ?? mkdtempSync(join(tmpdir(), 'wwg-models-'))
+    const input = createQueue<SDKUserMessage>()
+    let query: AgentRun | undefined
+    try {
+      query = sdk.query({ prompt: input.iterable, options: { cwd, env, persistSession: false, ...(provider && this.deps.claudePath ? { pathToClaudeCodeExecutable: this.deps.claudePath } : {}) } })
+      // shortcut: ACP는 목록을 읽을 때마다 CLI 쪽에 빈 세션이 남을 수 있다, 세션 없이 목록을 묻는 방법이 생기면 바꾼다
+      return toChoices(await late(provider ? query.supportedModels() : acpModels(query)))
+    } finally {
+      input.end()
+      query?.close()
+      if (dir === undefined) rmSync(cwd, { recursive: true, force: true })
+    }
   }
 
   async setModel(key: string, model: string): Promise<void> {

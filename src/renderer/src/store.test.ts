@@ -38,7 +38,7 @@ test('요약 묶음을 접거나 펼 때 다른 묶음은 유지하고 같은 �
 test('요약은 작업이 있을 때만 작업 묶음을 보이고 Diff 전환은 유지한다', () => {
   vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'wwg.railClosed' ? '["goal"]' : null })
   const render = (tasks: SessionView['tasks'], mode: 'summary' | 'diff' = 'summary') => renderToStaticMarkup(createElement(Rail, {
-    view: view({ tasks }), mode, clis: [], onMode: () => {}, onResult: () => {},
+    view: view({ tasks }), mode, clis: [], hidden: [], onMode: () => {}, onResult: () => {},
     modelState: { models: [], status: null, failed: false, retry: () => {} },
   }))
   try {
@@ -382,4 +382,17 @@ test('검색에서 고른 폴더만 열고 고정 세션이나 이미 열린 폴
   expect(revealFolder(closed, [], { dir: '/a', row })).toEqual(['/b'])
   expect(revealFolder(closed, ['s'], { dir: '/a', row })).toBe(closed)
   expect(revealFolder(closed, [], { dir: '/c', row })).toBe(closed)
+})
+
+test('정보에서 전체를 꺼도 현재 모델의 별칭과 자동 판단 권한은 남는다', ({ onTestFinished }) => {
+  vi.stubGlobal('localStorage', { getItem: () => null })
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const models = [{ value: 'opus[1m]', displayName: 'Opus', supportsAutoMode: true }, { value: 'other', displayName: '다른 모델', supportsAutoMode: false }]
+  const html = renderToStaticMarkup(createElement(Rail, {
+    view: view({ model: 'opus' }), mode: 'summary', clis: [], onMode: () => {}, onResult: () => {},
+    modelState: { models, status: null, failed: false, retry: () => {} }, hidden: ['opus[1m]', 'other'],
+  }))
+  expect(html).toContain('value="opus[1m]" selected="">Opus')
+  expect(html).not.toContain('다른 모델')
+  expect(html).toContain('자동 판단')
 })

@@ -4,6 +4,7 @@ import type { Look } from './themes'
 import type { ImageInput } from './attachments'
 import type { ProviderInput, ProviderState } from './providers'
 import type { CliLimits } from './limits'
+import type { ModelSettings } from './models'
 import type { MultiSettings } from './multi'
 import type { SubagentSettings } from './subagents'
 import type { Usage, UsageReport } from './usage'
@@ -134,6 +135,9 @@ export interface WwgApi {
   compactSettings(): Promise<CompactSettings>
   setCompactSettings(settings: CompactSettings): Promise<CompactSettings> // 범위를 벗어나면 거절한다
   setBadge(count: number): Promise<void> // Dock 아이콘에 확인할 세션 수를 적는다
+  cliModels(cli: string, force: boolean): Promise<ModelChoice[]>
+  modelSettings(): Promise<ModelSettings>
+  setModelSettings(settings: ModelSettings): Promise<ModelSettings>
   multiSettings(): Promise<MultiSettings> // 알림 수준, 상태 묶음, 기본 워크트리, 자동 보관
   setMultiSettings(settings: MultiSettings): Promise<MultiSettings>
   subagentSettings(): Promise<SubagentSettings>

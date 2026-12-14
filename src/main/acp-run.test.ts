@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -175,4 +175,36 @@ test('명령이 없으면 설치를 확인하라는 오류가 된다', async () 
   await vi.waitFor(() => expect(view.state).toBe('error'))
   const last = view.entries.at(-1)
   expect(last?.kind === 'error' && last.text).toContain('명령을 찾을 수 없습니다: wwg-없는-명령')
+})
+
+test('세션 없이 임시 폴더에서 ACP 모델만 묻고 글을 보내지 않으며 다시 읽기 전까지 기억한다', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wwg-models-test-'))
+  dirs.push(dir)
+  const log = join(dir, 'calls')
+  const { manager, events } = setup({ args: [FAKE, log] })
+  const read = () => manager.cliModels('fake', false)
+  const [first, second] = await Promise.all([read(), read()])
+  expect(first.map((m) => m.value)).toEqual(['a/one', 'b/two'])
+  expect(second).toEqual(first)
+  expect(await read()).toEqual(first)
+  const calls = () => readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  expect(calls().map((c) => c.method)).toEqual(['initialize', 'session/new'])
+  expect(calls()[1].dir.startsWith(join(realpathSync(tmpdir()), 'wwg-models-'))).toBe(true)
+  expect(calls()[1].cwd).toBe(calls()[1].dir)
+  expect(existsSync(calls()[1].cwd)).toBe(false)
+  expect(await manager.cliModels('fake', true)).toEqual(first)
+  expect(calls().map((c) => c.method)).toEqual(['initialize', 'session/new', 'initialize', 'session/new'])
+  expect(events).toEqual([])
+})
+
+test('ACP에서 모델을 고를 수 없는 경우와 로그인이 필요한 경우를 구별한다', async () => {
+  const empty = setup({ args: [FAKE, '', 'empty'] })
+  expect(await empty.manager.cliModels('fake', false)).toEqual([])
+  const login = setup({ args: [FAKE, '', 'login'] })
+  await expect(login.manager.cliModels('fake', false)).rejects.toThrow('로그인이 필요합니다')
+})
+
+test('자동 허용 CLI도 모델 목록만 읽을 때는 도구 사용을 허용하지 않는다', async () => {
+  const { manager } = setup({ args: [FAKE, '', 'permission'], approval: 'auto' })
+  expect(await manager.cliModels('fake', false)).toHaveLength(2)
 })

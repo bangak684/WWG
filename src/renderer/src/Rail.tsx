@@ -5,6 +5,7 @@ import { CLAUDE, type BgTask, type GitInfo, type ModelChoice, type PermissionMod
 import { cliValue, type CliChoice } from './cli'
 import { errorText, findModel, freshSession, modelStatus } from './chatLogic'
 import { DiffLines, DiffView, useDiff } from './DiffView'
+import { visibleModels } from './models'
 import { useStored } from './stored'
 import { FILE_PAGE, closedSections, filePage, fileRange, goalToggle, progressLabel } from './store'
 
@@ -30,7 +31,7 @@ export function useModels(view: SessionView | null) {
   return { models, status, failed: result === 'error', retry: () => setReload((n) => n + 1) }
 }
 
-function Info({ view, clis, modelState, onResult }: { view: SessionView; clis: CliChoice[]; modelState: ReturnType<typeof useModels>; onResult: (work: () => Promise<string | null>) => void }) {
+function Info({ view, clis, hidden, modelState, onResult }: { view: SessionView; clis: CliChoice[]; hidden: string[]; modelState: ReturnType<typeof useModels>; onResult: (work: () => Promise<string | null>) => void }) {
   const { models, status, retry } = modelState
   const [error, setError] = useState<string | null>(null)
   const change = (work: Promise<void>) => {
@@ -63,7 +64,7 @@ function Info({ view, clis, modelState, onResult }: { view: SessionView; clis: C
         ) : (
           <select id="rail-model" aria-labelledby="model-label" value={current?.value ?? view.model ?? ''} onChange={(e) => change(window.wwg.setModel(view.key, e.target.value))}>
             {!current && <option value={view.model ?? ''}>{view.model ?? '기본 모델'}</option>}
-            {models.map((m) => <option key={m.value} value={m.value}>{m.displayName}</option>)}
+            {visibleModels(models, hidden, current).map((m) => <option key={m.value} value={m.value}>{m.displayName}</option>)}
           </select>
         )}
       </dd>
@@ -234,7 +235,7 @@ const ChangedFiles = memo(function ChangedFiles({ sessionKey, git, mode, range, 
   )
 })
 
-export function Rail({ view, clis, modelState, mode, onMode, onResult }: { view: SessionView | null; modelState: ReturnType<typeof useModels>; clis: CliChoice[]; mode: RailMode; onMode: (mode: RailMode) => void; onResult: (work: () => Promise<string | null>) => void }) {
+export function Rail({ view, clis, hidden, modelState, mode, onMode, onResult }: { view: SessionView | null; modelState: ReturnType<typeof useModels>; clis: CliChoice[]; hidden: string[]; mode: RailMode; onMode: (mode: RailMode) => void; onResult: (work: () => Promise<string | null>) => void }) {
   const [diffPath, setDiffPath] = useState<string | null>(null) // diff를 띄운 파일. 세션을 바꾸면 App이 Rail을 새로 만들어 닫힌다
   const [range, setRange] = useState({ query: '', limit: FILE_PAGE })
   const [closed, setClosed] = useStored<string[]>('wwg.railClosed', [])
@@ -306,7 +307,7 @@ export function Rail({ view, clis, modelState, mode, onMode, onResult }: { view:
 
       <details {...section('info', modelState.retry)}>
         <summary>정보</summary>
-        <Info view={view} clis={clis} modelState={modelState} onResult={onResult} />
+        <Info view={view} clis={clis} hidden={hidden} modelState={modelState} onResult={onResult} />
       </details>
 
       {view.allowRules.length > 0 && (

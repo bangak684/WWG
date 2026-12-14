@@ -1,4 +1,5 @@
 // 테스트용 가짜 ACP 에이전트. 표준 입출력으로 한 줄에 하나씩 JSON-RPC를 주고받는다
+import { appendFileSync, realpathSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
@@ -27,10 +28,20 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     return
   }
   const p = msg.params ?? {}
+  if (process.argv[2]) appendFileSync(process.argv[2], JSON.stringify({ method: msg.method, cwd: p.cwd && realpathSync(p.cwd), dir: process.cwd() }) + '\n')
   switch (msg.method) {
     case 'initialize':
       return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
     case 'session/new':
+      if (process.argv[3] === 'permission') {
+        const answer = await ask('session/request_permission', {
+          toolCall: { toolCallId: 'probe', kind: 'read', title: 'Read a.txt', rawInput: { path: 'a.txt' } },
+          options: [{ optionId: 'once', kind: 'allow_once', name: '한 번' }],
+        })
+        if (answer?.outcome?.outcome !== 'cancelled') return send({ id: msg.id, error: { code: -32603, message: '목록 조회에서 권한을 허용했습니다' } })
+      }
+      if (process.argv[3] === 'empty') return send({ id: msg.id, result: { sessionId: 'fake-1' } })
+      if (process.argv[3] === 'login') return send({ id: msg.id, error: { code: -32000, message: 'Authentication required' } })
       return send({ id: msg.id, result: { sessionId: 'fake-1', configOptions: [model] } })
     case 'session/set_config_option':
       if (p.configId !== 'model' || !model.options.some((o) => o.value === p.value)) return send({ id: msg.id, error: { code: -32602, message: '모르는 모델' } })

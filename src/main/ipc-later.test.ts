@@ -22,18 +22,22 @@ function setup(over: { busy?: boolean; dirty?: boolean; confirm?: boolean } = {}
   const multi = { get: () => multiSaved as never, set: vi.fn((next: unknown) => { multiSaved = next }) }
   let savedSubagents: unknown = { mode: 'request', limit: 3, agents: {} }
   const subagents = { get: () => savedSubagents as never, set: vi.fn((next: unknown) => { savedSubagents = next }) }
+  let savedModels = { hidden: {} }
+  const models = { get: () => savedModels, set: vi.fn((next: typeof savedModels) => { savedModels = next }) }
+  const hasProvider = (id: string) => ['login', 'p-1'].includes(id)
+  const cliModels = vi.fn(async () => [])
   const setLook = vi.fn()
   const setBadge = vi.fn()
   const limits = vi.fn(async (_force: boolean) => [{ id: 'claude' }])
   const ask = vi.fn(async (_message: string, _yes: string) => over.confirm ?? true)
   const openPath = vi.fn(async (_dir: string) => '')
-  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: manager as never, worktrees, scheduler: scheduler as never, agents: ['claude', 'codex'], getWorkspaces: () => ['/a'], git, confirm, ask, compact, multi, subagents, setLook, setBadge, limits: limits as never, openPath })
+  registerLaterIpc({ handle: (c, fn) => handlers.set(c, fn), manager: { ...manager, cliModels } as never, models, hasProvider, worktrees, scheduler: scheduler as never, agents: ['claude', 'codex'], getWorkspaces: () => ['/a'], git, confirm, ask, compact, multi, subagents, setLook, setBadge, limits: limits as never, openPath })
   const call = (channel: string, ...args: unknown[]) => handlers.get(`wwg:${channel}`)!(...args)
-  return { call, handlers, manager, worktrees, scheduler, git, confirm, ask, compact, multi, subagents, setLook, setBadge, limits, openPath }
+  return { call, handlers, manager, models, cliModels, worktrees, scheduler, git, confirm, ask, compact, multi, subagents, setLook, setBadge, limits, openPath }
 }
 
 test('채널 목록', () => {
-  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'archiveSession', 'archived', 'compactSettings', 'deleteSession', 'fork', 'limits', 'mergeWorktree', 'multiSettings', 'openWorkspace', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'rewindFiles', 'runScheduleNow', 'schedules', 'setBadge', 'setCompactSettings', 'setLook', 'setMultiSettings', 'setScheduleEnabled', 'setSubagentSettings', 'subagentSettings'].map((n) => `wwg:${n}`))
+  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'archiveSession', 'archived', 'cliModels', 'compactSettings', 'deleteSession', 'fork', 'limits', 'mergeWorktree', 'modelSettings', 'multiSettings', 'openWorkspace', 'pushWorktree', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'rewindFiles', 'runScheduleNow', 'schedules', 'setBadge', 'setCompactSettings', 'setLook', 'setModelSettings', 'setMultiSettings', 'setScheduleEnabled', 'setSubagentSettings', 'subagentSettings'].map((n) => `wwg:${n}`))
 })
 
 test('WWG가 만든 워크트리만, 도는 세션이 없을 때만 지운다', async () => {
@@ -195,4 +199,30 @@ test('하위 에이전트 설정은 잘못된 값을 거절하고 등록한 CLI�
   expect(await t.call('subagentSettings')).toEqual(next)
   t.subagents.set({ ...settings, agents: { codex: row, removed: row } })
   expect(await t.call('subagentSettings')).toEqual(next)
+})
+
+test('모델 목록은 등록된 사용 CLI와 다시 읽기 여부만 받는다', async () => {
+  const t = setup()
+  for (const bad of [null, 1, 'claude', 'claude:unknown', 'unknown', 'constructor', 'codex:login']) {
+    await expect(t.call('cliModels', bad, false)).rejects.toThrow('잘못된 요청')
+  }
+  await expect(t.call('cliModels', 'codex', 'yes')).rejects.toThrow('잘못된 요청')
+  expect(t.cliModels).not.toHaveBeenCalled()
+  await t.call('cliModels', 'claude:p-1', true)
+  await t.call('cliModels', 'codex', false)
+  expect(t.cliModels.mock.calls).toEqual([['claude:p-1', true], ['codex', false]])
+})
+
+test('모델 설정은 모르는 사용 CLI와 잘못된 목록을 거절하고 끈 모델만 저장한다', async () => {
+  const t = setup()
+  expect(await t.call('modelSettings')).toEqual({ hidden: {} })
+  for (const hidden of [null, { claude: [] }, { 'claude:gone': ['a'] }, { foo: ['b'] }, { codex: [3] }, { codex: Array(1001).fill('a') }]) {
+    await expect(t.call('setModelSettings', { hidden })).rejects.toThrow('잘못된 요청')
+  }
+  expect(t.models.set).not.toHaveBeenCalled()
+  const next = { hidden: { 'claude:login': ['opus'], codex: ['a/one'] } }
+  expect(await t.call('setModelSettings', { hidden: { ...next.hidden, 'claude:p-1': [] }, extra: 1 })).toEqual(next)
+  expect(await t.call('modelSettings')).toEqual(next)
+  t.models.set({ hidden: { codex: ['a/one'], 'claude:gone': ['opus'] } })
+  expect(await t.call('modelSettings')).toEqual({ hidden: { codex: ['a/one'] } })
 })
