@@ -12,9 +12,9 @@ import type { SessionManager } from './sessions'
 // subagent: true면 Claude 세션이 이 에이전트를 하위 에이전트로 부를 수 있다. 그때 권한 요청은 AI가 검토한다
 export type AgentDef = { id: string; name: string; command: string; args: string[]; login?: string; approval?: 'ask' | 'auto'; subagent?: boolean }
 
-// Codex는 ACP를 직접 말하지 않아 어댑터를 거친다. 처음 쓸 때 npx가 그 버전을 내려받는다
 export const AGENT_PRESETS: AgentDef[] = [
-  { id: 'codex', name: 'Codex', command: 'npx', args: ['-y', '@zed-industries/codex-acp@0.16.0'], login: 'codex login' },
+  // 이전 어댑터는 Codex 설정의 [agents] 아래 enabled 값을 읽지 못해 후속 패키지를 쓴다
+  { id: 'codex', name: 'Codex', command: 'npx', args: ['-y', '@agentclientprotocol/codex-acp@2.15.0'], login: 'codex login' },
   { id: 'muse', name: 'Muse Code', command: 'muse', args: ['acp'] },
   { id: 'omp', name: 'Oh My Pi', command: 'omp', args: ['--mode', 'acp'] },
   { id: 'hermes', name: 'Hermes', command: 'hermes', args: ['acp'] },
