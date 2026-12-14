@@ -39,7 +39,7 @@ function fakeQuery(params: { prompt: AsyncIterable<{ message: { content: unknown
   }
 }
 
-function setup(over: { sessions?: unknown[]; messages?: unknown[]; providers?: unknown; library?: (agent: string) => Record<string, unknown>; usage?: unknown; compact?: unknown; context?: Record<string, unknown> } = {}) {
+function setup(over: { agents?: Record<string, unknown>; sessions?: unknown[]; messages?: unknown[]; providers?: unknown; library?: (agent: string) => Record<string, unknown>; usage?: unknown; compact?: unknown; context?: Record<string, unknown> } = {}) {
   const clock = { now: NOW }
   const runs: ReturnType<typeof fakeQuery>[] = []
   const sdk = {
@@ -56,6 +56,7 @@ function setup(over: { sessions?: unknown[]; messages?: unknown[]; providers?: u
     readGit: vi.fn(async () => NO_GIT),
     now: () => clock.now,
     ...(over.compact ? { compact: () => over.compact as never } : {}),
+    ...(over.agents ? { agents: over.agents as never } : {}),
     ...(over.providers ? { providers: over.providers as never } : {}),
     ...(over.library ? { library: over.library } : {}),
     ...(over.usage ? { usage: over.usage as never } : {}),
@@ -207,8 +208,6 @@ test('closeAll이 대기 요청을 풀고 실행을 닫는다', async () => {
 test('실행 전에 고른 모드는 시작 옵션으로 넘긴다', async () => {
   const { manager, runs } = setup()
   const view = await manager.open(DIR, null)
-  await expect(manager.setModel(view.key, 'claude-opus-5-5')).rejects.toThrow('세션을 시작한 뒤에 바꿀 수 있습니다')
-  expect(await manager.models(view.key)).toEqual([])
   await manager.setPermissionMode(view.key, 'plan')
   expect(view.permissionMode).toBe('plan')
   await manager.send(view.key, '계획만 세워줘')
@@ -299,7 +298,7 @@ test('쉬는 세션의 프로바이더를 바꾸면 다음 전송에서 새 환�
   expect(() => manager.setProvider(view.key, 'login')).toThrow('실행 중에는')
   runs[0].emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
   await flush()
-  expect(() => manager.setProvider(view.key, 'nope')).toThrow('모르는 프로바이더')
+  expect(() => manager.setProvider(view.key, 'nope')).toThrow('모르는 사용 CLI')
   manager.setProvider(view.key, 'login')
   expect(runs[0].close).toHaveBeenCalled()
   expect(view.provider).toBe('login')
@@ -674,4 +673,46 @@ test('글을 보내면 그 차례가 시작한 때를 알린다', async () => {
   expect(view.turnStartedAt).toBeUndefined()
   await manager.send(view.key, '안녕')
   expect(view.turnStartedAt).toBe(NOW)
+})
+
+test('프로세스가 없는 Claude 세션도 모델 목록을 읽고, 고른 모델로 시작한다', async () => {
+  const { manager, runs } = setup()
+  const view = await manager.open(DIR, null)
+  expect(await manager.models(view.key)).toEqual([{ value: 'claude-opus-5-5', displayName: 'Opus 5.5', supportsAutoMode: true }])
+  // 목록만 묻는 실행을 잠깐 띄웠다 닫는다. 기록은 남기지 않는다
+  expect(runs).toHaveLength(1)
+  expect(runs[0].params.options).toMatchObject({ cwd: DIR, persistSession: false })
+  expect(runs[0].close).toHaveBeenCalled()
+  await manager.models(view.key)
+  expect(runs).toHaveLength(1) // 한 번 읽은 목록은 기억한다
+  await manager.setModel(view.key, 'claude-opus-5-5')
+  expect(view.model).toBe('claude-opus-5-5')
+  await manager.send(view.key, '안녕')
+  expect(runs[1].params.options.model).toBe('claude-opus-5-5')
+  expect(runs[1].params.options.persistSession).toBeUndefined()
+})
+
+test('대화가 없는 새 세션은 다른 CLI로 바꾸고, 대화를 시작한 뒤에는 막는다', async () => {
+  const other = { query: vi.fn((params: Parameters<typeof fakeQuery>[0]) => fakeQuery(params)), listSessions: vi.fn(async () => []), getSessionMessages: vi.fn(async () => []) }
+  const { manager, sdk } = setup({ agents: { fake: other } })
+  const view = await manager.open(DIR, null)
+  await manager.setModel(view.key, 'claude-opus-5-5')
+  manager.setAgent(view.key, 'fake')
+  expect(view).toMatchObject({ agent: 'fake', provider: null, model: null, sessionId: null })
+  expect(other.query).toHaveBeenCalledTimes(1) // ACP 에이전트는 바꾸자마자 띄운다
+  manager.setAgent(view.key, 'claude')
+  expect(view).toMatchObject({ agent: 'claude', provider: 'login', model: null })
+  expect(() => manager.setAgent(view.key, '없는-cli')).toThrow()
+  await manager.send(view.key, '안녕')
+  expect(sdk.query.mock.calls.at(-1)?.[0].options.model).toBeUndefined() // 다른 CLI에서 고른 모델을 끌고 오지 않는다
+  expect(() => manager.setAgent(view.key, 'fake')).toThrow('대화를 시작한 세션')
+  expect(view.agent).toBe('claude')
+})
+
+test('지난 세션은 다른 CLI로 바꿀 수 없다', async () => {
+  const other = { query: vi.fn((params: Parameters<typeof fakeQuery>[0]) => fakeQuery(params)), listSessions: vi.fn(async () => []), getSessionMessages: vi.fn(async () => []) }
+  const { manager } = setup({ agents: { fake: other }, sessions: [{ sessionId: 's1', summary: '지난 일', lastModified: NOW - 1000 }] })
+  await manager.list(DIR)
+  const view = await manager.open(DIR, 's1')
+  expect(() => manager.setAgent(view.key, 'fake')).toThrow('대화를 시작한 세션')
 })

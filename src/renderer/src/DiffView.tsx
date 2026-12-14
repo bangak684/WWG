@@ -5,16 +5,12 @@ import { diffCounts, diffMessage } from './diffLogic'
 
 const SIGN: Record<DiffLine['kind'], string> = { add: '+', del: '−', ctx: ' ', hunk: '', note: '' }
 
-// 변경된 파일 하나의 diff를 창 위에 띄운다. Esc, 바깥 누르기, 닫기 단추로 닫는다
-export function DiffView({ sessionKey, path, git, onClose }: { sessionKey: string; path: string; git: GitInfo | null; onClose: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null)
+type Loaded = { diff: FileDiff | null; error: string | null }
+
+// 변경된 파일 하나의 diff를 읽는다. 에이전트가 파일을 또 바꾸면 git 정보가 새로 오므로 다시 읽는다
+export function useDiff(sessionKey: string, path: string, git: GitInfo | null): Loaded {
   const [diff, setDiff] = useState<FileDiff | null>(null)
   const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    ref.current?.showModal()
-  }, [])
-  // 에이전트가 파일을 또 바꾸면 git 정보가 새로 오므로 다시 읽는다
   useEffect(() => {
     let live = true
     setError(null)
@@ -26,10 +22,43 @@ export function DiffView({ sessionKey, path, git, onClose }: { sessionKey: strin
       live = false
     }
   }, [sessionKey, path, git])
+  return { diff, error }
+}
+
+// 바뀐 줄들. 창으로 띄운 diff와 오른쪽 Diff 보기가 같이 쓴다
+export function DiffLines({ diff, error }: Loaded) {
+  const lines = diff?.lines ?? []
+  const message = diff ? diffMessage(diff) : null
+  return (
+    <>
+      {error ? <p className="notice" role="alert">{error}</p> : !diff ? <p className="none">불러오는 중…</p> : message ? <p className="none">{message}</p> : (
+        <div className="diff-lines" role="table" aria-label="바뀐 줄">
+          {lines.map((l, i) => (
+            <div key={i} role="row" className={`diff-line diff-${l.kind}`}>
+              <span role="cell" className="ln" aria-label="이전 줄 번호">{l.oldNo ?? ''}</span>
+              <span role="cell" className="ln" aria-label="새 줄 번호">{l.newNo ?? ''}</span>
+              <span role="cell" className="diff-text"><span className="diff-sign">{SIGN[l.kind]}</span>{l.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {diff?.truncated && <p className="none diff-cut">너무 길어서 앞부분 {lines.length}줄만 보여 줍니다.</p>}
+    </>
+  )
+}
+
+// 변경된 파일 하나의 diff를 창 위에 띄운다. Esc, 바깥 누르기, 닫기 단추로 닫는다
+export function DiffView({ sessionKey, path, git, onClose }: { sessionKey: string; path: string; git: GitInfo | null; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const loaded = useDiff(sessionKey, path, git)
+  const { diff } = loaded
+
+  useEffect(() => {
+    ref.current?.showModal()
+  }, [])
 
   const close = () => ref.current?.close()
-  const lines = diff?.lines ?? []
-  const { added, deleted } = diffCounts(lines)
+  const { added, deleted } = diffCounts(diff?.lines ?? [])
   const message = diff ? diffMessage(diff) : null
 
   return (
@@ -40,18 +69,7 @@ export function DiffView({ sessionKey, path, git, onClose }: { sessionKey: strin
         <button className="button" onClick={close}>닫기</button>
       </header>
       <div className="diff-body">
-        {error ? <p className="notice" role="alert">{error}</p> : !diff ? <p className="none">불러오는 중…</p> : message ? <p className="none">{message}</p> : (
-          <div className="diff-lines" role="table" aria-label="바뀐 줄">
-            {lines.map((l, i) => (
-              <div key={i} role="row" className={`diff-line diff-${l.kind}`}>
-                <span role="cell" className="ln" aria-label="이전 줄 번호">{l.oldNo ?? ''}</span>
-                <span role="cell" className="ln" aria-label="새 줄 번호">{l.newNo ?? ''}</span>
-                <span role="cell" className="diff-text"><span className="diff-sign">{SIGN[l.kind]}</span>{l.text}</span>
-              </div>
-            ))}
-          </div>
-        )}
-        {diff?.truncated && <p className="none diff-cut">너무 길어서 앞부분 {lines.length}줄만 보여 줍니다.</p>}
+        <DiffLines {...loaded} />
       </div>
     </dialog>
   )

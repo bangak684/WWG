@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { ProviderView } from '../../shared/providers'
 import { ruleLabel } from '../../shared/allowRules'
 import { formatCost, formatTokens } from '../../shared/usage'
-import { CLAUDE, type BgTask, type ModelChoice, type PermissionModeChoice, type SessionView } from '../../shared/types'
+import { CLAUDE, type AgentChoice, type BgTask, type GitInfo, type ModelChoice, type PermissionModeChoice, type SessionView } from '../../shared/types'
+import { cliChoices, cliValue } from './cli'
 import { errorText } from './chatLogic'
-import { DiffView } from './DiffView'
+import { DiffLines, DiffView, useDiff } from './DiffView'
 import { progressLabel } from './store'
 
 const MODE_LABEL: Record<PermissionModeChoice, string> = { default: '수동 승인', acceptEdits: '편집 자동 승인', plan: '계획', auto: '자동 판단' }
@@ -14,14 +15,18 @@ const FILE_LIMIT = 50
 // SDK의 모델 목록은 별칭('opus', 'claude-…[1m]')이고 세션이 알려 주는 모델은 풀린 이름이라 느슨하게 맞춘다
 const findModel = (models: ModelChoice[], model: string | null) => models.find((m) => m.value === model || m.value.replace(/\[.*\]$/, '') === model)
 
-function Info({ view, agentName, providers, onNotice }: { view: SessionView; agentName: string; providers: ProviderView[]; onNotice: (text: string) => void }) {
+function Info({ view, agents, providers, onNotice }: { view: SessionView; agents: AgentChoice[]; providers: ProviderView[]; onNotice: (text: string) => void }) {
   const [models, setModels] = useState<ModelChoice[]>([])
   const [error, setError] = useState<string | null>(null)
-  // 모델 목록은 SDK가 뜬 뒤에만 읽을 수 있다. 세션이 모델을 알려 올 때와 묶음을 열 때 읽는다
-  const loadModels = useCallback(() => {
-    window.wwg.models(view.key).then(setModels, () => {})
-  }, [view.key])
-  useEffect(loadModels, [loadModels, view.model])
+  // 모델 목록은 사용 CLI마다 다르다. CLI나 모델이 바뀔 때와 묶음을 열 때 다시 읽는다. 늦게 온 예전 답은 버린다
+  const [reload, setReload] = useState(0)
+  useEffect(() => {
+    let live = true
+    window.wwg.models(view.key).then((list) => live && setModels(list), () => live && setModels([]))
+    return () => {
+      live = false
+    }
+  }, [view.key, view.model, view.agent, view.provider, reload])
 
   const change = (work: Promise<void>) => {
     setError(null)
@@ -31,6 +36,15 @@ function Info({ view, agentName, providers, onNotice }: { view: SessionView; age
   const modes = (Object.keys(MODE_LABEL) as PermissionModeChoice[]).filter((m) => m !== 'auto' || (current ?? findModel(models, 'default'))?.supportsAutoMode)
   const knownMode = modes.some((m) => m === view.permissionMode)
   const busy = view.state === 'running' || view.state === 'requires_action'
+  const clis = cliChoices(agents, providers)
+  // 대화 기록은 CLI마다 따로 있어서, 다른 CLI로는 아직 대화가 없는 새 세션만 바꿀 수 있다. Claude Code의 연결끼리는 언제든 바꾼다
+  const fresh = view.key.startsWith('new:') && view.entries.length === 0
+  const switchCli = async (value: string) => {
+    const cli = clis.find((c) => c.value === value)
+    if (!cli) return
+    if (cli.agent !== view.agent) await window.wwg.setAgent(view.key, cli.agent)
+    if (cli.provider) await window.wwg.setProvider(view.key, cli.provider)
+  }
 
   const modelRow = (
     <>
@@ -49,7 +63,7 @@ function Info({ view, agentName, providers, onNotice }: { view: SessionView; age
   )
 
   return (
-    <details open onToggle={(e) => e.currentTarget.open && loadModels()}>
+    <details open onToggle={(e) => e.currentTarget.open && setReload((n) => n + 1)}>
       <summary>정보</summary>
       <dl className="info">
         <dt>폴더</dt>
@@ -69,24 +83,18 @@ function Info({ view, agentName, providers, onNotice }: { view: SessionView; age
             </dd>
           </>
         )}
-        {view.agent !== CLAUDE ? (
-          <>
-            <dt>에이전트</dt>
-            <dd>{agentName}</dd>
-            {/* 모델 목록을 알려 주는 에이전트(OpenCode 등)만 여기서 고른다. 권한 모드는 그 에이전트의 자기 설정을 따른다 */}
-            {models.length > 0 && modelRow}
-          </>
-        ) : (
-          <>
-        <dt><label htmlFor="rail-provider">프로바이더</label></dt>
+        <dt><label htmlFor="rail-cli">사용 CLI</label></dt>
         <dd>
-          {/* 바꾸면 쉬고 있는 프로세스를 닫고 다음 전송에서 같은 대화를 새 프로바이더로 잇는다 */}
-          <select id="rail-provider" value={view.provider ?? ''} disabled={busy} title={busy ? '실행이 끝난 뒤에 바꿀 수 있습니다' : undefined} onChange={(e) => change(window.wwg.setProvider(view.key, e.target.value))}>
-            {!providers.some((p) => p.id === view.provider) && <option value={view.provider ?? ''} disabled>{view.provider ?? '—'}</option>}
-            {providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          {/* Claude Code의 연결을 바꾸면 쉬고 있는 프로세스를 닫고 다음 전송에서 같은 대화를 새 연결로 잇는다 */}
+          <select id="rail-cli" value={cliValue(view)} disabled={busy} title={busy ? '실행이 끝난 뒤에 바꿀 수 있습니다' : fresh ? undefined : '대화를 시작한 세션은 다른 CLI로 바꿀 수 없습니다. 새 세션에서 골라 주세요.'} onChange={(e) => change(switchCli(e.target.value))}>
+            {!clis.some((c) => c.value === cliValue(view)) && <option value={cliValue(view)} disabled>{view.provider ?? view.agent}</option>}
+            {clis.map((c) => <option key={c.value} value={c.value} disabled={!fresh && c.agent !== view.agent}>{c.label}</option>)}
           </select>
         </dd>
-        {modelRow}
+        {/* 모델 목록을 알려 주지 않는 CLI는 자기 설정의 모델을 쓴다. 권한 모드는 Claude Code만 여기서 바꾼다 */}
+        {(view.agent === CLAUDE || models.length > 0) && modelRow}
+        {view.agent === CLAUDE && (
+          <>
         <dt><label htmlFor="rail-mode">권한</label></dt>
         <dd>
           <select id="rail-mode" value={view.permissionMode ?? ''} onChange={(e) => change(window.wwg.setPermissionMode(view.key, e.target.value as PermissionModeChoice))}>
@@ -140,14 +148,58 @@ function AllowRules({ view }: { view: SessionView }) {
   )
 }
 
-export function Rail({ view, agentName, providers, onNotice }: { view: SessionView | null; agentName: string; providers: ProviderView[]; onNotice: (text: string) => void }) {
+export type RailMode = 'summary' | 'diff'
+
+// Diff 보기의 파일 하나. 펼쳤을 때만 diff를 읽는다
+function FileSection({ sessionKey, path, stat, git, startOpen }: { sessionKey: string; path: string; stat: ReactNode; git: GitInfo | null; startOpen: boolean }) {
+  const [open, setOpen] = useState(startOpen)
+  const cut = path.replace(/\/$/, '').lastIndexOf('/') + 1
+  return (
+    <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="file-head" title={path}>
+        <span className="file-dir">{path.slice(0, cut)}</span>
+        <span className="file-name">{path.slice(cut)}</span>
+        {stat}
+      </summary>
+      {open && <FileBody sessionKey={sessionKey} path={path} git={git} />}
+    </details>
+  )
+}
+
+function FileBody({ sessionKey, path, git }: { sessionKey: string; path: string; git: GitInfo | null }) {
+  return <div className="diff-body"><DiffLines {...useDiff(sessionKey, path, git)} /></div>
+}
+
+export function Rail({ view, agents, providers, mode, onMode, onNotice }: { view: SessionView | null; agents: AgentChoice[]; providers: ProviderView[]; mode: RailMode; onMode: (mode: RailMode) => void; onNotice: (text: string) => void }) {
   const [diffPath, setDiffPath] = useState<string | null>(null) // diff를 띄운 파일. 세션을 바꾸면 App이 Rail을 새로 만들어 닫힌다
   if (!view) return <div className="rail-summary" />
   const { goal, todos, todoDone, todoTotal } = view.summary
   const changes = view.git?.changes ?? []
   const tasks = [...view.tasks].sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running'))
+  const stat = (c: (typeof changes)[number]) => (c.added === null ? <span className="file-new">새 파일</span> : <span className="file-stat"><span className="plus">+{c.added}</span> <span className="minus">−{c.deleted}</span></span>)
+  const tabs = (
+    <div className="rail-tabs" role="tablist" aria-label="오른쪽에 보일 것">
+      <button role="tab" aria-selected={mode === 'summary'} onClick={() => onMode('summary')}>요약</button>
+      <button role="tab" aria-selected={mode === 'diff'} onClick={() => onMode('diff')}>Diff{changes.length > 0 && <span className="count">{changes.length}</span>}</button>
+    </div>
+  )
+  if (mode === 'diff') {
+    return (
+      <>
+        {tabs}
+        <div className="rail-summary rail-diff" role="tabpanel" aria-label="변경 내용">
+          {!view.git?.isRepo ? <p className="none">git 저장소가 아닙니다</p> : changes.length === 0 ? <p className="none">변경 없음</p> : (
+            changes.slice(0, FILE_LIMIT).map((c, i) => <FileSection key={c.path} sessionKey={view.key} path={c.path} stat={stat(c)} git={view.git} startOpen={i < 3} />)
+          )}
+          {changes.length > FILE_LIMIT && <p className="none">외 {changes.length - FILE_LIMIT}개</p>}
+        </div>
+      </>
+    )
+  }
   return (
-    <div className="rail-summary">
+    <>
+    {tabs}
+    <div className="rail-summary" role="tabpanel" aria-label="요약">
       <details open>
         <summary>목표</summary>
         <p className="goal" title={goal ?? undefined}>{goal ?? '—'}</p>
@@ -181,7 +233,7 @@ export function Rail({ view, agentName, providers, onNotice }: { view: SessionVi
                   <button className="file" title={`${c.path} 변경 내용 보기`} onClick={() => setDiffPath(c.path)}>
                     <span className="file-dir">{c.path.slice(0, cut)}</span>
                     <span className="file-name">{c.path.slice(cut)}</span>
-                    {c.added === null ? <span className="file-new">새 파일</span> : <span className="file-stat"><span className="plus">+{c.added}</span> <span className="minus">−{c.deleted}</span></span>}
+                    {stat(c)}
                   </button>
                 </li>
               )
@@ -193,7 +245,7 @@ export function Rail({ view, agentName, providers, onNotice }: { view: SessionVi
 
       {diffPath !== null && <DiffView sessionKey={view.key} path={diffPath} git={view.git} onClose={() => setDiffPath(null)} />}
 
-      <Info view={view} agentName={agentName} providers={providers} onNotice={onNotice} />
+      <Info view={view} agents={agents} providers={providers} onNotice={onNotice} />
 
       <AllowRules view={view} />
 
@@ -212,5 +264,6 @@ export function Rail({ view, agentName, providers, onNotice }: { view: SessionVi
         )}
       </details>
     </div>
+    </>
   )
 }

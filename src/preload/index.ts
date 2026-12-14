@@ -36,6 +36,7 @@ const api: WwgApi = {
   removeProvider: call('removeProvider'),
   setFolderProvider: call('setFolderProvider'),
   setProvider: call('setProvider'),
+  setAgent: call('setAgent'),
   removeWorktree: call('removeWorktree'),
   mergeWorktree: call('mergeWorktree'),
   renameSession: call('renameSession'),

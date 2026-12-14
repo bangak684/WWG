@@ -86,7 +86,7 @@ function Folder({ dir, rows, open, selected, agents, providers, schedules, onOpe
         </button>
         {providers.providers.length > 1 && (
           // 이 폴더에서 새로 여는 Claude 세션이 쓸 프로바이더
-          <select className="folder-provider" aria-label={`${name}의 기본 프로바이더`} title="새 Claude 세션의 프로바이더" value={providers.folders[dir] ?? LOGIN_PROVIDER} onChange={(e) => onFolderProvider(dir, e.target.value)}>
+          <select className="folder-provider" aria-label={`${name}의 기본 사용 CLI`} title="이 폴더에서 새로 여는 Claude Code 세션의 연결" value={providers.folders[dir] ?? LOGIN_PROVIDER} onChange={(e) => onFolderProvider(dir, e.target.value)}>
             {providers.providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         )}
@@ -133,8 +133,8 @@ function NewSession({ state, agents, worktreeDefault, onOpen }: { state: AppStat
         <button className="quiet" title={`${dir}에서 새 세션 (⌘N)`} onClick={() => onOpen(dir, null, undefined, options)}>+ 새 세션</button>
         {others.length > 0 && (
           // 고르면 바로 그 에이전트로 새 세션을 연다. 값은 늘 빈 칸으로 돌아온다
-          <select className="quiet" aria-label={`${name(dir)}에서 다른 에이전트로 새 세션`} value="" onChange={(e) => e.target.value && onOpen(dir, null, e.target.value, options)}>
-            <option value="">다른 에이전트</option>
+          <select className="quiet" aria-label={`${name(dir)}에서 다른 CLI로 새 세션`} value="" onChange={(e) => e.target.value && onOpen(dir, null, e.target.value, options)}>
+            <option value="">다른 CLI</option>
             {others.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
           </select>
         )}

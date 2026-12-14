@@ -172,10 +172,20 @@ input[type='checkbox'], input[type='radio'] { flex: none; margin: 4px 0 0; accen
 .composer textarea { flex: 1; min-height: 38px; max-height: 200px; padding: 8px 12px; border-radius: 10px; resize: none; field-sizing: content; font-size: 14px; line-height: 1.45; }
 .composer textarea:focus-visible { outline-offset: -1px; border-radius: 10px; }
 .composer .button { height: 38px; border-radius: 10px; }
+.composer-add { flex: none; width: 38px; padding: 0; font-size: 18px; line-height: 1; }
 
 /* 오른쪽: 위는 선택한 세션의 요약(넘치면 이 안에서 스크롤), 아래는 실행 중인 세션(항상 보임) */
 .rail { display: flex; flex-direction: column; min-width: 0; background: var(--surface); border-left: 1px solid var(--line); }
 .rail-summary { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 0 12px; }
+/* 오른쪽 맨 위: 요약과 Diff 가운데 하나를 고른다. Diff일 때는 App이 오른쪽 칸을 넓힌다 */
+.rail-tabs { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: 2px; margin: 10px 12px 6px; padding: 2px; border-radius: 8px; background: var(--hover); -webkit-app-region: no-drag; }
+.rail-tabs button { display: flex; align-items: center; justify-content: center; gap: 6px; height: 26px; border-radius: 6px; color: var(--muted); font-size: 12px; }
+.rail-tabs button[aria-selected='true'] { background: var(--raised); color: var(--ink); font-weight: 600; }
+.rail-diff > .none { padding: 12px 14px; }
+.rail-diff details, .rail-diff details[open] { padding: 0; }
+.rail-diff .file-head { gap: 6px; padding: 7px 14px; border-radius: 0; font: 12px/1.5 var(--mono); font-weight: 400; cursor: default; }
+.rail-diff details[open] > .file-head { border-bottom: 1px solid var(--line); background: var(--raised); }
+.rail-diff .diff-body { overflow-x: auto; }
 .rail details { padding: 0 14px; border-bottom: 1px solid var(--line); }
 .rail details[open] { padding-bottom: 12px; }
 .rail summary { display: flex; align-items: center; gap: 8px; padding: 9px 0; border-radius: 4px; font-weight: 600; list-style: none; }

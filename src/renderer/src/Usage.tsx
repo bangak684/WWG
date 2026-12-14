@@ -86,7 +86,7 @@ export function UsageReportView({ providers }: { providers: ProviderView[] }) {
       {report && report.folders.length > 0 && (
         <>
           <Table caption="폴더별" rows={report.folders} name={(id) => id.split('/').filter(Boolean).at(-1) ?? id} />
-          <Table caption="프로바이더별" rows={report.providers} name={(id) => providers.find((p) => p.id === id)?.name ?? id} />
+          <Table caption="사용 CLI별" rows={report.providers} name={(id) => providers.find((p) => p.id === id)?.name ?? id} />
         </>
       )}
     </>

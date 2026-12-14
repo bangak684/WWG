@@ -20,6 +20,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
     setPermissionMode: vi.fn(async () => {}),
     dirOf: vi.fn((key: string) => (key === 'k' ? '/a' : (() => { throw new Error('모르는 세션입니다') })())),
     setProvider: vi.fn(async () => {}),
+    setAgent: vi.fn(),
   }
   const providers = {
     state: vi.fn(() => ({ providers: [], folders: {}, secretsAvailable: true })),
@@ -59,7 +60,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
 test('WwgApi의 모든 메서드에 채널이 있다', () => {
   const { handlers } = setup()
   expect([...handlers.keys()].sort()).toEqual(
-    ['addWorkspace', 'agents', 'answer', 'diff', 'installLibrary', 'interrupt', 'library', 'models', 'open', 'providers', 'removeAllowRule', 'removeLibrary', 'removeProvider', 'removeWorkspace', 'saveProvider', 'send', 'sessions', 'setFolderProvider', 'setModel', 'setPermissionMode', 'setProvider', 'usage', 'workspaces'].map((n) => `wwg:${n}`),
+    ['addWorkspace', 'agents', 'answer', 'diff', 'installLibrary', 'interrupt', 'library', 'models', 'open', 'providers', 'removeAllowRule', 'removeLibrary', 'removeProvider', 'removeWorkspace', 'saveProvider', 'send', 'sessions', 'setAgent', 'setFolderProvider', 'setModel', 'setPermissionMode', 'setProvider', 'usage', 'workspaces'].map((n) => `wwg:${n}`),
   )
 })
 
@@ -204,4 +205,13 @@ test('이미지 목록은 모양이 맞을 때만 넘긴다', async () => {
   const images = [{ mediaType: 'image/png', data: 'aGk=' }]
   expect(await call('wwg:send', 'k', '봐줘', images)).toBe(true)
   expect(manager.send).toHaveBeenLastCalledWith('k', '봐줘', images)
+})
+
+test('CLI 바꾸기 채널은 등록된 CLI만 받는다', async () => {
+  const { call, manager } = setup()
+  await expect(call('wwg:setAgent', 'k', 'nope')).rejects.toThrow('잘못된 요청')
+  await expect(call('wwg:setAgent', 1, 'omp')).rejects.toThrow('잘못된 요청')
+  expect(manager.setAgent).not.toHaveBeenCalled()
+  await call('wwg:setAgent', 'k', 'omp')
+  expect(manager.setAgent).toHaveBeenCalledWith('k', 'omp')
 })

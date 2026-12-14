@@ -194,6 +194,7 @@ function Composer({ view, seed }: { view: SessionView; seed: string }) {
   const [error, setError] = useState<string | null>(null)
   const busy = useRef(false)
   const nextId = useRef(0)
+  const picker = useRef<HTMLInputElement>(null)
   const active = view.state === 'running' || view.state === 'requires_action'
 
   // 이미지는 메시지에 붙이고, 그 밖의 파일은 경로를 글에 넣는다(에이전트가 그 경로를 읽는다)
@@ -269,6 +270,19 @@ function Composer({ view, seed }: { view: SessionView; seed: string }) {
         </ul>
       )}
       <div className="composer-row">
+        {/* 끌어 놓기·붙여넣기와 같은 길로 간다. 이미지는 메시지에 붙고 그 밖의 파일은 경로가 글에 들어간다 */}
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            const files = [...(e.target.files ?? [])]
+            e.target.value = '' // 같은 파일을 다시 골라도 change가 오게 한다
+            void attach(files)
+          }}
+        />
+        <button type="button" className="button composer-add" aria-label="이미지나 파일 첨부" title="이미지나 파일 첨부" onClick={() => picker.current?.click()}>+</button>
         <textarea
           aria-label="메시지"
           placeholder="메시지 입력 (Enter 전송, Shift+Enter 줄바꿈, ↑ 지난 글, 이미지 붙여넣기)"
