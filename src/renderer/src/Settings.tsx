@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
 import type { Look } from '../../shared/themes'
 import type { MultiSettings } from '../../shared/multi'
-import type { LibraryItem } from '../../shared/types'
+import type { LibraryItem, SessionMeta } from '../../shared/types'
 import { ArchiveList } from './Archive'
 import { CompactSettingsForm } from './Compact'
 import { Library } from './Library'
@@ -41,14 +41,16 @@ type Props = {
   onRemoveLibrary: (name: string) => void
   onSessionsChanged: () => void // 보관함에서 되살리거나 지웠다
   multi: MultiSettings
-  onMulti: (next: MultiSettings) => void
+  savingMulti: boolean
+  archivePreview: (days: number) => SessionMeta[] | null
+  onMulti: (next: MultiSettings, confirmed?: Set<string>) => void
   start?: Section // 이 구획부터 보인다. 없으면 지난번에 보던 구획
   notice: string | null
   onClose: () => void
 }
 
 // 설정 화면. 창 전체를 덮고, 왼쪽에서 구획을 고른다. 모달 대화 상자라 Esc로 돌아가고 뒤의 화면은 그대로 남는다
-export function Settings({ look, onLook, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, library, onInstallLibrary, onRemoveLibrary, onSessionsChanged, multi, onMulti, start, notice, onClose }: Props) {
+export function Settings({ look, onLook, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, library, onInstallLibrary, onRemoveLibrary, onSessionsChanged, multi, savingMulti, archivePreview, onMulti, start, notice, onClose }: Props) {
   const box = useRef<HTMLDialogElement>(null)
   const [section, setSection] = useState<Section>(start ?? lastSection)
   lastSection = section
@@ -93,7 +95,7 @@ export function Settings({ look, onLook, providers, onProviders, workspaces, onA
               <button className="quiet" onClick={onAddWorkspace}>+ 폴더 추가</button>
             </>
           )}
-          {section === 'multi' && <MultiSettingsForm settings={multi} onChange={onMulti} />}
+          {section === 'multi' && <MultiSettingsForm settings={multi} saving={savingMulti} preview={archivePreview} onChange={onMulti} />}
           {section === 'library' && <Library items={library} onInstall={onInstallLibrary} onRemove={onRemoveLibrary} />}
           {section === 'archive' && <ArchiveList onChanged={onSessionsChanged} />}
           {section === 'compact' && <CompactSettingsForm />}

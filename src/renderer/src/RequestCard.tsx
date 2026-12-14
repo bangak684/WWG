@@ -59,7 +59,7 @@ export function RequestCard({ sessionKey, request }: { sessionKey: string; reque
     window.wwg.answer(sessionKey, request.id, a).catch((err) => setError(errorText(err)))
   }
   return (
-    <section className="card">
+    <section className="card" data-permission={request.kind === 'permission' ? request.id : undefined} tabIndex={request.kind === 'permission' ? -1 : undefined}>
       {request.kind === 'question' ? (
         <QuestionCard request={request} answer={answer} />
       ) : (

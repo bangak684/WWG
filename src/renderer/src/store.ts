@@ -1,9 +1,10 @@
 import { applyOps } from '../../shared/entries'
-import type { Schedule, SessionMeta, SessionState, SessionView, WwgEvent } from '../../shared/types'
+import { errorText } from './chatLogic'
+import type { OpenOptions, Schedule, SessionMeta, SessionState, SessionView, WwgEvent } from '../../shared/types'
 
 // unread: 보고 있지 않은 사이에 차례를 마친 세션. 고르면 지운다
-export type AppState = { workspaces: string[]; lists: Record<string, SessionMeta[]>; views: Record<string, SessionView>; selected: string | null; unread: Record<string, true>; schedules?: Schedule[] }
-export const initialState: AppState = { workspaces: [], lists: {}, views: {}, selected: null, unread: {} }
+export type AppState = { opening: Record<string, true | string | undefined>; wanted: string | null; workspaces: string[]; lists: Record<string, SessionMeta[]>; views: Record<string, SessionView>; selected: string | null; unread: Record<string, true>; schedules?: Schedule[] }
+export const initialState: AppState = { opening: {}, wanted: null, workspaces: [], lists: {}, views: {}, selected: null, unread: {} }
 
 const without = (unread: Record<string, true>, key: string | null): Record<string, true> => {
   if (key === null || !unread[key]) return unread
@@ -15,7 +16,9 @@ const busy = (s: SessionState) => s === 'running' || s === 'requires_action'
 export type Action =
   | { type: 'workspaces'; dirs: string[] }
   | { type: 'list'; dir: string; sessions: SessionMeta[] }
-  | { type: 'opened'; view: SessionView } // 화면 상태를 넣고 선택한다
+  | { type: 'opening'; id: string }
+  | { type: 'openFailed'; id: string; error: string }
+  | { type: 'opened'; view: SessionView; id?: string }
   | { type: 'select'; key: string | null }
   | { type: 'event'; event: WwgEvent }
 
@@ -25,13 +28,24 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, workspaces: action.dirs }
     case 'list':
       return { ...state, lists: { ...state.lists, [action.dir]: action.sessions } }
-    case 'opened':
-      return { ...state, views: { ...state.views, [action.view.key]: action.view }, selected: action.view.key, unread: without(state.unread, action.view.key) }
+    case 'opening':
+      if (state.opening[action.id] === true) return state
+      return { ...state, wanted: action.id, opening: { ...state.opening, [action.id]: true } }
+    case 'openFailed':
+      return { ...state, wanted: state.wanted === action.id ? null : state.wanted, opening: { ...state.opening, [action.id]: action.error } }
+    case 'opened': {
+      const { view, id } = action
+      const views = state.views[view.key] ? state.views : { ...state.views, [view.key]: view }
+      if (!id) return { ...state, views }
+      const { [id]: _done, ...opening } = state.opening
+      const next = { ...state, views, opening }
+      return state.wanted === id ? reducer(next, { type: 'select', key: view.key }) : next
+    }
     case 'select':
-      return { ...state, selected: action.key, unread: without(state.unread, action.key) }
+      return { ...state, wanted: null, selected: action.key, unread: without(state.unread, action.key) }
     case 'event': {
       const e = action.event
-      if (e.type === 'opened') return state.views[e.view.key] ? state : { ...state, views: { ...state.views, [e.view.key]: e.view } }
+      if (e.type === 'opened') return reducer(state, e)
       if (e.type === 'schedules') return { ...state, schedules: e.schedules }
       if (e.type === 'gone') {
         const { [e.key]: _gone, ...views } = state.views
@@ -39,7 +53,7 @@ export function reducer(state: AppState, action: Action): AppState {
       }
       const view = state.views[e.key]
       if (!view) return state
-      if (e.type === 'select') return { ...state, selected: e.key, unread: without(state.unread, e.key) }
+      if (e.type === 'select') return reducer(state, e)
       const next: SessionView =
         e.type === 'patch' ? { ...view, ...e.patch } : e.type === 'ops' ? { ...view, entries: applyOps(view.entries, e.ops) } : { ...view, streamingText: view.streamingText + e.text }
       // 일하던 세션이 보고 있지 않은 사이에 끝났다(승인 대기는 목록에 따로 표시된다)
@@ -49,13 +63,26 @@ export function reducer(state: AppState, action: Action): AppState {
   }
 }
 
-export type Row = { key: string | null; sessionId: string | null; agent: string; title: string; state: SessionState; needsAnswer: boolean; unread: boolean; worktree?: string; lastModified?: number }
+export function openId(dir: string, sessionId: string | null, agent?: string, options?: OpenOptions): string {
+  return sessionId === null ? JSON.stringify(['new', dir, agent, !!options?.worktree]) : `session:${sessionId}`
+}
+
+export const forkId = (key: string, entryId: string) => JSON.stringify(['fork', key, entryId])
+
+export type Row = { opening?: true | string; key: string | null; sessionId: string | null; agent: string; title: string; state: SessionState; needsAnswer: boolean; unread: boolean; worktree?: string; lastModified?: number }
 
 const withWorktree = (branch: string | undefined) => (branch ? { worktree: branch } : {})
 const toRow = (view: SessionView, unread: boolean, title = view.title): Row => ({ key: view.key, sessionId: view.sessionId, agent: view.agent, title, state: view.state, needsAnswer: view.state === 'requires_action', unread, ...withWorktree(view.worktree?.branch) })
 
 // 워크트리 세션은 원래 작업공간 아래에 묶는다
 export const workspaceOf = (view: SessionView): string => view.workspace ?? view.dir
+
+export function newSessionTarget(state: AppState, picked: string | null, worktree: boolean) {
+  const current = state.selected ? state.views[state.selected] : undefined
+  const here = current && workspaceOf(current)
+  const dir = picked && state.workspaces.includes(picked) ? picked : here && state.workspaces.includes(here) ? here : state.workspaces[0]
+  return dir ? { dir, options: worktree ? { worktree: true } : undefined } : null
+}
 
 // 아직 목록에 없는 열린 세션(새 세션)을 위에, 목록의 세션을 아래에 둔다
 export function rowsFor(state: AppState, dir: string): Row[] {
@@ -67,7 +94,7 @@ export function rowsFor(state: AppState, dir: string): Row[] {
     ...fresh.map((v) => toRow(v, state.unread[v.key] === true)),
     ...list.map((m) => {
       const open = views.find((v) => v.sessionId === m.sessionId)
-      return open ? { ...toRow(open, state.unread[open.key] === true, m.title), lastModified: m.lastModified } : { key: null, sessionId: m.sessionId, agent: m.agent, title: m.title, state: 'idle' as const, needsAnswer: false, unread: false, lastModified: m.lastModified, ...withWorktree(m.worktree?.branch) }
+      return open ? { ...toRow(open, state.unread[open.key] === true, m.title), lastModified: m.lastModified } : { opening: state.opening[openId(dir, m.sessionId)], key: null, sessionId: m.sessionId, agent: m.agent, title: m.title, state: 'idle' as const, needsAnswer: false, unread: false, lastModified: m.lastModified, ...withWorktree(m.worktree?.branch) }
     }),
   ]
 }
@@ -116,9 +143,32 @@ export function stepRow(rows: Found[], selected: string | null, delta: 1 | -1): 
 }
 
 const DAY = 86_400_000
-// 자동 보관할 세션: days일 넘게 쓰지 않았고, 열려 있지 않고, 고정하지 않았다
-export function staleSessions(state: AppState, pins: string[], days: number, now: number): string[] {
-  return allRows(state).flatMap(({ row }) => (row.key === null && row.sessionId && !pins.includes(row.sessionId) && row.lastModified !== undefined && now - row.lastModified > days * DAY ? [row.sessionId] : []))
+export function needsArchiveConfirmation(before: number | null, after: number | null): boolean {
+  return after !== null && (before === null || after < before)
+}
+
+export function staleSessions(state: AppState, pins: string[], days: number, now: number, attempted?: ReadonlySet<string>, confirmed?: ReadonlySet<string>): string[] {
+  const excluded = new Set([...pins, ...Object.values(state.views).map((view) => view.sessionId)])
+  const ids = new Set<string>()
+  for (const dir of state.workspaces) {
+    for (const { sessionId, lastModified } of state.lists[dir] ?? []) {
+      if (confirmed && !confirmed.has(sessionId)) continue
+      if (excluded.has(sessionId) || attempted?.has(sessionId) || state.opening[openId(dir, sessionId)] === true) continue
+      if (now - lastModified > days * DAY) ids.add(sessionId)
+    }
+  }
+  return [...ids]
+}
+
+export function archivePreview(state: AppState, pins: string[], days: number, now: number, attempted: ReadonlySet<string>) {
+  if (state.workspaces.some((dir) => !state.lists[dir])) return null
+  const ids = new Set(staleSessions(state, pins, days, now, attempted))
+  return state.workspaces.flatMap((dir) => state.lists[dir].filter((m) => ids.delete(m.sessionId)))
+}
+
+export function archiveResult(results: PromiseSettledResult<void>[]) {
+  const failures = results.filter((r) => r.status === 'rejected')
+  return { saved: results.length - failures.length, failed: failures.length, error: failures.length ? errorText(failures[0].reason) : null }
 }
 
 const MIN = 60_000

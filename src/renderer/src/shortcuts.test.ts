@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { SessionMeta, SessionView } from '../../shared/types'
-import { findSessions, shortcutOf } from './shortcuts'
+import { repeatedPermissionKey, permissionTarget, findSessions, shortcutOf } from './shortcuts'
 import { initialState, type AppState } from './store'
 
 const key = (code: string, over: Partial<{ metaKey: boolean; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }> = {}) => ({ code, metaKey: true, shiftKey: false, altKey: false, ctrlKey: false, ...over })
@@ -57,4 +57,33 @@ test('대화 안 찾기와 세션 사이 이동 단축키', () => {
   expect(shortcutOf(key('ArrowUp', { altKey: true }))).toEqual({ type: 'step', delta: -1 })
   expect(shortcutOf(key('ArrowDown'))).toBeNull() // 입력창의 ⌘↓는 그대로 둔다
   expect(shortcutOf(key('KeyF', { altKey: true }))).toBeNull()
+})
+
+test('조합 중이거나 반복되거나 이미 처리된 승인·거절 키를 무시한다', () => {
+  for (const event of [key('Enter'), key('Backspace', { shiftKey: true })]) {
+    expect(shortcutOf({ ...event, isComposing: true })).toBeNull()
+    expect(shortcutOf({ ...event, repeat: true })).toBeNull()
+    expect(shortcutOf({ ...event, defaultPrevented: true })).toBeNull()
+  }
+  expect(shortcutOf({ ...key('ArrowDown', { altKey: true }), repeat: true })).toEqual({ type: 'step', delta: 1 })
+})
+
+test('질문은 승인하지 않고 권한이 여러 개면 초점이 없을 때 먼저 카드로 이동한다', () => {
+  const a = { kind: 'permission' as const, id: 'a', toolName: 'Read', input: {} }
+  const b = { ...a, id: 'b' }
+  const q = { kind: 'question' as const, id: 'q', questions: [] }
+  expect(permissionTarget([q])).toBeNull()
+  expect(permissionTarget([q, a])).toEqual({ id: 'a', focus: false })
+  expect(permissionTarget([a, b], 'b')).toEqual({ id: 'b', focus: false })
+  expect(permissionTarget([a, b])).toEqual({ id: 'a', focus: true })
+  expect(permissionTarget([a, b], 'gone')).toEqual({ id: 'a', focus: true })
+})
+
+test('길게 누른 권한 키의 기본 동작만 막아 단추 클릭과 글 삭제를 방지한다', () => {
+  expect(repeatedPermissionKey({ ...key('Enter'), repeat: true })).toBe(true)
+  expect(repeatedPermissionKey({ ...key('Backspace', { shiftKey: true }), repeat: true })).toBe(true)
+  expect(repeatedPermissionKey({ ...key('Enter'), repeat: true, isComposing: true })).toBe(false)
+  expect(repeatedPermissionKey({ ...key('Backspace'), repeat: true })).toBe(false)
+  expect(repeatedPermissionKey({ ...key('Enter', { shiftKey: true }), repeat: true })).toBe(false)
+  expect(repeatedPermissionKey(key('Enter'))).toBe(false)
 })
