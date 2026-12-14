@@ -2,7 +2,7 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import { expect, test } from 'vitest'
 import { applyOps, toOps } from '../shared/entries'
 import { summarize } from '../shared/summarize'
-import { createTranslator, pickOption, withLibrary, withoutLibrary } from './acp'
+import { createTranslator, modelOption, pickOption, withLibrary, withoutLibrary } from './acp'
 
 // ACP 알림을 넣고, 세션 관리가 하는 것처럼 대화 항목으로 바꿔 본다
 function run(updates: unknown[], live = true) {
@@ -62,4 +62,20 @@ test('라이브러리 요약은 첫 글 앞에 붙고, 지난 기록을 다시 �
   expect(withoutLibrary(sent)).toBe('보고서 PDF 정리해줘')
   const { entries } = run([{ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: sent } }, chunk('정리했습니다.')], false)
   expect(entries.map((e) => (e.kind === 'user' || e.kind === 'assistant' ? `${e.kind}: ${e.text}` : e.kind))).toEqual(['user: 보고서 PDF 정리해줘', 'assistant: 정리했습니다.'])
+})
+
+test('세션 설정에서 모델 고르기를 읽고, 묶음으로 온 선택지는 편다', () => {
+  const flat = { sessionId: 's', configOptions: [
+    { id: 'mode', category: 'mode', type: 'select', currentValue: 'build', options: [{ value: 'build', name: 'Build' }] },
+    { id: 'model', category: 'model', type: 'select', currentValue: 'opencode-go/kimi', options: [{ value: 'opencode-go/kimi', name: 'opencode-go/Kimi', description: '설명' }, { value: 'openai/gpt', name: 'openai/GPT' }, { name: '값 없음' }] },
+  ] }
+  expect(modelOption(flat)).toEqual({ id: 'model', current: 'opencode-go/kimi', choices: [{ value: 'opencode-go/kimi', displayName: 'opencode-go/Kimi', description: '설명' }, { value: 'openai/gpt', displayName: 'openai/GPT', description: '' }] })
+  const grouped = { configOptions: [{ id: 'm', category: 'model', type: 'select', currentValue: 'b', options: [{ group: 'g1', name: '묶음', options: [{ value: 'a', name: 'A' }, { value: 'b', name: 'B' }] }] }] }
+  expect(modelOption(grouped)?.choices.map((c) => c.value)).toEqual(['a', 'b'])
+})
+
+test('모델 고르기가 없으면 null이다', () => {
+  expect(modelOption(null)).toBeNull()
+  expect(modelOption({ sessionId: 's' })).toBeNull()
+  expect(modelOption({ configOptions: [{ id: 'mode', category: 'mode', type: 'select', options: [] }] })).toBeNull()
 })

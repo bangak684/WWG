@@ -24,15 +24,19 @@ test('파일이 없거나 틀리면 기본 목록만 쓴다', () => {
 test('파일의 에이전트를 더하고, 같은 id는 파일이 이기고, 틀린 항목과 claude는 버린다', () => {
   const file = join(temp(), 'agents.json')
   writeFileSync(file, JSON.stringify({ agents: [
-    { id: 'opencode', name: 'OpenCode', command: 'opencode', args: ['acp'] },
+    { id: 'goose', name: 'Goose', command: 'goose', args: ['acp'] },
     { id: 'omp', name: 'Oh My Pi 개발판', command: '/opt/omp', args: ['--mode', 'acp'] },
     { id: 'claude', name: '가짜', command: 'x', args: [] },
     { id: '대문자 X', name: 'x', command: 'x', args: [] },
     { id: 'noargs', name: 'x', command: 'x' },
   ] }))
   const agents = loadAgents(file)
-  expect(agents.map((a) => a.id)).toEqual(['codex', 'muse', 'hermes', 'antigravity', 'opencode', 'omp'])
+  expect(agents.map((a) => a.id)).toEqual(['codex', 'muse', 'hermes', 'antigravity', 'opencode', 'goose', 'omp'])
   expect(agents.find((a) => a.id === 'omp')?.command).toBe('/opt/omp')
+})
+
+test('OpenCode가 기본 목록에 있다', () => {
+  expect(AGENT_PRESETS.find((a) => a.id === 'opencode')).toEqual({ id: 'opencode', name: 'OpenCode', command: 'opencode', args: ['acp'] })
 })
 
 test('세션 목록은 에이전트와 폴더로 나누고, 첫 제목을 지키고, 최근 것을 앞에 둔다', () => {

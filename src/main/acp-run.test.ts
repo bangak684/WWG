@@ -53,6 +53,41 @@ test('새 세션에서 대화하고, 권한은 이번 한 번만 허용하고, �
   expect((await manager.list(dir)).map((m) => [m.agent, m.sessionId])).toEqual([['fake', 'fake-1']])
 })
 
+test('에이전트가 알려 준 모델 목록을 보이고, 고르면 에이전트에 전한다', async () => {
+  const { dir, manager } = setup()
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, '고쳐줘')
+  await vi.waitFor(() => expect(view.pending).toHaveLength(1))
+  expect(view.model).toBe('a/one')
+  expect(await manager.models(view.key)).toEqual([{ value: 'a/one', displayName: 'a/One', supportsAutoMode: false }, { value: 'b/two', displayName: 'b/Two', supportsAutoMode: false }])
+  await manager.setModel(view.key, 'b/two')
+  expect(view.model).toBe('b/two')
+  await expect(manager.setModel(view.key, '없는/모델')).rejects.toThrow('모르는 모델')
+  expect(view.model).toBe('b/two')
+  manager.answer(view.key, view.pending[0].id, { kind: 'deny' })
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+})
+
+test('새 세션은 열 때 띄워서, 첫 글을 보내기 전에 모델을 고를 수 있다', async () => {
+  const { dir, manager } = setup()
+  const view = await manager.open(dir, null, 'fake')
+  await vi.waitFor(() => expect(view.model).toBe('a/one'))
+  expect(view.state).toBe('idle')
+  await manager.setModel(view.key, 'b/two')
+  expect(view.model).toBe('b/two')
+  expect(await manager.list(dir)).toEqual([]) // 글을 보내기 전에는 목록에 남기지 않는다
+})
+
+test('모델 목록을 알려 주지 않으면 그 에이전트의 설정에서 바꾸라고 한다', async () => {
+  const { dir, manager, index } = setup()
+  index.touch({ agent: 'fake', sessionId: 'fake-1', dir, title: '지난 질문', lastModified: Date.now() })
+  await manager.list(dir)
+  const view = await manager.open(dir, 'fake-1')
+  await vi.waitFor(() => expect(view.entries).toHaveLength(2))
+  expect(await manager.models(view.key)).toEqual([])
+  await expect(manager.setModel(view.key, 'b/two')).rejects.toThrow('그 에이전트의 설정에서')
+})
+
 test('거절하면 거절 선택지를 고른다', async () => {
   const { dir, manager } = setup()
   const view = await manager.open(dir, null, 'fake')

@@ -16,6 +16,8 @@ export const AGENT_PRESETS: AgentDef[] = [
   // Antigravity CLI(agy)는 1.5.0부터 ACP를 직접 말한다. 로그인은 터미널에서 `agy` 또는 `agy acp --login`으로 한 번 해 둔다
   // 묻는 횟수가 많아 자동 허용과 하위 에이전트를 켠다(사용자 요청). 끄려면 agents.json에 같은 id로 approval: "ask", subagent: false
   { id: 'antigravity', name: 'Antigravity', command: 'agy', args: ['acp'], approval: 'auto', subagent: true },
+  // OpenCode는 ACP를 직접 말한다. OpenCode Go·Zen 같은 구독은 터미널에서 `opencode auth login`으로 한 번 연결해 두면 모델 목록에 나온다
+  { id: 'opencode', name: 'OpenCode', command: 'opencode', args: ['acp'] },
 ]
 
 function isDef(v: unknown): v is AgentDef {

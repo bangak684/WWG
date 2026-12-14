@@ -32,6 +32,22 @@ function Info({ view, agentName, providers, onNotice }: { view: SessionView; age
   const knownMode = modes.some((m) => m === view.permissionMode)
   const busy = view.state === 'running' || view.state === 'requires_action'
 
+  const modelRow = (
+    <>
+      <dt><label htmlFor="rail-model">모델</label></dt>
+      <dd>
+        {models.length === 0 ? (
+          (view.model ?? '기본 모델')
+        ) : (
+          <select id="rail-model" value={current?.value ?? view.model ?? ''} onChange={(e) => change(window.wwg.setModel(view.key, e.target.value))}>
+            {!current && <option value={view.model ?? ''}>{view.model ?? '기본 모델'}</option>}
+            {models.map((m) => <option key={m.value} value={m.value}>{m.displayName}</option>)}
+          </select>
+        )}
+      </dd>
+    </>
+  )
+
   return (
     <details open onToggle={(e) => e.currentTarget.open && loadModels()}>
       <summary>정보</summary>
@@ -55,9 +71,10 @@ function Info({ view, agentName, providers, onNotice }: { view: SessionView; age
         )}
         {view.agent !== CLAUDE ? (
           <>
-            {/* 모델과 권한 모드는 그 에이전트의 자기 설정을 따른다 */}
             <dt>에이전트</dt>
             <dd>{agentName}</dd>
+            {/* 모델 목록을 알려 주는 에이전트(OpenCode 등)만 여기서 고른다. 권한 모드는 그 에이전트의 자기 설정을 따른다 */}
+            {models.length > 0 && modelRow}
           </>
         ) : (
           <>
@@ -69,17 +86,7 @@ function Info({ view, agentName, providers, onNotice }: { view: SessionView; age
             {providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </dd>
-        <dt><label htmlFor="rail-model">모델</label></dt>
-        <dd>
-          {models.length === 0 ? (
-            (view.model ?? '기본 모델')
-          ) : (
-            <select id="rail-model" value={current?.value ?? view.model ?? ''} onChange={(e) => change(window.wwg.setModel(view.key, e.target.value))}>
-              {!current && <option value={view.model ?? ''}>{view.model ?? '기본 모델'}</option>}
-              {models.map((m) => <option key={m.value} value={m.value}>{m.displayName}</option>)}
-            </select>
-          )}
-        </dd>
+        {modelRow}
         <dt><label htmlFor="rail-mode">권한</label></dt>
         <dd>
           <select id="rail-mode" value={view.permissionMode ?? ''} onChange={(e) => change(window.wwg.setPermissionMode(view.key, e.target.value as PermissionModeChoice))}>
