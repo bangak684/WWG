@@ -1,6 +1,6 @@
 import { rowsFor, type AppState, type Row } from './store'
 
-export type Shortcut = { type: 'find' } | { type: 'new' } | { type: 'jump'; index: number } | { type: 'interrupt' } | { type: 'approve' } | { type: 'deny' } | { type: 'settings' }
+export type Shortcut = { type: 'find' } | { type: 'new' } | { type: 'jump'; index: number } | { type: 'interrupt' } | { type: 'approve' } | { type: 'deny' } | { type: 'settings' } | { type: 'rail' }
 
 // 글쇠 자리(code)로 읽는다. 한글 입력 상태에서는 key가 'ㅏ'처럼 나와서 글자로는 맞출 수 없다
 export function shortcutOf(e: { code: string; metaKey: boolean; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }): Shortcut | null {
@@ -19,6 +19,8 @@ export function shortcutOf(e: { code: string; metaKey: boolean; shiftKey: boolea
       return { type: 'approve' }
     case 'Comma':
       return { type: 'settings' }
+    case 'KeyB':
+      return { type: 'rail' }
     default:
       return null
   }
@@ -32,6 +34,7 @@ export const KEYS: Array<[keys: string, does: string]> = [
   ['⌘.', '중단'],
   ['⌘↩', '기다리는 요청 승인'],
   ['⌘⇧⌫', '기다리는 요청 거절'],
+  ['⌘B', '오른쪽 요약 접기·펴기'],
   ['⌘,', '설정'],
 ]
 

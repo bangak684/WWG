@@ -22,6 +22,7 @@ export function App() {
   const [library, setLibrary] = useState<LibraryItem[]>([])
   const [showPalette, setShowPalette] = useState(false)
   const [look, setLook] = useState<Look>(window.wwg.look)
+  const [rail, setRail] = useState(() => localStorage.getItem('wwg.rail') !== 'off') // 오른쪽 요약을 펴 둘지. 다음에 켤 때도 그대로다
   const [seed, setSeed] = useState<{ key: string; text: string } | null>(null) // 갈라낸 세션의 입력창에 채울 글
   const latest = useRef(state)
   latest.current = state
@@ -74,6 +75,11 @@ export function App() {
     run(window.wwg.setLook(next))
   }, [run])
 
+  const toggleRail = useCallback(() => setRail((on) => {
+    localStorage.setItem('wwg.rail', on ? 'off' : 'on')
+    return !on
+  }), [])
+
   const rewind = useCallback((key: string, entryId: string) => run(window.wwg.rewindFiles(key, entryId).then((text) => { if (text) setNotice(text) })), [run])
   const fork = useCallback((key: string, entryId: string) => {
     run(window.wwg.fork(key, entryId).then(({ view, text }) => {
@@ -93,6 +99,7 @@ export function App() {
       const request = view?.pending.find((p) => p.kind === 'permission')
       if (shortcut.type === 'find') setShowPalette(true)
       else if (shortcut.type === 'settings') setShowSettings(true)
+      else if (shortcut.type === 'rail') toggleRail()
       else if (shortcut.type === 'new') {
         const dir = view ? workspaceOf(view) : s.workspaces[0]
         if (dir) open(dir, null)
@@ -107,7 +114,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [run, open])
+  }, [run, open, toggleRail])
 
   const view = state.selected ? (state.views[state.selected] ?? null) : null
   const select = (key: string) => dispatch({ type: 'select', key })
@@ -117,7 +124,7 @@ export function App() {
   const folderProvider = (dir: string, id: string) => run(window.wwg.setFolderProvider(dir, id).then(setProviders))
 
   return (
-    <div className="app">
+    <div className={rail ? 'app' : 'app app-wide'}>
       <SessionList
         state={state}
         notice={notice}
@@ -132,8 +139,8 @@ export function App() {
         onAddWorkspace={addWorkspace}
         onRemoveWorkspace={removeWorkspace}
       />
-      <Chat view={view} title={view ? titleOf(state, view) : ''} seed={view && seed?.key === view.key ? seed.text : ''} onRewind={rewind} onFork={fork} />
-      <aside className="rail" aria-label="세션 요약">
+      <Chat view={view} title={view ? titleOf(state, view) : ''} seed={view && seed?.key === view.key ? seed.text : ''} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />
+      <aside className="rail" aria-label="세션 요약" hidden={!rail}>
         {/* 세션을 바꾸면 모델 목록과 오류 표시를 새로 시작한다 */}
         <Rail key={view?.key ?? ''} view={view} providers={providers.providers} agentName={agents.find((a) => a.id === view?.agent)?.name ?? view?.agent ?? ''} onNotice={setNotice} />
         <ActiveSessions state={state} onSelect={select} />

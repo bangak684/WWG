@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { SessionView } from '../../shared/types'
-import { initialState, reducer, rowsFor, titleOf } from './store'
+import { initialState, reducer, rowsFor, titleOf, type AppState } from './store'
 import { toRepeat } from './Schedules'
 
 const view = (over: Partial<SessionView>): SessionView => ({
@@ -44,4 +44,29 @@ test('입력칸을 반복 값으로 바꾼다', () => {
   expect(toRepeat('interval', '', '1.5')).toBeNull()
   expect(toRepeat('once', '2026-12-14T09:00', '')).toEqual({ kind: 'once', at: new Date(2026, 11, 14, 9, 0).getTime() })
   expect(toRepeat('once', '', '')).toBeNull()
+})
+
+// 보고 있지 않은 세션이 일을 마치면 목록에 표시가 남는다
+const patchState = (s: AppState, key: string, state: SessionView['state']) => reducer(s, { type: 'event', event: { type: 'patch', key, patch: { state } } })
+
+test('보고 있지 않은 세션이 차례를 마치면 안 읽음으로 남고, 고르면 지워진다', () => {
+  let s = [view({ key: 'a', state: 'running' }), view({ key: 'b', state: 'running' })].reduce((st, v) => reducer(st, { type: 'opened', view: v }), initialState)
+  expect(s.selected).toBe('b')
+  s = patchState(s, 'a', 'idle')
+  s = patchState(s, 'b', 'idle') // 보고 있던 세션은 안 읽음이 아니다
+  expect(s.unread).toEqual({ a: true })
+  expect(rowsFor(s, '/a').map((r) => [r.key, r.unread])).toEqual([['b', false], ['a', true]])
+  s = reducer(s, { type: 'select', key: 'a' })
+  expect(s.unread).toEqual({})
+})
+
+test('오류로 끝나도 안 읽음이고, 쉬던 세션의 다른 패치나 승인 대기는 안 읽음이 아니다', () => {
+  let s = [view({ key: 'a', state: 'running' }), view({ key: 'c', state: 'idle' }), view({ key: 'b' })].reduce((st, v) => reducer(st, { type: 'opened', view: v }), initialState)
+  s = patchState(s, 'c', 'idle')
+  s = patchState(s, 'a', 'requires_action') // 승인 대기는 이미 따로 표시한다
+  expect(s.unread).toEqual({})
+  s = patchState(s, 'a', 'error')
+  expect(s.unread).toEqual({ a: true })
+  s = reducer(s, { type: 'event', event: { type: 'gone', key: 'a' } })
+  expect(s.unread).toEqual({})
 })

@@ -52,6 +52,7 @@ function Folder({ dir, rows, selected, agents, providers, schedules, onOpen, onS
             >
               <StateDot state={row.state} />
               <span className="row-title">{row.title}</span>
+              {row.unread && <span className="unread" role="img" aria-label="새 결과" title="보지 않은 새 결과가 있습니다" />}
               {row.agent !== CLAUDE && <span className="row-agent">{agents.find((a) => a.id === row.agent)?.name ?? row.agent}</span>}
               {row.worktree && <span className="row-agent" title={`워크트리 ${row.worktree}`}>⑂</span>}
               {row.needsAnswer && <span className="badge">승인</span>}
