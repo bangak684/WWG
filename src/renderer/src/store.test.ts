@@ -1,6 +1,12 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { Rail } from './Rail'
+import { Home } from './Home'
 import type { SessionMeta, SessionView } from '../../shared/types'
-import { rowDetails, sessionList, filePage, FILE_PAGE, goalToggle, fileRange, revealFolder, addNotice, resultNotice, requestLabel, folderLimit, forkId, openId, activeSessions, initialState, progressLabel, reducer, rowsFor, showActivePanel, titleOf, type AppState } from './store'
+import { closedSections, compactChange, compactResult, railVisible, rowDetails, sessionList, filePage, FILE_PAGE, goalToggle, fileRange, revealFolder, addNotice, resultNotice, requestLabel, folderLimit, forkId, openId, activeSessions, initialState, progressLabel, reducer, rowsFor, showActivePanel, titleOf, type AppState } from './store'
+
+vi.mock('./Settings', () => ({}))
 
 const view = (over: Partial<SessionView> = {}): SessionView => ({
   key: 'k1', sessionId: null, agent: 'claude', dir: '/a', title: '제목', state: 'idle', entries: [], streamingText: '',
@@ -9,6 +15,108 @@ const view = (over: Partial<SessionView> = {}): SessionView => ({
 })
 const meta = (sessionId: string): SessionMeta => ({ sessionId, dir: '/a', title: `목록 ${sessionId}`, lastModified: 0, agent: 'claude' })
 const withViews = (...views: SessionView[]): AppState => views.reduce((s, v) => reducer(reducer(s, { type: 'opened', view: v }), { type: 'select', key: v.key }), initialState)
+
+test('오른쪽 칸은 켜 둔 상태에서 선택한 세션이나 실행 패널이 있을 때만 보인다', () => {
+  const one = reducer(initialState, { type: 'opened', view: view({ state: 'running' }) })
+  const two = reducer(one, { type: 'opened', view: view({ key: 'k2', state: 'requires_action' }) })
+  expect(railVisible(initialState, true)).toBe(false)
+  expect(railVisible(one, true)).toBe(false)
+  expect(railVisible(two, true)).toBe(true)
+  expect(railVisible(two, false)).toBe(false)
+  expect(railVisible(withViews(view()), true)).toBe(true)
+  expect(railVisible(withViews(view()), false)).toBe(false)
+})
+
+test('요약 묶음을 접거나 펼 때 다른 묶음은 유지하고 같은 상태는 중복하지 않는다', () => {
+  const closed = closedSections(['goal'], 'info', false)
+  expect(closed).toEqual(['goal', 'info'])
+  expect(closedSections(closed, 'info', false)).toEqual(closed)
+  expect(closedSections(closed, 'goal', true)).toEqual(['info'])
+  expect(closedSections(closed, 'files', true)).toEqual(closed)
+})
+
+test('요약은 작업이 있을 때만 작업 묶음을 보이고 Diff 전환은 유지한다', () => {
+  vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'wwg.railClosed' ? '["goal"]' : null })
+  const render = (tasks: SessionView['tasks'], mode: 'summary' | 'diff' = 'summary') => renderToStaticMarkup(createElement(Rail, {
+    view: view({ tasks }), mode, clis: [], onMode: () => {}, onResult: () => {},
+    modelState: { models: [], status: null, failed: false, retry: () => {} },
+  }))
+  try {
+    const html = render([])
+    expect(html).not.toContain('하위 에이전트·작업')
+    expect(render([{ id: '1', kind: '작업', description: '읽기', status: 'completed' }])).toContain('하위 에이전트·작업')
+    expect(html).toContain('Diff')
+    expect(render([], 'diff')).toContain('aria-label="변경 내용"')
+    expect(html).toContain('<details><summary>목표</summary>')
+    expect(html).toContain('<details open=""><summary>정보</summary>')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('폴더 목록은 처음 읽는 중과 실패, 빈 목록을 구별하고 다시 읽을 수 있다', () => {
+  expect(initialState.workspaceStatus).toBe('loading')
+  const failed = reducer(initialState, { type: 'workspacesFailed' })
+  expect(failed.workspaceStatus).toBe('error')
+  expect(reducer(failed, { type: 'workspaces', dirs: [] }).workspaceStatus).toBe('ready')
+  const ready = reducer(initialState, { type: 'workspaces', dirs: ['/a'] })
+  expect(reducer(ready, { type: 'workspacesFailed' })).toBe(ready)
+})
+
+test('시작 화면은 위쪽에 끌기 띠를 두고 폴더가 없는 것을 확인한 뒤에만 추가를 안내한다', () => {
+  const home = (state: AppState) => renderToStaticMarkup(createElement(Home, {
+    state, notice: null, onOpen: () => {}, onSelect: () => {}, onAddWorkspace: () => {},
+  }))
+  expect(home(initialState)).not.toContain('폴더를 추가해 시작하세요')
+  expect(home(initialState)).toContain('<main class="chat"><div class="drag">')
+  expect(home(reducer(initialState, { type: 'workspacesFailed' }))).toContain('폴더 목록을 읽지 못했습니다')
+  expect(home(reducer(initialState, { type: 'workspaces', dirs: [] }))).toContain('폴더를 추가해 시작하세요')
+})
+
+test('읽은 뒤 실제로 빈 폴더만 안내하고 새 세션이나 고정 세션이 있으면 숨긴다', () => {
+  const empty = (state: AppState) => sessionList(state, ['s'], 'recent').folders[0].empty
+  const loading = reducer(initialState, { type: 'workspaces', dirs: ['/a'] })
+  expect(empty(loading)).toBe(false)
+  const loaded = reducer(loading, { type: 'list', dir: '/a', sessions: [] })
+  expect(empty(loaded)).toBe(true)
+  expect(empty(reducer(loaded, { type: 'opened', view: view() }))).toBe(false)
+  expect(empty(reducer(loaded, { type: 'list', dir: '/a', sessions: [meta('s')] }))).toBe(false)
+})
+
+test('자동 압축은 바꾼 조건만 반영하고 빈칸은 그 조건을 끈다', () => {
+  const current = { maxTokens: 125000, idleMinutes: 60 }
+  expect(compactChange(current, 'maxTokens', '200000')).toEqual({ maxTokens: 200000, idleMinutes: 60 })
+  expect(compactChange(current, 'maxTokens', '')).toEqual({ maxTokens: null, idleMinutes: 60 })
+  expect(compactChange(current, 'idleMinutes', '')).toEqual({ maxTokens: 125000, idleMinutes: null })
+  for (const n of [1, 1440]) expect(compactChange(current, 'idleMinutes', String(n))).toEqual({ maxTokens: 125000, idleMinutes: n })
+})
+
+test('자동 압축은 Enter 뒤 초점 이탈로 반복된 값을 저장하지 않는다', () => {
+  const current = { maxTokens: 100000, idleMinutes: 60 }
+  expect(compactChange(current, 'idleMinutes', '60')).toBeNull()
+  expect(compactChange(current, 'maxTokens', '100000')).toBeNull()
+})
+
+test('쉰 시간이 범위를 벗어나거나 숫자 입력에 실패하면 끄기로 저장하지 않고 안내한다', () => {
+  const current = { maxTokens: 100000, idleMinutes: 60 }
+  for (const text of ['0', '1441', '1.5', 'abc', null]) {
+    expect(compactChange(current, 'idleMinutes', text)).toBe('쉰 시간은 1~1440 사이의 정수로 입력해 주세요.')
+  }
+})
+
+test('자동 압축은 마지막 저장 결과를 알리고 실패하면 직전 저장값을 유지한다', () => {
+  const settings = { maxTokens: 100000, idleMinutes: 60 }
+  const first = { ...settings, idleMinutes: 30 }
+  const pending = { ...first, maxTokens: null }
+  const state = { settings, pending, saved: false, error: null }
+  const earlier = compactResult(state, first, first)
+  expect(earlier).toEqual({ ...state, settings: first })
+  expect(compactResult(earlier, pending, '저장 실패')).toEqual({ settings: first, pending: null, saved: false, error: '저장 실패' })
+  const done = compactResult(state, pending, pending)
+  expect(done).toEqual({ settings: pending, pending: null, saved: true, error: null })
+  expect(compactResult(done, first, '늦은 오류')).toBe(done)
+  expect(compactResult(done, first, first)).toBe(done)
+})
 
 test('대화만 바뀌면 목록 계산 기준을 유지하고 행 정보가 바뀌면 갱신한다', () => {
   let s = withViews(view())

@@ -5,6 +5,13 @@ import { contrast, THEMES, tokensOf } from '../../shared/themes'
 
 const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
 
+test('대화 머리는 제목을 끌 수 있고 폴더 복사 단추와 컨텍스트는 끌기에서 뺀다', () => {
+  expect(css).toMatch(/\.chat-head\s*\{[^}]*-webkit-app-region: drag/)
+  for (const selector of ['.chat-title .quiet', '.chat-context']) {
+    expect(css.split('}').some((rule) => rule.includes(selector) && rule.includes('-webkit-app-region: no-drag'))).toBe(true)
+  }
+})
+
 test('컨텍스트 경고와 단축키, 꺼진 예약도 모든 테마에서 글자 대비 4.5를 지킨다', () => {
   expect(css.match(/\.chat-context-high\s*\{[^}]*\}/)?.[0]).toContain('color: var(--ink)')
   expect(css.match(/(?:\bkbd|\.schedule-off)\s*\{[^}]*opacity:/g)).toBeNull()

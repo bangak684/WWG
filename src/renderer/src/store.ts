@@ -1,4 +1,5 @@
 import { applyOps } from '../../shared/entries'
+import { isCompactSettings, MAX_IDLE_MINUTES, type CompactSettings } from '../../shared/compaction'
 import { errorText } from './chatLogic'
 import { CLAUDE } from '../../shared/types'
 import type { AgentChoice, FileChange, OpenOptions, Schedule, SessionMeta, SessionState, SessionView, WwgEvent } from '../../shared/types'
@@ -9,6 +10,35 @@ export const RAIL_MIN = { summary: 240, diff: 300 }
 
 export function listLimit(width: number, mode: keyof typeof RAIL_MIN | null) {
   return Math.max(LIST_MIN, Math.min(400, width - CHAT_MIN - (mode ? RAIL_MIN[mode] : 0)))
+}
+
+export function railVisible(state: AppState, enabled: boolean) {
+  const view = state.selected && state.views[state.selected]
+  return enabled && (!!view || showActivePanel(activeSessions(state)))
+}
+
+export function closedSections(closed: string[], id: string, open: boolean) {
+  if (closed.includes(id) !== open) return closed
+  return open ? closed.filter((key) => key !== id) : [...closed, id]
+}
+
+export function compactChange(current: CompactSettings, field: keyof CompactSettings, text: string | null) {
+  const value = text === '' ? null : Number(text)
+  const next = { ...current, [field]: value }
+  if (text === null || !isCompactSettings(next)) {
+    return field === 'idleMinutes' ? `쉰 시간은 1~${MAX_IDLE_MINUTES} 사이의 정수로 입력해 주세요.` : '최대 길이를 다시 골라 주세요.'
+  }
+  return value === current[field] ? null : next
+}
+
+export type CompactState = { settings: CompactSettings | null; pending: CompactSettings | null; saved: boolean; error: string | null }
+
+export function compactResult(state: CompactState, sent: CompactSettings, result: CompactSettings | string): CompactState {
+  // 연달아 바꾸면 앞선 성공은 복구할 값으로만 쓰고 안내는 마지막 요청에 맞춘다.
+  if (state.pending !== sent) return state.pending && typeof result !== 'string' ? { ...state, settings: result } : state
+  return typeof result === 'string'
+    ? { ...state, pending: null, saved: false, error: result }
+    : { settings: result, pending: null, saved: true, error: null }
 }
 
 export function backdropPointer(e: Pick<PointerEvent, 'clientX' | 'clientY' | 'pointerId' | 'button'>, box: Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>) {
@@ -36,8 +66,8 @@ export function resultNotice(text: string | null): Notice | null {
 }
 
 // unread: 보고 있지 않은 사이에 차례를 마친 세션. 고르면 지운다
-export type AppState = { rowVersion: number; opening: Record<string, true | string | undefined>; wanted: string | null; workspaces: string[]; lists: Record<string, SessionMeta[]>; views: Record<string, SessionView>; selected: string | null; unread: Record<string, true>; schedules?: Schedule[] }
-export const initialState: AppState = { rowVersion: 0, opening: {}, wanted: null, workspaces: [], lists: {}, views: {}, selected: null, unread: {} }
+export type AppState = { rowVersion: number; opening: Record<string, true | string | undefined>; wanted: string | null; workspaceStatus: 'loading' | 'ready' | 'error'; workspaces: string[]; lists: Record<string, SessionMeta[]>; views: Record<string, SessionView>; selected: string | null; unread: Record<string, true>; schedules?: Schedule[] }
+export const initialState: AppState = { rowVersion: 0, opening: {}, wanted: null, workspaceStatus: 'loading', workspaces: [], lists: {}, views: {}, selected: null, unread: {} }
 
 const without = (unread: Record<string, true>, key: string | null): Record<string, true> => {
   if (key === null || !unread[key]) return unread
@@ -48,6 +78,7 @@ const busy = (s: SessionState) => s === 'running' || s === 'requires_action'
 
 export type Action =
   | { type: 'workspaces'; dirs: string[] }
+  | { type: 'workspacesFailed' }
   | { type: 'list'; dir: string; sessions: SessionMeta[] }
   | { type: 'opening'; id: string }
   | { type: 'openFailed'; id: string; error: string }
@@ -58,7 +89,9 @@ export type Action =
 export function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
     case 'workspaces':
-      return { ...state, workspaces: action.dirs }
+      return { ...state, workspaceStatus: 'ready', workspaces: action.dirs }
+    case 'workspacesFailed':
+      return state.workspaceStatus === 'ready' ? state : { ...state, workspaceStatus: 'error' }
     case 'list':
       return { ...state, lists: { ...state.lists, [action.dir]: action.sessions } }
     case 'opening':
@@ -185,7 +218,8 @@ export function sessionList(state: AppState, pins: string[], sort: Sort) {
     const rows = rowsFor(state, dir)
     for (const row of rows) all.push({ dir, row })
     const unpinned = rows.filter((r) => !r.sessionId || !pins.includes(r.sessionId))
-    return { dir, rows: sortRows(unpinned, sort), waiting: unpinned.filter((r) => r.needsAnswer || r.unread).length }
+    const empty = state.lists[dir] !== undefined && rows.length === 0
+    return { dir, empty, rows: sortRows(unpinned, sort), waiting: unpinned.filter((r) => r.needsAnswer || r.unread).length }
   })
   return { folders, pinned: pinnedRows(all, pins), ...attention(all) }
 }

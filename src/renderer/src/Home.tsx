@@ -11,15 +11,21 @@ export function Home({ notice, state, options, onOpen, onSelect, onAddWorkspace 
   const recent = recentRows(state, 6)
   return (
     <main className="chat">
+      <div className="drag" />
       <div className="home">
-        <h1>{state.workspaces.length ? '이어서 할까요, 새로 시작할까요?' : '폴더를 추가해 시작하세요'}</h1>
-        {state.workspaces.length === 0 ? (
-          <div>
-            <p className="none">작업할 폴더를 추가하면 그 폴더에서 Claude Code 세션을 열고, 전에 하던 세션도 이어서 할 수 있습니다.</p>
-            <button className="button button-primary" onClick={onAddWorkspace}>폴더 추가</button>
-          </div>
+        {state.workspaceStatus !== 'ready' ? (
+          <p className="none" role="status">{state.workspaceStatus === 'loading' ? '폴더 목록을 읽는 중…' : '폴더 목록을 읽지 못했습니다.'}</p>
+        ) : state.workspaces.length === 0 ? (
+          <>
+            <h1>폴더를 추가해 시작하세요</h1>
+            <div>
+              <p className="none">작업할 폴더를 추가하면 그 폴더에서 Claude Code 세션을 열고, 전에 하던 세션도 이어서 할 수 있습니다.</p>
+              <button className="button button-primary" onClick={onAddWorkspace}>폴더 추가</button>
+            </div>
+          </>
         ) : (
           <>
+            <h1>이어서 할까요, 새로 시작할까요?</h1>
             <section aria-label="새 세션">
               <h2>새 세션</h2>
               <div className="home-new">

@@ -1,11 +1,12 @@
-import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useLayoutEffect, useRef, useState, type ReactNode, type SyntheticEvent } from 'react'
 import { ruleLabel } from '../../shared/allowRules'
 import { formatCost } from '../../shared/usage'
 import { CLAUDE, type BgTask, type GitInfo, type ModelChoice, type PermissionModeChoice, type SessionView } from '../../shared/types'
 import { cliValue, type CliChoice } from './cli'
 import { errorText, findModel, freshSession, modelStatus } from './chatLogic'
 import { DiffLines, DiffView, useDiff } from './DiffView'
-import { FILE_PAGE, filePage, fileRange, goalToggle, progressLabel } from './store'
+import { useStored } from './stored'
+import { FILE_PAGE, closedSections, filePage, fileRange, goalToggle, progressLabel } from './store'
 
 const MODE_LABEL: Record<PermissionModeChoice, string> = { default: '수동 승인', acceptEdits: '편집 자동 승인', plan: '계획', auto: '자동 판단' }
 const TASK_LABEL: Record<BgTask['status'], string> = { running: '실행 중', completed: '완료', failed: '실패', stopped: '중지' }
@@ -70,8 +71,7 @@ function Info({ view, clis, modelState, onResult }: { view: SessionView; clis: C
   )
 
   return (
-    <details open onToggle={(e) => e.currentTarget.open && retry()}>
-      <summary>정보</summary>
+    <>
       <dl className="info">
         <dt>폴더</dt>
         <dd title={view.dir}>{view.dir.split('/').filter(Boolean).at(-1) ?? view.dir}</dd>
@@ -135,20 +135,19 @@ function Info({ view, clis, modelState, onResult }: { view: SessionView; clis: C
         ) : '—'}</dd>
       </dl>
       {error && <p className="notice" role="alert">{error}</p>}
-    </details>
+    </>
   )
 }
 
 // 이 폴더와 에이전트에 저장된 "항상 허용" 규칙. 규칙이 있을 때만 보인다
 function AllowRules({ view }: { view: SessionView }) {
   const [error, setError] = useState<string | null>(null)
-  if (view.allowRules.length === 0) return null
   const remove = (id: string) => {
     setError(null)
     window.wwg.removeAllowRule(view.key, id).catch((err) => setError(errorText(err)))
   }
   return (
-    <details open>
+    <>
       <summary>항상 허용<span className="count">{view.allowRules.length}</span></summary>
       <ul className="rules">
         {view.allowRules.map((r) => (
@@ -159,7 +158,7 @@ function AllowRules({ view }: { view: SessionView }) {
         ))}
       </ul>
       {error && <p className="notice" role="alert">{error}</p>}
-    </details>
+    </>
   )
 }
 
@@ -238,6 +237,7 @@ const ChangedFiles = memo(function ChangedFiles({ sessionKey, git, mode, range, 
 export function Rail({ view, clis, modelState, mode, onMode, onResult }: { view: SessionView | null; modelState: ReturnType<typeof useModels>; clis: CliChoice[]; mode: RailMode; onMode: (mode: RailMode) => void; onResult: (work: () => Promise<string | null>) => void }) {
   const [diffPath, setDiffPath] = useState<string | null>(null) // diff를 띄운 파일. 세션을 바꾸면 App이 Rail을 새로 만들어 닫힌다
   const [range, setRange] = useState({ query: '', limit: FILE_PAGE })
+  const [closed, setClosed] = useStored<string[]>('wwg.railClosed', [])
   if (!view) return <div className="rail-summary" />
   const { goal, todos, todoDone, todoTotal } = view.summary
   const changes = view.git?.changes ?? []
@@ -259,16 +259,28 @@ export function Rail({ view, clis, modelState, mode, onMode, onResult }: { view:
       </>
     )
   }
+  const section = (id: string, onOpen?: () => void) => {
+    const open = !closed.includes(id)
+    return {
+      open,
+      onToggle: (e: SyntheticEvent<HTMLDetailsElement>) => {
+        const next = e.currentTarget.open
+        if (next === open) return
+        setClosed((old) => closedSections(old, id, next))
+        if (next) onOpen?.()
+      },
+    }
+  }
   return (
     <>
     {tabs}
     <div className="rail-summary" role="tabpanel" aria-label="요약">
-      <details open>
+      <details {...section('goal')}>
         <summary>목표</summary>
         <Goal key={goal} text={goal ?? '—'} />
       </details>
 
-      <details open>
+      <details {...section('todos')}>
         <summary>할 일{todoTotal > 0 && <span className="count">{progressLabel(todoDone, todoTotal)}</span>}</summary>
         {todoTotal === 0 ? <p className="none">할 일 없음</p> : (
           <>
@@ -285,20 +297,25 @@ export function Rail({ view, clis, modelState, mode, onMode, onResult }: { view:
         )}
       </details>
 
-      <details open>
+      <details {...section('files')}>
         <summary>변경된 파일{changes.length > 0 && <span className="count">{changes.length}</span>}</summary>
         {files}
       </details>
 
       {diffPath !== null && <DiffView sessionKey={view.key} path={diffPath} git={view.git} onClose={() => setDiffPath(null)} />}
 
-      <Info view={view} clis={clis} modelState={modelState} onResult={onResult} />
+      <details {...section('info', modelState.retry)}>
+        <summary>정보</summary>
+        <Info view={view} clis={clis} modelState={modelState} onResult={onResult} />
+      </details>
 
-      <AllowRules view={view} />
+      {view.allowRules.length > 0 && (
+        <details {...section('rules')}><AllowRules view={view} /></details>
+      )}
 
-      <details open>
-        <summary>하위 에이전트·작업</summary>
-        {tasks.length === 0 ? <p className="none">실행 중인 작업 없음</p> : (
+      {tasks.length > 0 && (
+        <details {...section('tasks')}>
+          <summary>하위 에이전트·작업</summary>
           <ul className="tasks">
             {tasks.map((t) => (
               <li key={t.id} className={`task-${t.status}`}>
@@ -308,8 +325,8 @@ export function Rail({ view, clis, modelState, mode, onMode, onResult }: { view:
               </li>
             ))}
           </ul>
-        )}
-      </details>
+        </details>
+      )}
     </div>
     </>
   )

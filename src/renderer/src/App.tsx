@@ -10,6 +10,7 @@ import { cliChoices, cliValue } from './cli'
 import { Home } from './Home'
 import { Palette } from './Palette'
 import { Rail, useModels, type RailMode } from './Rail'
+import { Recover } from './Recover'
 import { focusRequest, requestCard } from './RequestCard'
 import { SessionList } from './SessionList'
 import { SessionSheet } from './SessionSheet'
@@ -18,7 +19,7 @@ import { applyLook, onSystemChange } from './applyLook'
 import type { Look } from '../../shared/themes'
 import { permissionTarget, repeatedPermissionKey, shortcutOf } from './shortcuts'
 import { useStored } from './stored'
-import { CHAT_MIN, RAIL_MIN, listLimit, revealFolder, addNotice, resultNotice, type Notice, activeSessions, archivePreview, archiveResult, sessionList, forkId, initialState, newSessionTarget, openId, reducer, staleSessions, stepRow, titleOf, visibleRows, workspaceOf, type Found, type Sort } from './store'
+import { CHAT_MIN, RAIL_MIN, railVisible, listLimit, revealFolder, addNotice, resultNotice, type Notice, activeSessions, archivePreview, archiveResult, sessionList, forkId, initialState, newSessionTarget, openId, reducer, staleSessions, stepRow, titleOf, visibleRows, workspaceOf, type Found, type Sort } from './store'
 
 function subscribeResize(update: () => void) {
   window.addEventListener('resize', update)
@@ -80,7 +81,13 @@ export function App() {
   }, [refreshList])
 
   useEffect(() => {
-    run(window.wwg.workspaces().then(setWorkspaces))
+    const readWorkspaces = () => {
+      window.wwg.workspaces().then(setWorkspaces, (err) => {
+        dispatch({ type: 'workspacesFailed' })
+        notify({ kind: 'error', text: errorText(err), retry: readWorkspaces })
+      })
+    }
+    readWorkspaces()
     run(window.wwg.agents().then(setAgents))
     run(window.wwg.providers().then(setProviders))
     run(window.wwg.schedules().then((schedules) => dispatch({ type: 'event', event: { type: 'schedules', schedules } })))
@@ -103,7 +110,7 @@ export function App() {
       unsubscribe()
       window.removeEventListener('focus', onFocus)
     }
-  }, [run, refreshList, refreshUsage, setWorkspaces])
+  }, [run, refreshList, refreshUsage, setWorkspaces, notify])
 
   // 같은 화면 갱신 안에서 단축키와 클릭이 겹쳐도 한 번만 연다.
   const loading = useRef(new Set<string>())
@@ -208,8 +215,9 @@ export function App() {
   const cli = view && clis.find((c) => c.value === cliValue(view))
   const select = (key: string) => dispatch({ type: 'select', key })
   const listOpen = list || !view // 세션을 고르기 전에는 목록이 있어야 한다
+  const railOpen = railVisible(state, rail)
   // 창을 줄여도 사용자가 저장한 목록 폭은 그대로 둔다.
-  const limit = useSyncExternalStore(subscribeResize, () => listLimit(window.innerWidth, rail ? railMode : null))
+  const limit = useSyncExternalStore(subscribeResize, () => listLimit(window.innerWidth, railOpen ? railMode : null))
   const width = Math.min(listWidth, limit)
   const railWidth = railMode === 'diff' ? 'clamp(380px, 42vw, 760px)' : '300px'
   const refreshAll = () => state.workspaces.forEach(refreshList)
@@ -244,7 +252,7 @@ export function App() {
   const folderProvider = (dir: string, id: string) => run(window.wwg.setFolderProvider(dir, id).then(setProviders))
 
   return (
-    <div className={listOpen ? 'app' : 'app app-nolist'} style={{ gridTemplateColumns: `${listOpen ? `${width}px ` : ''}minmax(${CHAT_MIN}px, 1fr)${rail ? ` minmax(${RAIL_MIN[railMode]}px, ${railWidth})` : ''}` }}>
+    <div className={listOpen ? 'app' : 'app app-nolist'} style={{ gridTemplateColumns: `${listOpen ? `${width}px ` : ''}minmax(${CHAT_MIN}px, 1fr)${railOpen ? ` minmax(${RAIL_MIN[railMode]}px, ${railWidth})` : ''}` }}>
       <SessionList
         state={state}
         rows={rows}
@@ -275,10 +283,11 @@ export function App() {
       />
       {!view && <Home notice={!settingsAt && notice} state={state} onOpen={open} options={multi.worktree ? { worktree: true } : undefined} onSelect={select} onAddWorkspace={addWorkspace} />}
       {view && <Chat model={startModel(view, modelState.models)} cli={cli?.label ?? view.agent} notice={!settingsAt && notice} view={view} opening={state.opening} title={title} findAt={findAt} onCloseFind={closeFind} list={listOpen} onToggleList={toggleList} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />}
-      <aside className="rail" aria-label="세션 요약" hidden={!rail}>
-        {/* 세션을 바꾸면 오류 표시와 파일 선택을 새로 시작한다 */}
-        <Rail key={view?.key ?? ''} view={view} clis={clis} modelState={modelState} mode={railMode} onMode={setRailMode} onResult={report} />
-        <ActiveSessions state={state} onSelect={select} />
+      <aside className="rail" aria-label="세션 요약" hidden={!railOpen}>
+        <Recover key={view?.key} title="오른쪽 칸을 그리지 못했습니다">
+          <Rail view={view} clis={clis} modelState={modelState} mode={railMode} onMode={setRailMode} onResult={report} />
+          <ActiveSessions state={state} onSelect={select} />
+        </Recover>
       </aside>
       {showPalette && (
         <Palette state={state} onPick={(found) => {
