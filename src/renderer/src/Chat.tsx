@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 import { imageProblem } from '../../shared/attachments'
 import { CLAUDE, type Entry, type SessionView } from '../../shared/types'
 import { inputGuide, showStart, workOpen, readingRange, requestJump, restoreTop, threadStart, editDraft, draftAfterSend, initialDraft, type Draft, clip, elapsed, errorText, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary } from './chatLogic'
+import { Copy } from './Copy'
 import { FindBar } from './Find'
 import { Recover } from './Recover'
 import { focusRequest, RequestCard } from './RequestCard'
@@ -15,17 +16,6 @@ const DETAIL_LIMIT = 20_000
 
 // 원시 HTML 플러그인은 쓰지 않는다. 링크는 새 창 요청으로 바꿔서 메인 프로세스가 http/https만 브라우저로 넘긴다
 const plugins = [remarkGfm]
-
-// 누르면 글을 클립보드에 넣고 잠깐 "복사됨"으로 바뀐다
-function Copy({ text, label = '복사' }: { text: () => string; label?: string }) {
-  const [done, setDone] = useState(false)
-  useEffect(() => {
-    if (!done) return
-    const timer = setTimeout(() => setDone(false), 1500)
-    return () => clearTimeout(timer)
-  }, [done])
-  return <button type="button" className="quiet" onClick={() => navigator.clipboard.writeText(text()).then(() => setDone(true), () => {})}>{done ? '복사됨' : label}</button>
-}
 
 // 코드 블록: 오른쪽 위에 복사 단추
 function Code({ node: _node, ...props }: ComponentProps<'pre'> & { node?: unknown }) {

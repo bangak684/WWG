@@ -4,10 +4,9 @@ import { deleteSession, forkSession, getSessionMessages, listSessions, query, re
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, safeStorage, screen, shell } from 'electron'
 import { isSafeExternalUrl } from '../shared/links'
 import { CLAUDE, type WwgEvent } from '../shared/types'
-import { acpSdk } from './acp'
 import { createRuleStore } from './allow-rules'
 import { createClaudeReviewer, setApprovalLog } from './approval'
-import { createSessionIndex, loadAgents } from './agents'
+import { createAgentStore, createSessionIndex } from './agents'
 import { createArchive } from './archive'
 import { readDiff } from './diff'
 import { readGit } from './git'
@@ -129,7 +128,6 @@ app.whenReady().then(async () => {
   let workspaces = loadWorkspaces(file)
   // WWG가 대신 답한 권한 요청을 한 줄씩 남긴다. 대화의 도구 결과 앞에도 [자동 허용: …]으로 보인다
   setApprovalLog(join(app.getPath('userData'), 'auto-approvals.jsonl'))
-  const agentDefs = loadAgents(join(app.getPath('userData'), 'agents.json'))
   const agentSessions = createSessionIndex(join(app.getPath('userData'), 'agent-sessions.json'))
   const providers = await createProviderStore({ file: join(app.getPath('userData'), 'providers.json'), secretsFile: join(app.getPath('userData'), 'provider-secrets.json'), vault })
   const worktrees = createWorktreeStore(join(app.getPath('userData'), 'worktrees.json'))
@@ -159,6 +157,7 @@ app.whenReady().then(async () => {
     level: () => multi.notify,
   })
   const shellEnv = await loginShellEnv()
+  const agents = createAgentStore(join(app.getPath('userData'), 'agents.json'), shellEnv.PATH ?? '', agentSessions)
   // 각 CLI가 자기 로그인으로 조회한 구독 한도. 설정의 사용량에서 본다
   const limits = createLimits({ sources: cliSources({ query: query as never, env: shellEnv, cwd: app.getPath('userData'), ...(app.isPackaged ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}) }) })
   const manager = new SessionManager({
@@ -170,7 +169,8 @@ app.whenReady().then(async () => {
       if (agent !== CLAUDE) return { append: library.catalog('file') }
       return { append: library.catalog('tool'), mcpServers: { wwg: libraryServer(library) }, allowedTools: LIBRARY_TOOLS }
     },
-    agents: Object.fromEntries(agentDefs.map((def) => [def.id, acpSdk(def, agentSessions)])),
+    // 꺼 둔 CLI도 지난 세션을 찾고 이어 할 때는 필요하다.
+    get agents() { return agents.sdks },
     env: shellEnv,
     emit: send,
     readGit,
@@ -188,18 +188,18 @@ app.whenReady().then(async () => {
     rules: createRuleStore(join(app.getPath('userData'), 'allow-rules.json')),
     subagents: ({ dir, ask, env }) => {
       const review = createClaudeReviewer(query, { env, ...(app.isPackaged ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}) })
-      return subagentOptions(agentDefs, subagents, { index: agentSessions, cwd: dir, env, review, ask })
+      return subagentOptions(agents.enabled, subagents, { index: agentSessions, beginDelegate: agents.beginDelegate, cwd: dir, env, review, ask })
     },
     ...(app.isPackaged ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}),
   })
 
-  const agentIds = [CLAUDE, ...agentDefs.map((def) => def.id)]
   const scheduler = new Scheduler({
     file: join(app.getPath('userData'), 'schedules.json'),
-    agents: agentIds,
+    get agents() { return [CLAUDE, ...agents.all.map((a) => a.id)] },
     workspaces: () => workspaces,
     // 예약 실행도 권한은 평소처럼 묻는다. 묻는 동안 세션은 "승인" 뱃지를 달고 기다린다
     fire: async (s) => {
+      if (!agents.choices.some((a) => a.id === s.agent)) throw new Error('사용 CLI가 꺼져 있거나 삭제되었습니다.')
       const view = await manager.open(s.workspace, null, s.agent, { worktree: s.worktree })
       send({ type: 'opened', view })
       await manager.send(view.key, s.prompt, [], true) // 일이 끝나면 프로세스를 닫는다
@@ -224,8 +224,7 @@ app.whenReady().then(async () => {
     handle,
     manager,
     providers,
-    // 자동 허용이 켜진 에이전트는 이름 옆에 보인다
-    agents: [{ id: CLAUDE, name: 'Claude' }, ...agentDefs.map(({ id, name, approval, subagent }) => ({ id, subagent, name: approval === 'auto' ? `${name} · 자동 허용` : name }))],
+    get agents() { return agents.choices },
     getWorkspaces: () => workspaces,
     setWorkspaces: (dirs) => {
       workspaces = dirs
@@ -246,7 +245,7 @@ app.whenReady().then(async () => {
     readDiff,
     usage: () => usage.report(Date.now()),
   })
-  registerLaterIpc({ handle, manager, worktrees, scheduler, agents: agentIds, getWorkspaces: () => workspaces, openPath: (dir) => shell.openPath(dir), setBadge: (count) => { app.setBadgeCount(count) }, limits: (force) => limits.read(force), git, confirm: (message) => ask(message, '지우기'), ask, compact: { get: () => compact, set: (next) => { saveJson(compactFile, next); compact = next } }, multi: { get: () => multi, set: (next) => { saveJson(multiFile, next); multi = next } },
+  registerLaterIpc({ handle, manager, worktrees, scheduler, agents, getWorkspaces: () => workspaces, openPath: (dir) => shell.openPath(dir), setBadge: (count) => { app.setBadgeCount(count) }, limits: (force) => limits.read(force), git, confirm: (message) => ask(message, '지우기'), ask, compact: { get: () => compact, set: (next) => { saveJson(compactFile, next); compact = next } }, multi: { get: () => multi, set: (next) => { saveJson(multiFile, next); multi = next } },
     hasProvider: providers.has,
     models: { get: () => models, set: (next) => { saveJson(modelFile, next); models = next } },
     subagents: { get: () => subagents, set: (next) => { saveJson(subagentFile, next); subagents = next } },

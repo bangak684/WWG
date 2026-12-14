@@ -1,3 +1,4 @@
+import type { AgentInput, AgentSettings } from './agents'
 import type { Archived } from './archive'
 import type { CompactSettings } from './compaction'
 import type { Look } from './themes'
@@ -110,6 +111,10 @@ export interface WwgApi {
   removeWorkspace(dir: string): Promise<string[]>
   openWorkspace(dir: string): Promise<void> // Finder에서 연다
   sessions(dir: string): Promise<SessionMeta[]>
+  agentSettings(): Promise<AgentSettings[]>
+  saveAgent(input: AgentInput): Promise<boolean>
+  setAgentEnabled(id: string, enabled: boolean): Promise<void>
+  removeAgent(id: string): Promise<void>
   agents(): Promise<AgentChoice[]> // 첫 항목이 Claude
   open(dir: string, sessionId: string | null, agent?: string, options?: OpenOptions): Promise<SessionView> // agent와 options는 새 세션에만 쓴다
   send(key: string, text: string, images?: ImageInput[]): Promise<boolean> // 확인 창에서 취소하면 false. 이미지는 Claude 세션만 받는다

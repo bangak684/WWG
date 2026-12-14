@@ -23,7 +23,7 @@ const tempDir = () => {
 const antigravity = () => AGENT_PRESETS.find((a) => a.id === 'antigravity') as AgentDef
 
 test('기본 목록에 Antigravity가 agy acp 명령으로 들어 있다', () => {
-  expect(antigravity()).toEqual({ id: 'antigravity', name: 'Antigravity', command: 'agy', args: ['acp'], approval: 'auto', subagent: true })
+  expect(antigravity()).toEqual({ id: 'antigravity', name: 'Antigravity', command: 'agy', args: ['acp'], login: 'agy acp --login', approval: 'auto', subagent: true })
   const dir = tempDir()
   expect(loadAgents(join(dir, '없는 파일.json')).map((a) => a.id)).toContain('antigravity')
 })

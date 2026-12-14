@@ -122,11 +122,11 @@ export function createLimiter(limit: number) {
   }
 }
 
-type SessionDeps = { index: SessionIndex; cwd: string; env: Record<string, string>; review: Reviewer; ask: Ask }
+type SessionDeps = { index: SessionIndex; beginDelegate?: (def: AgentDef) => () => void; cwd: string; env: Record<string, string>; review: Reviewer; ask: Ask }
 
 type ServerDeps = SessionDeps & { def: AgentDef; role?: string; model?: string; limit: ReturnType<typeof createLimiter> }
 
-export function subagentTool({ def, index, cwd, env, review, ask, role, model, limit }: ServerDeps) {
+export function subagentTool({ def, index, beginDelegate, cwd, env, review, ask, role, model, limit }: ServerDeps) {
   return tool(
     DELEGATE_TOOL,
     `같은 작업 폴더에서 ${def.name}에 독립된 작업을 맡깁니다. 작업에 필요한 내용을 모두 적으세요. 최종 답변과 권한 판단 기록을 돌려줍니다. 권한 요청은 자동으로 검토하고 위험한 요청은 사용자에게 묻습니다.${role ? ` 맡길 일: ${role}` : ''}`,
@@ -142,7 +142,14 @@ export function subagentTool({ def, index, cwd, env, review, ask, role, model, l
         return answer
       }
       const signal = (extra as { signal?: AbortSignal } | undefined)?.signal
-      const result = await limit(() => runSubagent({ sdk, task, cwd, env, ask: askAndLog, signal, name: def.name, model }), signal)
+      const result = await limit(async () => {
+        const finish = beginDelegate?.(def)
+        try {
+          return await runSubagent({ sdk, task, cwd, env, ask: askAndLog, signal, name: def.name, model })
+        } finally {
+          finish?.()
+        }
+      }, signal)
       return { content: [{ type: 'text' as const, text: report(def.name, result, log, asked) }], ...(result.error && !result.text ? { isError: true } : {}) }
     },
   )

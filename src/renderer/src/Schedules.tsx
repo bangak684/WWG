@@ -21,7 +21,8 @@ function Form({ dir, agents, run, onDone }: { dir: string; agents: AgentChoice[]
   const [kind, setKind] = useState<Kind>('daily')
   const [when, setWhen] = useState('09:00')
   const [minutes, setMinutes] = useState('60')
-  const [agent, setAgent] = useState(CLAUDE)
+  const [selected, setAgent] = useState(CLAUDE)
+  const agent = agents.some((a) => a.id === selected) ? selected : CLAUDE
   const [worktree, setWorktree] = useState(false)
   const repeat = toRepeat(kind, when, minutes)
   const changeKind = (k: Kind) => {
@@ -54,7 +55,7 @@ function Form({ dir, agents, run, onDone }: { dir: string; agents: AgentChoice[]
       </div>
       <div className="schedule-when">
         {agents.length > 1 && (
-          <select aria-label="에이전트" value={agent} onChange={(e) => setAgent(e.target.value)}>
+          <select aria-label="사용 CLI" value={agent} onChange={(e) => setAgent(e.target.value)}>
             {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
           </select>
         )}

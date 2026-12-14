@@ -5,6 +5,7 @@ import { isMultiSettings, type MultiSettings } from '../shared/multi'
 import { isSubagentSettings, type SubagentSettings } from '../shared/subagents'
 import { CLAUDE } from '../shared/types'
 import { isLook, type Look } from '../shared/themes'
+import type { AgentStore } from './agents'
 import type { SessionManager } from './sessions'
 import { isScheduleInput, type Scheduler } from './schedules'
 import { mergeWorktree, pushWorktree, removeWorktree, type Git, type WorktreeStore } from './worktrees'
@@ -19,10 +20,10 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 // 워크트리 정리·합치기, 되돌리기·갈라내기, 세션 이름 바꾸기·보관·삭제, 자동 압축·여러 세션·모양 설정, 예약 실행의 채널. 화면에서 온 값은 믿지 않는다
 export function registerLaterIpc(deps: {
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void
-  manager: Pick<SessionManager, 'cliModels' | 'worktreeOf' | 'busyIn' | 'dropWorktree' | 'rewind' | 'fork' | 'rename' | 'archive' | 'archived' | 'restore' | 'remove'>
+  manager: Pick<SessionManager, 'cliModels' | 'busyAgent' | 'agentChanged' | 'worktreeOf' | 'busyIn' | 'dropWorktree' | 'rewind' | 'fork' | 'rename' | 'archive' | 'archived' | 'restore' | 'remove'>
   worktrees: Pick<WorktreeStore, 'find' | 'remove'>
   scheduler: Pick<Scheduler, 'all' | 'add' | 'remove' | 'setEnabled' | 'runNow'>
-  agents: string[]
+  agents: AgentStore
   getWorkspaces: () => string[]
   git: Git
   confirm: (message: string) => Promise<boolean>
@@ -92,9 +93,15 @@ export function registerLaterIpc(deps: {
     deps.setBadge(count as number)
   })
 
+  on('agentSettings', async () => deps.agents.settings())
+  on('setAgentEnabled', async (id, enabled) => deps.agents.setEnabled(str(id), enabled))
+  on('saveAgent', async (input) => deps.agents.save(input, deps.ask, deps.manager))
+  on('removeAgent', async (id) => deps.agents.remove(str(id), deps.manager))
+
+  const registered = (id: string) => deps.agents.all.some((a) => a.id === id)
   const knownCli = (cli: string) => cli.startsWith(`${CLAUDE}:`)
     ? deps.hasProvider(cli.slice(CLAUDE.length + 1))
-    : cli !== CLAUDE && deps.agents.includes(cli)
+    : registered(cli)
   on('cliModels', async (cli, force) => {
     if (typeof cli !== 'string' || !knownCli(cli) || typeof force !== 'boolean') bad()
     return deps.manager.cliModels(cli, force)
@@ -106,7 +113,10 @@ export function registerLaterIpc(deps: {
   on('modelSettings', async () => modelSettings())
   on('setModelSettings', async (s) => {
     if (!isModelSettings(s) || !Object.keys(s.hidden).every(knownCli)) bad()
-    const next = { hidden: Object.fromEntries(Object.entries(s.hidden).filter(([, values]) => values.length)) }
+    // 화면은 꺼 둔 CLI를 선택지와 저장 요청에서 모두 뺀다.
+    const visible = new Set(deps.agents.choices.map((a) => a.id))
+    const kept = Object.entries(deps.models.get().hidden).filter(([id]) => registered(id) && !visible.has(id))
+    const next = { hidden: Object.fromEntries([...kept, ...Object.entries(s.hidden)].filter(([, values]) => values.length)) }
     deps.models.set(next)
     return next
   })
@@ -120,7 +130,7 @@ export function registerLaterIpc(deps: {
 
   const pickSubagents = (s: SubagentSettings): SubagentSettings => {
     const agents = Object.fromEntries(Object.entries(s.agents)
-      .filter(([id]) => id !== CLAUDE && deps.agents.includes(id))
+      .filter(([id]) => registered(id))
       .map(([id, { enabled, role, model }]) => [id, { enabled, role, model }]))
     return { mode: s.mode, limit: s.limit, agents }
   }
@@ -141,7 +151,7 @@ export function registerLaterIpc(deps: {
 
   on('schedules', async () => deps.scheduler.all())
   on('addSchedule', async (input) => {
-    if (!isScheduleInput(input, deps.agents) || !deps.getWorkspaces().includes(input.workspace)) bad()
+    if (!isScheduleInput(input, deps.agents.choices.map((a) => a.id)) || !deps.getWorkspaces().includes(input.workspace)) bad()
     return deps.scheduler.add(input)
   })
   on('removeSchedule', async (id) => deps.scheduler.remove(str(id)))
