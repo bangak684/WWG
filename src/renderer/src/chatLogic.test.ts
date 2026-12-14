@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { Entry } from '../../shared/types'
-import { buildAnswers, clip, elapsed, errorText, findIn, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary, type ThreadItem } from './chatLogic'
+import { editDraft, draftAfterSend, initialDraft, buildAnswers, clip, elapsed, errorText, findIn, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary, type ThreadItem } from './chatLogic'
 
 test('Enter만 전송한다. 한글 조합 중과 Shift+Enter는 전송하지 않는다', () => {
   expect(shouldSend({ key: 'Enter', shiftKey: false, isComposing: false })).toBe(true)
@@ -109,4 +109,48 @@ test('걸린 시간을 짧게 적는다', () => {
   expect(elapsed(59_900)).toBe('59초')
   expect(elapsed(72_000)).toBe('1분 12초')
   expect(elapsed(3_780_000)).toBe('1시간 3분')
+})
+
+test('⌘Enter는 권한 대기가 없을 때만 전송하고 일반 Enter는 그대로 보낸다', () => {
+  const enter = { key: 'Enter', shiftKey: false, isComposing: false, metaKey: true }
+  expect(shouldSend(enter, true)).toBe(false)
+  expect(shouldSend(enter, false)).toBe(true)
+  expect(shouldSend({ ...enter, metaKey: false }, true)).toBe(true)
+  for (const flag of ['repeat', 'isComposing', 'defaultPrevented', 'altKey', 'ctrlKey']) {
+    expect(shouldSend({ ...enter, [flag]: true }, false)).toBe(false)
+  }
+})
+
+test('갈라낸 글은 처음에만 채우고 수정하거나 비운 초안도 그대로 둔다', () => {
+  const first = initialDraft(undefined, '원문')
+  expect(first.text).toBe('원문')
+  expect(initialDraft({ ...first, text: '수정' }, '원문').text).toBe('수정')
+  expect(initialDraft({ ...first, text: '' }, '원문').text).toBe('')
+  expect(initialDraft(draftAfterSend(first, first, true), '원문').text).toBe('')
+})
+
+test('전송 성공은 보낸 글과 이미지만 지우고 새 입력과 다시 붙인 이미지를 남긴다', () => {
+  const image = { id: 1, name: '가', data: 'abc', mediaType: 'image/png' }
+  const added = { ...image, id: 2 }
+  const sent = { ...initialDraft(undefined, '보냄'), images: [image] }
+  const current = { ...sent, text: '보냄다음', images: [image, added], sending: true }
+  expect(draftAfterSend(current, sent, true)).toMatchObject({ text: '다음', images: [added], sending: false })
+  expect(draftAfterSend({ ...current, text: '다른 글', images: [added] }, sent, true)).toMatchObject({ text: '다른 글', images: [added] })
+  expect(draftAfterSend(sent, sent, true)).toMatchObject({ text: '', images: [] })
+})
+
+test('전송 취소와 실패는 현재 초안을 남기고 전송 중 표시를 푼다', () => {
+  const sent = { ...initialDraft(undefined, '처음'), images: [{ id: 1, name: '가', data: 'abc', mediaType: 'image/png' }] }
+  const current = { ...sent, text: '수정', sending: true }
+  expect(draftAfterSend(current, sent, false)).toEqual({ ...current, sending: false })
+  expect(draftAfterSend(current, sent, false, '실패')).toEqual({ ...current, sending: false, error: '실패' })
+})
+
+test('보내는 동안 원문을 지웠다가 다시 쓴 글은 내용이 같아도 남긴다', () => {
+  const sent = initialDraft(undefined, '다시')
+  const cleared = editDraft({ ...sent, sending: true }, '')
+  const retyped = editDraft(cleared, '다시')
+  expect(draftAfterSend(retyped, sent, true).text).toBe('다시')
+  const appended = editDraft({ ...sent, sending: true }, '다시 다음')
+  expect(draftAfterSend(appended, sent, true).text).toBe(' 다음')
 })

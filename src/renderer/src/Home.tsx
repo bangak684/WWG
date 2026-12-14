@@ -1,11 +1,12 @@
-import { STATE_LABEL, StateDot } from './SessionList'
+import type { OpenOptions } from '../../shared/types'
+import { OpenError, STATE_LABEL, StateDot } from './SessionList'
 import { KEYS } from './shortcuts'
-import { ago, recentRows, type AppState } from './store'
+import { ago, openId, recentRows, type AppState } from './store'
 
 const nameOf = (dir: string) => dir.split('/').filter(Boolean).at(-1) ?? dir
 
 // 세션을 고르기 전의 시작 화면. 하던 일을 잇거나 새로 시작하는 가장 짧은 길을 보인다
-export function Home({ state, onOpen, onSelect, onAddWorkspace }: { state: AppState; onOpen: (dir: string, sessionId: string | null) => void; onSelect: (key: string) => void; onAddWorkspace: () => void }) {
+export function Home({ state, options, onOpen, onSelect, onAddWorkspace }: { state: AppState; options?: OpenOptions; onOpen: (dir: string, sessionId: string | null, agent?: string, options?: OpenOptions) => void; onSelect: (key: string) => void; onAddWorkspace: () => void }) {
   const recent = recentRows(state, 6)
   return (
     <main className="chat">
@@ -21,7 +22,16 @@ export function Home({ state, onOpen, onSelect, onAddWorkspace }: { state: AppSt
             <section aria-label="새 세션">
               <h2>새 세션</h2>
               <div className="home-new">
-                {state.workspaces.slice(0, 6).map((dir) => <button key={dir} className="button" title={dir} onClick={() => onOpen(dir, null)}>{nameOf(dir)}</button>)}
+                {state.workspaces.slice(0, 6).map((dir) => {
+                  const status = state.opening[openId(dir, null, undefined, options)]
+                  const start = () => onOpen(dir, null, undefined, options)
+                  return (
+                    <div key={dir}>
+                      <button className="button" title={dir} disabled={status === true} onClick={start}>{nameOf(dir)}{status === true && ' 여는 중…'}</button>
+                      {typeof status === 'string' && <OpenError error={status} retry={start} />}
+                    </div>
+                  )
+                })}
               </div>
             </section>
             {recent.length > 0 && (
@@ -30,12 +40,13 @@ export function Home({ state, onOpen, onSelect, onAddWorkspace }: { state: AppSt
                 <ul className="rows">
                   {recent.map(({ dir, row }) => (
                     <li key={row.sessionId}>
-                      <button className="row" title={row.title} onClick={() => (row.key ? onSelect(row.key) : onOpen(dir, row.sessionId))}>
+                      <button className="row" disabled={row.opening === true} title={row.title} onClick={() => (row.key ? onSelect(row.key) : onOpen(dir, row.sessionId))}>
                         <StateDot state={row.state} />
                         <span className="row-title">{row.title}</span>
                         <span className="row-agent">{nameOf(dir)}</span>
-                        <span className="row-time">{row.state === 'idle' ? ago(row.lastModified!, Date.now()) : STATE_LABEL[row.state]}</span>
+                        <span className="row-time">{row.opening === true ? '여는 중…' : row.state === 'idle' ? ago(row.lastModified!, Date.now()) : STATE_LABEL[row.state]}</span>
                       </button>
+                      {typeof row.opening === 'string' && <OpenError error={row.opening} retry={() => onOpen(dir, row.sessionId)} />}
                     </li>
                   ))}
                 </ul>

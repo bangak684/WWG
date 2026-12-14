@@ -1,3 +1,4 @@
+import type { ImageInput } from '../../shared/attachments'
 import type { Entry, Question } from '../../shared/types'
 
 export type ThreadItem = { kind: 'entry'; entry: Entry } | { kind: 'work'; id: string; entries: Entry[]; current: boolean }
@@ -41,8 +42,33 @@ export function workSummary(entries: Entry[]): string {
 }
 
 // 한글 조합 중의 Enter는 글자를 확정할 뿐이다. 그때 보내면 마지막 글자가 잘리거나 두 번 간다.
-export function shouldSend(e: { key: string; shiftKey: boolean; isComposing: boolean }): boolean {
-  return e.key === 'Enter' && !e.shiftKey && !e.isComposing
+export function shouldSend(e: { key: string; shiftKey: boolean; isComposing: boolean; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; repeat?: boolean; defaultPrevented?: boolean }, hasPermission = false): boolean {
+  return e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.isComposing && !e.defaultPrevented && !e.repeat && !(e.metaKey && hasPermission)
+}
+
+type Attached = ImageInput & { id: number; name: string }
+export type Draft = { text: string; images: Attached[]; sending: boolean; sentPrefix?: string; error: string | null }
+
+export function initialDraft(existing: Draft | undefined, seed: string): Draft {
+  return existing ?? { text: seed, images: [], sending: false, error: null }
+}
+
+export function editDraft(draft: Draft, text: string): Draft {
+  if (!draft.sending) return { ...draft, text }
+  // 원문을 한 번 지웠다면 같은 글을 다시 써도 새 입력이다.
+  const prefix = draft.sentPrefix ?? draft.text
+  return { ...draft, text, sentPrefix: text.startsWith(prefix) ? prefix : '' }
+}
+
+export function draftAfterSend(current: Draft, sent: Draft, success: boolean, error = current.error): Draft {
+  const { sentPrefix = sent.text, ...draft } = current
+  if (!success) return { ...draft, sending: false, error }
+  return {
+    ...draft,
+    text: draft.text.startsWith(sentPrefix) ? draft.text.slice(sentPrefix.length) : draft.text,
+    images: draft.images.filter((img) => !sent.images.includes(img)),
+    sending: false,
+  }
 }
 
 // 도구가 무엇을 하는지 가장 잘 보여 주는 인자부터 고른다

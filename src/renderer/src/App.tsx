@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import type { ProviderState } from '../../shared/providers'
 import { DEFAULT_MULTI, type MultiSettings } from '../../shared/multi'
-import type { AgentChoice, LibraryItem, OpenOptions } from '../../shared/types'
+import type { AgentChoice, LibraryItem, OpenOptions, SessionView } from '../../shared/types'
 import { totalOf, type Usage } from '../../shared/usage'
 import { ActiveSessions } from './ActiveSessions'
-import { Chat } from './Chat'
+import { Chat, seedDraft } from './Chat'
 import { errorText } from './chatLogic'
 import { Home } from './Home'
 import { Palette } from './Palette'
@@ -14,9 +14,9 @@ import { SessionSheet } from './SessionSheet'
 import { Settings, type Section } from './Settings'
 import { applyLook, onSystemChange } from './applyLook'
 import type { Look } from '../../shared/themes'
-import { shortcutOf } from './shortcuts'
+import { permissionTarget, repeatedPermissionKey, shortcutOf } from './shortcuts'
 import { useStored } from './stored'
-import { activeSessions, attention, initialState, reducer, staleSessions, stepRow, titleOf, visibleRows, workspaceOf, type Sort } from './store'
+import { activeSessions, archivePreview, archiveResult, attention, forkId, initialState, newSessionTarget, openId, reducer, staleSessions, stepRow, titleOf, visibleRows, workspaceOf, type Sort } from './store'
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState)
@@ -38,12 +38,18 @@ export function App() {
   const [pins, setPins] = useStored<string[]>('wwg.pins', [])
   const [closed, setClosed] = useStored<string[]>('wwg.closedFolders', [])
   const [sort, setSort] = useStored<Sort>('wwg.sort', 'recent')
-  const [seed, setSeed] = useState<{ key: string; text: string } | null>(null) // 갈라낸 세션의 입력창에 채울 글
+  const [picked, setPicked] = useState<string | null>(null)
+  const [worktree, setWorktree] = useState(multi.worktree)
+  const [savingMulti, setSavingMulti] = useState(true)
+  useEffect(() => setPicked(null), [state.selected, multi.worktree])
+  useEffect(() => setWorktree(multi.worktree), [multi.worktree])
+  useEffect(() => {
+    if (picked && !state.workspaces.includes(picked)) setPicked(null)
+  }, [picked, state.workspaces])
+  const target = newSessionTarget(state, picked, worktree)
   const [findAt, setFindAt] = useState(0) // 대화 안 찾기를 연 때. 0이면 닫힘
   const latest = useRef(state)
   latest.current = state
-  const worktreeDefault = useRef(false)
-  worktreeDefault.current = multi.worktree
 
   // 실패한 요청은 목록 위에 한 줄로 알린다
   const run = useCallback((work: Promise<unknown>) => {
@@ -63,7 +69,7 @@ export function App() {
     run(window.wwg.providers().then(setProviders))
     run(window.wwg.schedules().then((schedules) => dispatch({ type: 'event', event: { type: 'schedules', schedules } })))
     run(window.wwg.library().then(setLibrary))
-    run(window.wwg.multiSettings().then(setMulti))
+    run(window.wwg.multiSettings().then(setMulti).finally(() => setSavingMulti(false)))
     refreshUsage()
     const unsubscribe = window.wwg.onEvent((event) => {
       dispatch({ type: 'event', event })
@@ -83,9 +89,20 @@ export function App() {
     }
   }, [run, refreshList, refreshUsage, setWorkspaces])
 
+  // 같은 화면 갱신 안에서 단축키와 클릭이 겹쳐도 한 번만 연다.
+  const loading = useRef(new Set<string>())
+  const requestOpen = useCallback((id: string, load: () => Promise<SessionView>) => {
+    if (loading.current.has(id)) return
+    loading.current.add(id)
+    dispatch({ type: 'opening', id })
+    load().then(
+      (view) => dispatch({ type: 'opened', id, view }),
+      (err) => dispatch({ type: 'openFailed', id, error: errorText(err) }),
+    ).finally(() => loading.current.delete(id))
+  }, [])
   const open = useCallback((dir: string, sessionId: string | null, agent?: string, options?: OpenOptions) => {
-    run((options ? window.wwg.open(dir, sessionId, agent, options) : window.wwg.open(dir, sessionId, agent)).then((view) => dispatch({ type: 'opened', view })))
-  }, [run])
+    requestOpen(openId(dir, sessionId, agent, options), () => window.wwg.open(dir, sessionId, agent, options))
+  }, [requestOpen])
 
   // 테마를 화면에 올리고, 밝기가 '시스템'이면 macOS의 밝기를 따라간다
   useEffect(() => {
@@ -103,21 +120,26 @@ export function App() {
 
   const rewind = useCallback((key: string, entryId: string) => run(window.wwg.rewindFiles(key, entryId).then((text) => { if (text) setNotice(text) })), [run])
   const fork = useCallback((key: string, entryId: string) => {
-    run(window.wwg.fork(key, entryId).then(({ view, text }) => {
-      setSeed({ key: view.key, text })
-      dispatch({ type: 'opened', view })
+    requestOpen(forkId(key, entryId), async () => {
+      const { view, text } = await window.wwg.fork(key, entryId)
+      seedDraft(view.key, text)
       refreshList(workspaceOf(view))
-    }))
-  }, [run, refreshList])
+      return view
+    })
+  }, [requestOpen, refreshList])
 
   // 단축키. 대화 상자가 떠 있을 때는 받지 않는다
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (!e.metaKey || e.defaultPrevented || e.isComposing || document.querySelector('dialog[open]')) return
+      if (repeatedPermissionKey(e)) {
+        e.preventDefault()
+        return
+      }
       const shortcut = shortcutOf(e)
-      if (!shortcut || document.querySelector('dialog[open]')) return
+      if (!shortcut) return
       const s = latest.current
       const view = s.selected ? s.views[s.selected] : undefined
-      const request = view?.pending.find((p) => p.kind === 'permission')
       if (shortcut.type === 'find') setShowPalette(true)
       else if (shortcut.type === 'settings') setSettingsAt('last')
       else if (shortcut.type === 'rail') toggleRail()
@@ -133,26 +155,31 @@ export function App() {
         if (view) toggleList() // 세션을 고르기 전에는 목록을 접지 않는다
       }
       else if (shortcut.type === 'new') {
-        const dir = view ? workspaceOf(view) : s.workspaces[0]
-        if (dir) open(dir, null, undefined, worktreeDefault.current ? { worktree: true } : undefined)
+        const target = newSessionTarget(s, picked, worktree)
+        if (target) open(target.dir, null, undefined, target.options)
       } else if (shortcut.type === 'jump') {
         const target = activeSessions(s)[shortcut.index]
         if (target) dispatch({ type: 'select', key: target.key })
       } else if (shortcut.type === 'interrupt') {
         if (view && (view.state === 'running' || view.state === 'requires_action')) run(window.wwg.interrupt(view.key))
-      } else if (view && request) run(window.wwg.answer(view.key, request.id, { kind: shortcut.type === 'approve' ? 'allow' : 'deny' }))
-      else return // 승인할 것이 없으면 입력창의 ⌘Enter를 막지 않는다
+      } else {
+        if (!view) return
+        const focused = document.activeElement?.closest<HTMLElement>('[data-permission]')?.dataset.permission
+        const request = permissionTarget(view.pending, focused)
+        if (!request) return
+        if (request.focus) document.querySelector<HTMLElement>('[data-permission]')?.focus()
+        else run(window.wwg.answer(view.key, request.id, { kind: shortcut.type === 'approve' ? 'allow' : 'deny' }))
+      }
       e.preventDefault()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [run, open, toggleRail, toggleList, pins, closed, sort])
+  }, [run, open, toggleRail, toggleList, pins, closed, sort, picked, worktree])
 
   const view = state.selected ? (state.views[state.selected] ?? null) : null
   const select = (key: string) => dispatch({ type: 'select', key })
   const listOpen = list || !view // 세션을 고르기 전에는 목록이 있어야 한다
   const refreshAll = () => state.workspaces.forEach(refreshList)
-  const newOptions = multi.worktree ? { worktree: true } : undefined
 
   // Dock 아이콘에 확인할 세션 수를 적는다(승인·질문 대기, 보지 않은 결과)
   const waitingCount = attention(state).waiting.length
@@ -160,22 +187,22 @@ export function App() {
     window.wwg.setBadge(Math.min(waitingCount, 999)).catch(() => {})
   }, [waitingCount])
 
-  // 오래 쓰지 않은 세션을 보관함으로 옮긴다(설정에서 켰을 때만). 목록을 새로 읽을 때마다 본다
-  const archiving = useRef(false)
+  // shortcut: 시도한 기록은 앱을 다시 열 때까지 제외한다, 재시작 뒤에도 실패를 기억해야 하면 저장한다
+  const attempted = useRef(new Set<string>())
+  const confirmed = useRef<Set<string> | undefined>(undefined)
   useEffect(() => {
-    if (multi.archiveDays === null || archiving.current) return
-    const ids = staleSessions(state, pins, multi.archiveDays, Date.now())
+    if (multi.archiveDays === null) return
+    const ids = staleSessions(latest.current, pins, multi.archiveDays, Date.now(), attempted.current, confirmed.current)
+    confirmed.current = undefined
     if (!ids.length) return
-    archiving.current = true
-    Promise.all(ids.map((id) => window.wwg.archiveSession(id)))
-      .then(() => `오래 쓰지 않은 세션 ${ids.length}개를 보관함으로 옮겼습니다.`, errorText)
-      .then((text) => {
-        archiving.current = false
-        latest.current.workspaces.forEach(refreshList)
-        setNotice(text) // 목록을 다시 읽으면 알림 줄이 지워지므로 그 뒤에 적는다
-      })
-    // 목록(state.lists)이 바뀔 때만 다시 본다
+    ids.forEach((id) => attempted.current.add(id))
+    Promise.allSettled(ids.map((id) => window.wwg.archiveSession(id))).then((results) => {
+      const { saved, failed, error } = archiveResult(results)
+      if (saved) latest.current.workspaces.forEach(refreshList)
+      setNotice(failed ? `자동 보관 ${saved}개 성공, ${failed}개 실패. ${error}` : `오래 쓰지 않은 세션 ${saved}개를 보관함으로 옮겼습니다.`)
+    })
   }, [state.lists, multi.archiveDays, pins, refreshList])
+
   // 왼쪽 목록과 설정 화면이 같이 쓴다
   const addWorkspace = () => run(window.wwg.addWorkspace().then(setWorkspaces))
   const removeWorkspace = (dir: string) => run(window.wwg.removeWorkspace(dir).then(setWorkspaces))
@@ -196,6 +223,7 @@ export function App() {
         multi={multi}
         usage={usage}
         onOpen={open}
+        newSession={{ target, onPick: setPicked, onWorktree: setWorktree }}
         onFind={() => setShowPalette(true)}
         onManage={(sessionId, title) => setManaging({ sessionId, title })}
         pins={pins}
@@ -209,8 +237,8 @@ export function App() {
         onAddWorkspace={addWorkspace}
         onRemoveWorkspace={removeWorkspace}
       />
-      {!view && <Home state={state} onOpen={(dir, sessionId) => open(dir, sessionId, undefined, sessionId === null ? newOptions : undefined)} onSelect={select} onAddWorkspace={addWorkspace} />}
-      {view && <Chat view={view} title={titleOf(state, view)} seed={seed?.key === view.key ? seed.text : ''} findAt={findAt} onCloseFind={() => setFindAt(0)} list={listOpen} onToggleList={toggleList} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />}
+      {!view && <Home state={state} onOpen={open} options={multi.worktree ? { worktree: true } : undefined} onSelect={select} onAddWorkspace={addWorkspace} />}
+      {view && <Chat view={view} opening={state.opening} title={titleOf(state, view)} findAt={findAt} onCloseFind={() => setFindAt(0)} list={listOpen} onToggleList={toggleList} rail={rail} onToggleRail={toggleRail} onRewind={rewind} onFork={fork} />}
       <aside className="rail" aria-label="세션 요약" hidden={!rail}>
         {/* 세션을 바꾸면 모델 목록과 오류 표시를 새로 시작한다 */}
         <Rail key={view?.key ?? ''} view={view} providers={providers.providers} agents={agents} mode={railMode} onMode={setRailMode} onNotice={setNotice} />
@@ -222,9 +250,14 @@ export function App() {
         <Settings
           start={settingsAt === 'last' ? undefined : settingsAt}
           multi={multi}
-          onMulti={(next) => {
-            setMulti(next)
-            run(window.wwg.setMultiSettings(next))
+          savingMulti={savingMulti}
+          archivePreview={(days) => archivePreview(state, pins, days, Date.now(), attempted.current)}
+          onMulti={(next, ids) => {
+            setSavingMulti(true)
+            run(window.wwg.setMultiSettings(next).then((saved) => {
+              confirmed.current = ids
+              setMulti(saved)
+            }).finally(() => setSavingMulti(false)))
           }}
           look={look}
           onLook={changeLook}

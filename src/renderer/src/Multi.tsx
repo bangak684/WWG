@@ -1,13 +1,17 @@
+import { useState } from 'react'
+import type { SessionMeta } from '../../shared/types'
+import { needsArchiveConfirmation } from './store'
 import { ARCHIVE_DAYS } from '../../shared/archive'
 import { ARCHIVE_STEPS, type MultiSettings, type NotifyLevel } from '../../shared/multi'
 
-// 세션 여러 개를 함께 돌릴 때의 설정. 고르면 바로 적용한다
-export function MultiSettingsForm({ settings, onChange }: { settings: MultiSettings; onChange: (next: MultiSettings) => void }) {
+export function MultiSettingsForm({ settings, saving, preview, onChange }: { settings: MultiSettings; saving: boolean; preview: (days: number) => SessionMeta[] | null; onChange: (next: MultiSettings, confirmed?: Set<string>) => void }) {
+  const [days, setDays] = useState<number | null>(null)
+  const targets = days === null ? null : preview(days)
   const set = (patch: Partial<MultiSettings>) => onChange({ ...settings, ...patch })
   return (
     <>
-      <p className="none">세션 여러 개를 함께 돌릴 때 쓰는 설정입니다. 고르면 바로 적용됩니다.</p>
-      <div className="provider-form">
+      <p className="none">세션 여러 개를 함께 돌릴 때 쓰는 설정입니다.</p>
+      <fieldset className="provider-form multi-form" disabled={saving}>
         <label>
           <span>알림</span>
           <select value={settings.notify} onChange={(e) => set({ notify: e.target.value as NotifyLevel })}>
@@ -29,7 +33,14 @@ export function MultiSettingsForm({ settings, onChange }: { settings: MultiSetti
         <small>세션마다 새 브랜치의 git 워크트리를 만들어, 같은 폴더에서 여러 세션을 돌려도 파일이 겹치지 않습니다. 폴더의 "워크트리" 칸으로 그때그때 바꿀 수 있고, git 저장소가 아닌 폴더에서는 칸을 꺼야 열립니다.</small>
         <label>
           <span>쓰지 않는 세션 자동 보관</span>
-          <select value={settings.archiveDays ?? ''} onChange={(e) => set({ archiveDays: e.target.value ? Number(e.target.value) : null })}>
+          <select value={days ?? settings.archiveDays ?? ''} onChange={(e) => {
+            const next = e.target.value ? Number(e.target.value) : null
+            if (needsArchiveConfirmation(settings.archiveDays, next)) setDays(next)
+            else {
+              setDays(null)
+              if (next !== settings.archiveDays) set({ archiveDays: next })
+            }
+          }}>
             <option value="">끄기</option>
             {/* 전에 다른 값으로 저장해 둔 것도 그대로 보여 준다 */}
             {settings.archiveDays !== null && !ARCHIVE_STEPS.includes(settings.archiveDays) && <option value={settings.archiveDays}>{settings.archiveDays}일</option>}
@@ -37,7 +48,27 @@ export function MultiSettingsForm({ settings, onChange }: { settings: MultiSetti
           </select>
           <small>이만큼 쓰지 않은 세션을 보관함으로 옮깁니다. 보관한 세션은 {ARCHIVE_DAYS}일 뒤 기록까지 지워지니, 남길 세션은 고정해 두세요. 고정한 세션과 열려 있는 세션은 옮기지 않습니다. 터미널의 Claude Code에서 만든 세션도 등록한 폴더의 것이면 함께 옮깁니다.</small>
         </label>
-      </div>
+        {days !== null && (
+          <section className="card" aria-label="자동 보관 확인">
+            <h2 aria-live="polite">{targets ? `오래된 세션 ${targets.length}개를 보관합니다` : '세션 목록을 불러와야 대상 수를 확인할 수 있습니다.'}</h2>
+            <span>{days}일 넘게 쓰지 않은 세션이 대상입니다. 보관한 기록은 {ARCHIVE_DAYS}일 뒤 영구 삭제됩니다.</span>
+            {targets && targets.length > 0 && (
+              <details>
+                <summary>대상 보기</summary>
+                <ul className="archive-targets">{targets.map((m) => <li key={m.sessionId}>{m.title} · {m.dir}</li>)}</ul>
+              </details>
+            )}
+            <div className="provider-actions">
+              <button className="button" onClick={() => setDays(null)}>취소</button>
+              <button className="button button-primary" disabled={!targets} onClick={() => {
+                if (!targets) return
+                onChange({ ...settings, archiveDays: days }, new Set(targets.map((m) => m.sessionId)))
+                setDays(null)
+              }}>자동 보관 시작</button>
+            </div>
+          </section>
+        )}
+      </fieldset>
     </>
   )
 }

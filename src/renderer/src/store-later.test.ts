@@ -1,16 +1,17 @@
 import { expect, test } from 'vitest'
 import type { SessionView } from '../../shared/types'
-import { ago, attention, initialState, pinnedRows, recentRows, reducer, rowsFor, sortRows, staleSessions, stepRow, titleOf, visibleRows, type AppState } from './store'
+import { needsArchiveConfirmation, archivePreview, archiveResult, newSessionTarget, openId, ago, attention, initialState, pinnedRows, recentRows, reducer, rowsFor, sortRows, staleSessions, stepRow, titleOf, visibleRows, type AppState } from './store'
 import { toRepeat } from './Schedules'
 
 const view = (over: Partial<SessionView>): SessionView => ({
   key: 'k', sessionId: null, agent: 'claude', dir: '/a', title: '새 세션', state: 'idle', entries: [], streamingText: '',
   summary: { goal: null, todos: [], todoDone: 0, todoTotal: 0 }, tasks: [], pending: [], git: null, provider: null, model: null, permissionMode: null, contextPercent: null, usage: null, allowRules: [], ...over,
 })
+const selectedView = (s: AppState, v: SessionView) => reducer(reducer(s, { type: 'opened', view: v }), { type: 'select', key: v.key })
 const WT = { path: '/wt/1', branch: 'wwg/1' }
 
 test('예약이 연 세션은 목록에 들어가지만 선택을 바꾸지 않는다', () => {
-  const s1 = reducer(initialState, { type: 'opened', view: view({ key: 'mine' }) })
+  const s1 = selectedView(initialState, view({ key: 'mine' }))
   const s2 = reducer(s1, { type: 'event', event: { type: 'opened', view: view({ key: 'sched' }) } })
   expect(s2.selected).toBe('mine')
   expect(Object.keys(s2.views)).toEqual(['mine', 'sched'])
@@ -19,7 +20,7 @@ test('예약이 연 세션은 목록에 들어가지만 선택을 바꾸지 않�
 })
 
 test('사라진 세션은 빼고, 보던 세션이면 선택을 비운다', () => {
-  const s = reducer(initialState, { type: 'opened', view: view({ key: 'wt' }) })
+  const s = selectedView(initialState, view({ key: 'wt' }))
   const next = reducer(s, { type: 'event', event: { type: 'gone', key: 'wt' } })
   expect(next.views).toEqual({})
   expect(next.selected).toBeNull()
@@ -50,7 +51,7 @@ test('입력칸을 반복 값으로 바꾼다', () => {
 const patchState = (s: AppState, key: string, state: SessionView['state']) => reducer(s, { type: 'event', event: { type: 'patch', key, patch: { state } } })
 
 test('보고 있지 않은 세션이 차례를 마치면 안 읽음으로 남고, 고르면 지워진다', () => {
-  let s = [view({ key: 'a', state: 'running' }), view({ key: 'b', state: 'running' })].reduce((st, v) => reducer(st, { type: 'opened', view: v }), initialState)
+  let s = [view({ key: 'a', state: 'running' }), view({ key: 'b', state: 'running' })].reduce(selectedView, initialState)
   expect(s.selected).toBe('b')
   s = patchState(s, 'a', 'idle')
   s = patchState(s, 'b', 'idle') // 보고 있던 세션은 안 읽음이 아니다
@@ -61,7 +62,7 @@ test('보고 있지 않은 세션이 차례를 마치면 안 읽음으로 남고
 })
 
 test('오류로 끝나도 안 읽음이고, 쉬던 세션의 다른 패치나 승인 대기는 안 읽음이 아니다', () => {
-  let s = [view({ key: 'a', state: 'running' }), view({ key: 'c', state: 'idle' }), view({ key: 'b' })].reduce((st, v) => reducer(st, { type: 'opened', view: v }), initialState)
+  let s = [view({ key: 'a', state: 'running' }), view({ key: 'c', state: 'idle' }), view({ key: 'b' })].reduce(selectedView, initialState)
   s = patchState(s, 'c', 'idle')
   s = patchState(s, 'a', 'requires_action') // 승인 대기는 이미 따로 표시한다
   expect(s.unread).toEqual({})
@@ -137,7 +138,7 @@ function twoFolders(): AppState {
   let s = reducer(initialState, { type: 'workspaces', dirs: ['/a', '/b'] })
   s = reducer(s, { type: 'list', dir: '/a', sessions: [meta('s1', '가', 20), meta('s2', '나', 10)] })
   s = reducer(s, { type: 'list', dir: '/b', sessions: [{ ...meta('s3', '다', 30), dir: '/b' }] })
-  return reducer(s, { type: 'opened', view: view({ key: 'k2', sessionId: 's2' }) })
+  return selectedView(s, view({ key: 'k2', sessionId: 's2' }))
 }
 
 test('시작 화면의 최근 세션은 모든 폴더에서 최근 순으로 몇 개만 고른다', () => {
@@ -162,4 +163,60 @@ test('다음·이전 세션으로 옮기고, 끝에서는 반대쪽 끝으로 �
   expect(stepRow(rows, null, 1)?.row.title).toBe('가')
   expect(stepRow(rows, null, -1)?.row.title).toBe('다')
   expect(stepRow([], null, 1)).toBeNull()
+})
+
+test('자동 보관을 켜거나 기간을 줄일 때만 확인한다', () => {
+  expect(needsArchiveConfirmation(null, 30)).toBe(true)
+  expect(needsArchiveConfirmation(30, 7)).toBe(true)
+  expect(needsArchiveConfirmation(7, 7)).toBe(false)
+  expect(needsArchiveConfirmation(7, 14)).toBe(false)
+  expect(needsArchiveConfirmation(7, null)).toBe(false)
+})
+
+test('자동 보관 미리 보기와 실행은 여는 중·열림·고정·이미 시도한 세션을 뺀다', () => {
+  const now = 10 * 86_400_000
+  let s = twoFolders()
+  const attempted = new Set<string>()
+  expect(archivePreview({ ...s, lists: {} }, [], 7, now, attempted)).toBeNull()
+  expect(archivePreview(s, [], 7, now, attempted)?.map((m) => m.title)).toEqual(['가', '다'])
+  s = reducer(s, { type: 'opening', id: openId('/a', 's1') })
+  expect(staleSessions(s, ['s3'], 7, now, attempted)).toEqual([])
+  attempted.add('s3')
+  expect(staleSessions(s, [], 7, now, attempted)).toEqual([])
+  expect(archivePreview(s, [], 7, now, attempted)).toEqual([])
+})
+
+test('자동 보관은 일부 실패를 따로 세고 전부 실패하면 목록을 다시 읽지 않는다', () => {
+  const ok = { status: 'fulfilled' as const, value: undefined }
+  const failed = { status: 'rejected' as const, reason: new Error('사용 중') }
+  expect(archiveResult([ok, failed])).toEqual({ saved: 1, failed: 1, error: '사용 중' })
+  expect(archiveResult([failed])).toMatchObject({ saved: 0, failed: 1 })
+  expect(archiveResult([ok])).toMatchObject({ saved: 1, failed: 0 })
+})
+
+test('새 세션은 고른 폴더와 워크트리 값을 쓰고 사라진 폴더는 건너뛴다', () => {
+  const s = twoFolders()
+  expect(newSessionTarget(s, '/b', true)).toEqual({ dir: '/b', options: { worktree: true } })
+  expect(newSessionTarget(s, '/없음', false)).toEqual({ dir: '/a', options: undefined })
+  expect(newSessionTarget({ ...s, workspaces: ['/b'] }, null, false)?.dir).toBe('/b')
+  const wt = view({ key: 'wt', dir: '/wt', workspace: '/b' })
+  expect(newSessionTarget({ ...s, views: { wt }, selected: 'wt' }, null, true)?.dir).toBe('/b')
+  expect(newSessionTarget(initialState, null, true)).toBeNull()
+})
+
+test('같은 기록이 두 폴더에 보여도 보관은 한 번만 하고 다른 폴더에서 열었으면 제외한다', () => {
+  const now = 10 * 86_400_000
+  const s = twoFolders()
+  s.lists['/b'] = [...s.lists['/a']]
+  expect(staleSessions(s, [], 7, now)).toEqual(['s1'])
+  expect(archivePreview(s, [], 7, now, new Set())?.map((m) => m.sessionId)).toEqual(['s1'])
+})
+
+test('설정 저장 직후에는 확인한 대상 가운데 여전히 보관할 수 있는 기록만 옮긴다', () => {
+  const now = 10 * 86_400_000
+  const s = twoFolders()
+  const confirmed = new Set(['s1', 's2'])
+  expect(staleSessions(s, [], 7, now, new Set(), confirmed)).toEqual(['s1'])
+  expect(staleSessions(s, ['s1'], 7, now, new Set(), confirmed)).toEqual([])
+  expect(staleSessions(s, [], 7, now, new Set(), new Set())).toEqual([])
 })

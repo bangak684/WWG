@@ -1,10 +1,19 @@
+import type { PendingRequest } from '../../shared/types'
 import { rowsFor, type AppState, type Row } from './store'
 
 export type Shortcut = { type: 'find' } | { type: 'new' } | { type: 'jump'; index: number } | { type: 'interrupt' } | { type: 'approve' } | { type: 'deny' } | { type: 'settings' } | { type: 'list' } | { type: 'rail' } | { type: 'search' } | { type: 'step'; delta: 1 | -1 }
 
+type KeyInput = { code: string; metaKey: boolean; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; defaultPrevented?: boolean; isComposing?: boolean; repeat?: boolean }
+
+export function repeatedPermissionKey(e: KeyInput): boolean {
+  if (!e.repeat || !e.metaKey || e.ctrlKey || e.altKey || e.isComposing || e.defaultPrevented) return false
+  return e.shiftKey ? e.code === 'Backspace' : e.code === 'Enter'
+}
+
 // 글쇠 자리(code)로 읽는다. 한글 입력 상태에서는 key가 'ㅏ'처럼 나와서 글자로는 맞출 수 없다
-export function shortcutOf(e: { code: string; metaKey: boolean; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }): Shortcut | null {
-  if (!e.metaKey || e.ctrlKey) return null
+export function shortcutOf(e: KeyInput): Shortcut | null {
+  if (!e.metaKey || e.ctrlKey || e.defaultPrevented || e.isComposing) return null
+  if (repeatedPermissionKey(e)) return null
   if (e.altKey) return e.shiftKey ? null : e.code === 'ArrowDown' ? { type: 'step', delta: 1 } : e.code === 'ArrowUp' ? { type: 'step', delta: -1 } : null
   if (e.shiftKey) return e.code === 'Backspace' ? { type: 'deny' } : e.code === 'KeyB' ? { type: 'rail' } : null
   const digit = /^Digit([1-9])$/.exec(e.code)
@@ -27,6 +36,13 @@ export function shortcutOf(e: { code: string; metaKey: boolean; shiftKey: boolea
     default:
       return null
   }
+}
+
+export function permissionTarget(pending: PendingRequest[], focused?: string) {
+  const permissions = pending.filter((p) => p.kind === 'permission')
+  if (!permissions.length) return null
+  const current = permissions.find((p) => p.id === focused)
+  return { id: (current ?? permissions[0]).id, focus: !current && permissions.length > 1 }
 }
 
 // 화면에 보여 주는 단축키 안내. 앞의 넷은 빈 화면에도 나온다

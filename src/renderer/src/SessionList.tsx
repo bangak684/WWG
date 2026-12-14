@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { MultiSettings } from '../../shared/multi'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
 import { formatCost, formatTokens, type Usage } from '../../shared/usage'
 import { CLAUDE, type AgentChoice, type OpenOptions, type Schedule, type SessionState } from '../../shared/types'
 import { FolderSchedules } from './Schedules'
 import { Gear } from './Settings'
-import { ago, attention, LIST_PAGE, pinnedRows, rowsFor, SORTS, sortRows, workspaceOf, type AppState, type Found, type Row, type Sort } from './store'
+import { ago, attention, LIST_PAGE, pinnedRows, rowsFor, SORTS, sortRows, openId, type newSessionTarget, type AppState, type Found, type Row, type Sort } from './store'
 
 export const STATE_LABEL: Record<SessionState, string> = { running: '실행 중', requires_action: '응답 대기', idle: '대기', error: '오류' }
 
@@ -28,12 +28,17 @@ type Handlers = {
   run: (work: Promise<unknown>) => void
 }
 
+export function OpenError({ error, retry }: { error: string; retry: () => void }) {
+  return <div className="notice open-error" role="alert">{error} <button className="button" onClick={retry}>다시 시도</button></div>
+}
+
 // 세션 한 줄. folder는 고정한 세션처럼 폴더 밖에 모아 보일 때 붙이는 폴더 이름이다
 function RowLine({ dir, row, selected, agents, folder, onOpen, onSelect, onManage }: { dir: string; row: Row; selected: string | null; agents: AgentChoice[]; folder?: string } & Pick<Handlers, 'onOpen' | 'onSelect' | 'onManage'>) {
   return (
     <li className="row-line">
       <button
         className="row"
+        disabled={row.opening === true}
         aria-current={row.key !== null && row.key === selected ? 'true' : undefined}
         title={row.title}
         onClick={() => (row.key ? onSelect(row.key) : onOpen(dir, row.sessionId))}
@@ -45,14 +50,16 @@ function RowLine({ dir, row, selected, agents, folder, onOpen, onSelect, onManag
       >
         <StateDot state={row.state} />
         <span className="row-title">{row.title}</span>
+        {row.opening === true && <span className="row-time" role="status">여는 중…</span>}
         {row.unread && <span className="unread" role="img" aria-label="새 결과" title="보지 않은 새 결과가 있습니다" />}
-        {folder && <span className="row-agent">{folder}</span>}
-        {row.agent !== CLAUDE && <span className="row-agent">{agents.find((a) => a.id === row.agent)?.name ?? row.agent}</span>}
+        {row.opening !== true && folder && <span className="row-agent">{folder}</span>}
+        {row.opening !== true && row.agent !== CLAUDE && <span className="row-agent">{agents.find((a) => a.id === row.agent)?.name ?? row.agent}</span>}
         {row.worktree && <span className="row-agent" title={`워크트리 ${row.worktree}`}>⑂</span>}
         {row.needsAnswer && <span className="badge">승인</span>}
         {/* 쉬고 있는 세션에만 마지막 활동을 적는다. 도는 세션은 점이 알려 준다 */}
-        {!folder && row.state === 'idle' && row.lastModified !== undefined && <span className="row-time">{ago(row.lastModified, Date.now())}</span>}
+        {row.opening !== true && !folder && row.state === 'idle' && row.lastModified !== undefined && <span className="row-time">{ago(row.lastModified, Date.now())}</span>}
       </button>
+      {typeof row.opening === 'string' && <OpenError error={row.opening} retry={() => onOpen(dir, row.sessionId)} />}
       {/* 아직 기록이 없는 새 세션은 바꾸거나 지울 것이 없다 */}
       {row.sessionId && <button className="icon-button row-more" aria-label={`${row.title} 관리`} title="이름 바꾸기, 고정, 보관, 삭제" onClick={() => onManage(row.sessionId!, row.title)}>⋯</button>}
     </li>
@@ -107,41 +114,44 @@ function Folder({ dir, rows, open, selected, agents, providers, schedules, onOpe
 }
 
 // 목록 아래에 늘 붙어 있는 새 세션 줄. 지금 보는 세션의 폴더에서 열고, 폴더가 여럿이면 고를 수 있다
-function NewSession({ state, agents, worktreeDefault, onOpen }: { state: AppState; agents: AgentChoice[]; worktreeDefault: boolean } & Pick<Handlers, 'onOpen'>) {
-  const [worktree, setWorktree] = useState(worktreeDefault)
-  const [picked, setPicked] = useState<string | null>(null)
-  // 다른 세션을 고르면 다시 그 세션의 폴더를 따라간다
-  useEffect(() => setPicked(null), [state.selected])
-  const current = state.selected ? state.views[state.selected] : undefined
-  const here = current && state.workspaces.includes(workspaceOf(current)) ? workspaceOf(current) : state.workspaces[0]
-  const dir = picked && state.workspaces.includes(picked) ? picked : here
-  if (!dir) return null
+type NewSessionProps = { target: ReturnType<typeof newSessionTarget>; onPick: (dir: string) => void; onWorktree: (worktree: boolean) => void }
+
+function NewSession({ state, agents, target, onPick, onWorktree, onOpen }: { state: AppState; agents: AgentChoice[] } & NewSessionProps & Pick<Handlers, 'onOpen'>) {
+  if (!target) return null
+  const { dir, options } = target
+  const status = (agent?: string) => state.opening[openId(dir, null, agent, options)]
+  const start = (agent?: string) => onOpen(dir, null, agent, options)
   const name = (d: string) => d.split('/').filter(Boolean).at(-1) ?? d
-  const options = worktree ? { worktree: true } : undefined
   const others = agents.filter((a) => a.id !== CLAUDE)
   return (
     <>
       {state.workspaces.length > 1 && (
         <label className="list-sort">
           새 세션 폴더
-          <select value={dir} title={dir} onChange={(e) => setPicked(e.target.value)}>
+          <select value={dir} title={dir} onChange={(e) => onPick(e.target.value)}>
             {state.workspaces.map((d) => <option key={d} value={d}>{name(d)}</option>)}
           </select>
         </label>
       )}
       <div className="new-session">
-        <button className="quiet" title={`${dir}에서 새 세션 (⌘N)`} onClick={() => onOpen(dir, null, undefined, options)}>+ 새 세션</button>
+        <button className="quiet" title={`${dir}에서 새 세션 (⌘N)`} disabled={status() === true} onClick={() => start()}>{status() === true ? '여는 중…' : '+ 새 세션'}</button>
         {others.length > 0 && (
           // 고르면 바로 그 에이전트로 새 세션을 연다. 값은 늘 빈 칸으로 돌아온다
-          <select className="quiet" aria-label={`${name(dir)}에서 다른 CLI로 새 세션`} value="" onChange={(e) => e.target.value && onOpen(dir, null, e.target.value, options)}>
+          <select className="quiet" aria-label={`${name(dir)}에서 다른 CLI로 새 세션`} value="" onChange={(e) => e.target.value && start(e.target.value)}>
             <option value="">다른 CLI</option>
-            {others.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            {others.map((a) => <option key={a.id} value={a.id} disabled={status(a.id) === true}>{a.name}</option>)}
           </select>
         )}
         <label className="worktree-toggle" title="새 세션을 새 브랜치의 git 워크트리에서 연다. 같은 폴더의 다른 세션과 파일이 겹치지 않는다">
-          <input type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} />워크트리
+          <input type="checkbox" checked={!!options?.worktree} onChange={(e) => onWorktree(e.target.checked)} />워크트리
         </label>
       </div>
+      {[{ id: undefined, name: 'Claude Code' }, ...others].map((agent) => {
+        const result = status(agent.id)
+        if (typeof result === 'string') return <OpenError key={agent.id ?? CLAUDE} error={`${agent.name} · ${result}`} retry={() => start(agent.id)} />
+        if (result && agent.id) return <div key={agent.id} className="hint" role="status">{agent.name} 여는 중…</div>
+        return null
+      })}
     </>
   )
 }
@@ -158,7 +168,7 @@ export const LIST_MIN = 200
 export const LIST_MAX = 400
 const clampWidth = (w: number) => Math.round(Math.min(LIST_MAX, Math.max(LIST_MIN, w)))
 
-export function SessionList({ state, notice, agents, providers, pins, closed, sort, multi, usage, width, onWidth, hidden, ...handlers }: { state: AppState; notice: string | null; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; onWidth: (width: number) => void; hidden: boolean } & Handlers) {
+export function SessionList({ state, notice, agents, providers, pins, closed, sort, multi, usage, width, onWidth, hidden, newSession, ...handlers }: { state: AppState; notice: string | null; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; onWidth: (width: number) => void; hidden: boolean; newSession: NewSessionProps } & Handlers) {
   const { waiting, working } = multi.groups ? attention(state) : { waiting: [], working: [] }
   const group = { selected: state.selected, agents, onOpen: handlers.onOpen, onSelect: handlers.onSelect, onManage: handlers.onManage }
   return (
@@ -188,7 +198,7 @@ export function SessionList({ state, notice, agents, providers, pins, closed, so
       {/* 사용량은 합계만 여기 두고, 누르면 설정의 사용량 표가 열린다. 나머지는 모두 설정 화면에 있다 */}
       <div className="list-foot">
         {/* 새 세션과 폴더 추가는 목록을 얼마나 내렸든 늘 여기 있다 */}
-        <NewSession key={String(multi.worktree)} state={state} agents={agents} worktreeDefault={multi.worktree} onOpen={handlers.onOpen} />
+        <NewSession state={state} agents={agents} {...newSession} onOpen={handlers.onOpen} />
         <button className="quiet foot-add" onClick={handlers.onAddWorkspace}>+ 폴더 추가</button>
         <button className="quiet" title={usage ? `오늘 ${formatTokens(usage.today.inputTokens + usage.today.outputTokens)} 토큰 · 이번 달 ${formatTokens(usage.month.inputTokens + usage.month.outputTokens)} 토큰 (추정)` : '폴더별, 프로바이더별 사용량'} onClick={handlers.onShowUsage}>
           <Bars />사용량

@@ -1,12 +1,13 @@
-import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { imageProblem, type ImageInput } from '../../shared/attachments'
+import { imageProblem } from '../../shared/attachments'
 import { CLAUDE, type Entry, type SessionView } from '../../shared/types'
-import { clip, elapsed, errorText, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary } from './chatLogic'
+import { editDraft, draftAfterSend, initialDraft, type Draft, clip, elapsed, errorText, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary } from './chatLogic'
 import { FindBar } from './Find'
 import { RequestCard } from './RequestCard'
-import { STATE_LABEL, StateDot } from './SessionList'
+import { OpenError, STATE_LABEL, StateDot } from './SessionList'
+import { forkId, type AppState } from './store'
 
 const PAGE = 200 // 한 번에 그리는 대화 항목 수. 아주 긴 세션을 열어도 화면이 멈추지 않게 한다
 const DETAIL_LIMIT = 20_000
@@ -66,11 +67,12 @@ function ToolEntry({ entry }: { entry: Extract<Entry, { kind: 'tool' }> }) {
 }
 
 // 사용자 글에서 할 수 있는 일. 없으면 단추를 그리지 않는다(다른 에이전트의 세션, 아직 기록이 없는 세션)
-type Rewinds = { files: (entryId: string) => void; fork: (entryId: string) => void }
+type Rewinds = { status: (entryId: string) => true | string | undefined; files: (entryId: string) => void; fork: (entryId: string) => void }
 
 const EntryView = memo(function EntryView({ entry, rewinds }: { entry: Entry; rewinds?: Rewinds }) {
   switch (entry.kind) {
-    case 'user':
+    case 'user': {
+      const status = rewinds?.status(entry.id)
       return (
         <div className="msg msg-user">
           {entry.text}
@@ -78,11 +80,14 @@ const EntryView = memo(function EntryView({ entry, rewinds }: { entry: Entry; re
           {rewinds && (
             <span className="msg-actions">
               <button className="quiet" title="이 글을 보내기 전의 파일 상태로 되돌린다. 대화는 그대로 둔다" onClick={() => rewinds.files(entry.id)}>파일 되돌리기</button>
-              <button className="quiet" title="이 글 앞까지의 대화로 새 세션을 열고, 이 글을 입력창에 채운다" onClick={() => rewinds.fork(entry.id)}>여기서 갈라내기</button>
+              <button className="quiet" disabled={status === true} title="이 글 앞까지의 대화로 새 세션을 열고, 이 글을 입력창에 채운다" onClick={() => rewinds.fork(entry.id)}>여기서 갈라내기</button>
             </span>
           )}
+          {status === true && <div className="hint" role="status">여는 중…</div>}
+          {typeof status === 'string' && <OpenError error={status} retry={() => rewinds?.fork(entry.id)} />}
         </div>
       )
+    }
     case 'assistant':
       return (
         <div className="answer">
@@ -169,11 +174,24 @@ function Thread({ view, rewinds }: { view: SessionView; rewinds?: Rewinds }) {
   )
 }
 
-type Attached = ImageInput & { id: number; name: string }
+// 전송이 끝날 때 이미 다른 세션을 보고 있거나 입력창이 다시 만들어졌을 수 있다.
+// shortcut: 초안과 첨부는 앱을 끄면 사라진다, 재시작 뒤 복원이 필요해지면 파일에 저장한다
+const drafts = new Map<string, Draft>()
+const emptyDraft = initialDraft(undefined, '')
+let nextId = 0
+const listeners = new Set<() => void>()
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+function saveDraft(key: string, draft: Draft) {
+  drafts.set(key, draft)
+  listeners.forEach((listener) => listener())
+}
 
-// 세션마다 쓰던 글. 다른 세션을 보고 와도 남는다.
-// shortcut: 앱을 끄면 사라지고 붙인 이미지는 남기지 않는다, 그게 불편해지면 파일에 저장한다
-const drafts = new Map<string, string>()
+export function seedDraft(key: string, text: string) {
+  saveDraft(key, initialDraft(drafts.get(key), text))
+}
 
 // 파일을 base64로 읽는다. data URL의 머리말은 뗀다
 const readBase64 = (file: File) =>
@@ -184,23 +202,18 @@ const readBase64 = (file: File) =>
     reader.readAsDataURL(file)
   })
 
-function Composer({ view, seed }: { view: SessionView; seed: string }) {
-  const [text, setText] = useState(seed || (drafts.get(view.key) ?? ''))
-  useEffect(() => {
-    if (text) drafts.set(view.key, text)
-    else drafts.delete(view.key)
-  }, [text, view.key])
-  const [images, setImages] = useState<Attached[]>([])
-  const [error, setError] = useState<string | null>(null)
-  const busy = useRef(false)
-  const nextId = useRef(0)
+function Composer({ view }: { view: SessionView }) {
+  const current = () => drafts.get(view.key) ?? emptyDraft
+  const { text, images, sending, error } = useSyncExternalStore(subscribe, current)
+  const update = (patch: Partial<Draft>) => saveDraft(view.key, { ...current(), ...patch })
+  const setText = (text: string) => saveDraft(view.key, editDraft(current(), text))
+  const setError = (error: string | null) => update({ error })
   const picker = useRef<HTMLInputElement>(null)
   const active = view.state === 'running' || view.state === 'requires_action'
 
   // 이미지는 메시지에 붙이고, 그 밖의 파일은 경로를 글에 넣는다(에이전트가 그 경로를 읽는다)
   const attach = async (files: File[]) => {
     setError(null)
-    let count = images.length
     const paths: string[] = []
     for (const file of files) {
       if (!file.type.startsWith('image/')) {
@@ -208,37 +221,33 @@ function Composer({ view, seed }: { view: SessionView; seed: string }) {
         if (path) paths.push(path)
         continue
       }
-      const problem = view.agent !== CLAUDE ? '이미지는 Claude 세션에서만 보낼 수 있습니다.' : imageProblem(file, count)
+      const problem = view.agent !== CLAUDE ? '이미지는 Claude 세션에서만 보낼 수 있습니다.' : imageProblem(file, current().images.length)
       if (problem) {
         setError(problem)
         continue
       }
-      count++
       try {
         const data = await readBase64(file)
-        setImages((list) => [...list, { id: nextId.current++, name: file.name || '이미지', mediaType: file.type, data }])
+        const problem = imageProblem(file, current().images.length)
+        if (problem) setError(problem)
+        else update({ images: [...current().images, { id: nextId++, name: file.name || '이미지', mediaType: file.type, data }] })
       } catch (err) {
         setError(errorText(err))
       }
     }
-    if (paths.length) setText((t) => [t.trimEnd(), ...paths].filter(Boolean).join(' ') + ' ')
+    if (paths.length) setText([current().text.trimEnd(), ...paths].filter(Boolean).join(' ') + ' ')
   }
 
   const submit = async () => {
-    if ((!text.trim() && !images.length) || busy.current) return
-    busy.current = true
-    setError(null)
+    const draft = current()
+    if ((!draft.text.trim() && !draft.images.length) || draft.sending) return
+    update({ sending: true, error: null })
     try {
-      const sent = images.length ? await window.wwg.send(view.key, text, images.map(({ mediaType, data }) => ({ mediaType, data }))) : await window.wwg.send(view.key, text)
-      // 확인 창에서 취소하면 쓴 글과 붙인 이미지를 남긴다
-      if (sent) {
-        setText('')
-        setImages([])
-      }
+      const payload = draft.images.map(({ mediaType, data }) => ({ mediaType, data }))
+      const sent = payload.length ? await window.wwg.send(view.key, draft.text, payload) : await window.wwg.send(view.key, draft.text)
+      saveDraft(view.key, draftAfterSend(current(), draft, sent))
     } catch (err) {
-      setError(errorText(err))
-    } finally {
-      busy.current = false
+      saveDraft(view.key, draftAfterSend(current(), draft, false, errorText(err)))
     }
   }
 
@@ -264,7 +273,7 @@ function Composer({ view, seed }: { view: SessionView; seed: string }) {
           {images.map((img) => (
             <li key={img.id}>
               <img src={`data:${img.mediaType};base64,${img.data}`} alt={img.name} />
-              <button type="button" className="icon-button" aria-label={`${img.name} 빼기`} onClick={() => setImages((list) => list.filter((i) => i !== img))}>×</button>
+              <button type="button" className="icon-button" aria-label={`${img.name} 빼기`} onClick={() => update({ images: current().images.filter((i) => i !== img) })}>×</button>
             </li>
           ))}
         </ul>
@@ -304,7 +313,7 @@ function Composer({ view, seed }: { view: SessionView; seed: string }) {
               setText(last)
               return
             }
-            if (!shouldSend(e.nativeEvent)) return
+            if (!shouldSend(e.nativeEvent, view.pending.some((p) => p.kind === 'permission'))) return
             e.preventDefault()
             void submit()
           }}
@@ -314,7 +323,7 @@ function Composer({ view, seed }: { view: SessionView; seed: string }) {
             중단<kbd>⌘.</kbd>
           </button>
         )}
-        <button type="submit" className="button button-primary" disabled={!text.trim() && !images.length}>보내기</button>
+        <button type="submit" className="button button-primary" disabled={sending || (!text.trim() && !images.length)}>{sending ? '전송 중…' : '보내기'}</button>
       </div>
     </form>
   )
@@ -330,11 +339,11 @@ function Elapsed({ since }: { since: number }) {
   return <span className="chat-elapsed">{elapsed(now - since)}</span>
 }
 
-// seed: 갈라낸 세션의 입력창에 처음 채울 글. findAt: ⌘F를 누른 때(0이면 찾기 줄을 닫는다). onRewind, onFork는 App이 만들어 둔 것이라 바뀌지 않는다
-export function Chat({ view, title, seed, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork }: { view: SessionView; title: string; seed: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
+// findAt: ⌘F를 누른 때(0이면 찾기 줄을 닫는다). onRewind, onFork는 App이 만들어 둔 것이라 바뀌지 않는다
+export function Chat({ view, opening, title, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork }: { view: SessionView; opening: AppState['opening']; title: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
   const key = view.key
   const can = view.agent === CLAUDE && view.sessionId !== null
-  const rewinds = useMemo(() => (key && can ? { files: (id: string) => onRewind(key, id), fork: (id: string) => onFork(key, id) } : undefined), [key, can, onRewind, onFork])
+  const rewinds = useMemo(() => (key && can ? { status: (id: string) => opening[forkId(key, id)], files: (id: string) => onRewind(key, id), fork: (id: string) => onFork(key, id) } : undefined), [key, can, opening, onRewind, onFork])
   return (
     <main className="chat">
       <header className="chat-head">
@@ -363,9 +372,8 @@ export function Chat({ view, title, seed, findAt, onCloseFind, list, onToggleLis
         </button>
       </header>
       {findAt > 0 && <FindBar key={`find:${view.key}`} at={findAt} version={view.entries.length} onClose={onCloseFind} />}
-      {/* 세션을 바꾸면 스크롤 위치와 쓰던 글을 새로 시작한다 */}
       <Thread key={`thread:${view.key}`} view={view} rewinds={rewinds} />
-      <Composer key={`composer:${view.key}`} view={view} seed={seed} />
+      <Composer key={`composer:${view.key}`} view={view} />
     </main>
   )
 }
