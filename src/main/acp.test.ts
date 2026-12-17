@@ -299,3 +299,24 @@ test('읽기 도구가 별도 이미지 블록을 주면 입력 경로를 하나
   expect(entries).toHaveLength(2)
   expect(entries[1]).toMatchObject({ picture: 'data:image/png;base64,YWJj' })
 })
+
+test('별도 성공 문구가 있어도 원본 응답에만 있는 그림을 놓치지 않는다', () => {
+  for (const live of [true, false]) {
+    for (const rawOutput of ['out/card.png', '저장 위치: out/card.png', '{"output_path":"out/card.png"}']) {
+      const { entries } = run([{ sessionUpdate: 'tool_call', toolCallId: 't', kind: 'execute', status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: '렌더링 성공' } }], rawOutput }], live)
+      expect(entries).toMatchObject([{ kind: 'tool', result: '렌더링 성공' }, { picture: 'out/card.png' }])
+    }
+  }
+})
+
+test('이미지 읽기 도구가 실제 그림을 글로 반환하면 입력 파일 미리보기와 중복되지 않는다', () => {
+  for (const live of [true, false]) {
+    const message = '![실제 결과](data:image/png;base64,YWJj)'
+    for (const output of [{ rawOutput: message }, { content: [{ type: 'content', content: { type: 'text', text: message } }] }]) {
+      const { entries } = run([{ sessionUpdate: 'tool_call', toolCallId: 't', kind: 'read', status: 'completed',
+        rawInput: { path: 'out/card.png' }, ...output }], live)
+      expect(entries).toMatchObject([{ kind: 'tool' }, { picture: 'data:image/png;base64,YWJj' }])
+    }
+  }
+})
