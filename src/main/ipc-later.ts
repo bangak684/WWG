@@ -58,8 +58,9 @@ export function registerLaterIpc(deps: {
   on('pushWorktree', async (key) => pushWorktree(idle(key), { git: deps.git, ask: deps.ask }))
 
   // 글이 그 세션의 사용자 글인지는 manager가 확인한다
-  on('rewindFiles', async (key, entryId) => deps.manager.rewind(str(key), str(entryId), (message) => deps.ask(message, '되돌리기')))
-  on('fork', async (key, entryId) => deps.manager.fork(str(key), str(entryId)))
+  on('rewindFiles', async (key, entryId) => deps.manager.rewind(str(key), str(entryId), (message, more) => deps.ask(message, more ? '다음 목록' : '되돌리기')))
+  on('fork', async (key, entryId, mode) => mode === undefined ? deps.manager.fork(str(key), str(entryId))
+    : mode === 'aside' ? deps.manager.fork(str(key), str(entryId), mode) : bad())
 
   // 세션 이름 바꾸기·보관·영구 삭제. 목록에서 본 세션인지는 manager가 확인한다
   on('renameSession', async (sessionId, title) => deps.manager.rename(str(sessionId), str(title)))
@@ -93,6 +94,10 @@ export function registerLaterIpc(deps: {
     deps.setBadge(count as number)
   })
 
+  on('cliInventory', async (search) => deps.agents.maintenance.inventory(deps.manager, search))
+  on('revealCli', async (id) => deps.agents.maintenance.reveal(str(id)))
+  on('cliActivity', async () => deps.agents.maintenance.activity())
+  on('manageCli', async (action, id) => deps.agents.maintenance.manage(action, id, deps.ask, deps.manager))
   on('agentSettings', async () => deps.agents.settings())
   on('setAgentEnabled', async (id, enabled) => deps.agents.setEnabled(str(id), enabled))
   on('saveAgent', async (input) => deps.agents.save(input, deps.ask, deps.manager))

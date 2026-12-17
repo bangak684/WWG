@@ -3,6 +3,8 @@ import { DEFAULT_MULTI, isMultiSettings, notifies } from './multi'
 
 test('여러 세션 설정의 모양과 범위를 본다', () => {
   expect(isMultiSettings(DEFAULT_MULTI)).toBe(true)
+  expect(isMultiSettings({ ...DEFAULT_MULTI,fileCheckpoints:false })).toBe(true)
+  expect(isMultiSettings({ ...DEFAULT_MULTI,fileCheckpoints:1 })).toBe(false)
   expect(isMultiSettings({ notify: 'requests', groups: false, worktree: true, archiveDays: 30 })).toBe(true)
   expect(isMultiSettings({ ...DEFAULT_MULTI, notify: 'loud' })).toBe(false)
   expect(isMultiSettings({ ...DEFAULT_MULTI, archiveDays: 0 })).toBe(false)

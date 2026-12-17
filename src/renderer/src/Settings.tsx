@@ -12,7 +12,8 @@ import { LookPicker } from './Look'
 import { Glyph, type GlyphName } from './Mark'
 import { ModelSettingsForm, type ModelFormProps } from './ModelSettingsForm'
 import { MultiSettingsForm } from './Multi'
-import { OtherClis, ProviderSettings } from './Providers'
+import { ProviderSettings } from './Providers'
+import { CliManager } from './CliManager'
 import { Recover } from './Recover'
 import { ConnectionSettings } from './TaskDesk'
 import type { DeskSnapshot } from '../../shared/desk'
@@ -109,8 +110,8 @@ export function Settings({ desk, onDeskData, look, onLook, agents, onAgents, pro
           {section === 'look' && <LookPicker look={look} onChange={onLook} />}
           {section === 'providers' && (
             <>
-              {CLAUDE_PAUSED ? <p className="none">Claude 사용 중지 · 기존 대화는 읽기 전용으로 남습니다. 새 세션은 사용 가능한 CLI로 시작합니다.</p> : <ProviderSettings state={providers} onChange={onProviders} />}
-              <OtherClis onAgents={onAgents} onRemoved={onSessionsChanged} run={run} />
+              {!CLAUDE_PAUSED && <ProviderSettings state={providers} onChange={onProviders} />}
+              <CliManager onAgents={onAgents} onRemoved={onSessionsChanged} run={run} />
             </>
           )}
           {section === 'desktop' && <ConnectionSettings data={desk} onData={onDeskData} />}

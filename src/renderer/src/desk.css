@@ -294,3 +294,32 @@
   .inline-tasks .desk-layout .desk-teams .desk-line { margin: 4px 0; }
   .inline-tasks .desk-layout .desk-teams .button { padding-inline: 6px; }
 }
+
+/* 대화 안의 자동 협업 */
+.chat-tasks .task-actions { flex-wrap: wrap; }
+.task-actions .team-indicator.quiet { color: var(--accent); background: var(--selected); }
+.task-actions button.quiet:nth-child(3) { margin-left: 0; }
+.task-actions button.quiet.image-action, .task-actions button.quiet:last-child { margin-left: auto; }
+.team-setup { overflow: auto; flex: 1; min-height: 0; }
+.team-setup h3, .team-brief { margin: 0; }
+.team-brief { line-height: 1.6; font-size: var(--text-s); color: var(--muted); }
+.team-folder { display: flex; align-items: center; gap: 6px; font-size: var(--text-s); overflow-wrap: anywhere; }
+.team-roles { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); }
+.team-roles label, .team-roles select { min-width: 0; }
+.team-progress { display: grid; gap: 4px; border-block: 1px solid var(--line); padding: 10px 0; }
+.team-step > button.quiet { display: flex; align-items: center; gap: 6px; width: 100%; padding: 7px 4px; font-size: var(--text-s); flex-wrap: wrap; }
+.team-step .desk-status { margin-left: auto; }
+.team-step .request { margin-block: 6px; }
+.team-outcome { display: flex; gap: 6px; align-items: center; width: 100%; padding: 4px 2px 0; }
+.team-outcome .quiet { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--text-xs); color: var(--muted); }
+.team-outcome .quiet:hover { color: var(--ink); }
+.team-outcome .quiet span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.inbox-location { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.inbox-location small { overflow-wrap: anywhere; min-width: 0; }
+.inbox .followup-list { padding: 8px 0 0; border-top: 1px solid var(--line); border-bottom: 0; font-size: var(--text-s); }
+.inbox .followup-scroll { max-height: min(36vh, 280px); }
+.inbox .followup-item { padding: 3px 0; }
+.inbox .followup-preview { display: -webkit-box; white-space: pre-line; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.inbox .desk-line .quiet { width: auto; }
+.followup-retry { display: flex; align-items: center; justify-content: space-between; color: var(--err-text); }

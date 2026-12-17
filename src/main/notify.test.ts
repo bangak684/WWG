@@ -140,3 +140,13 @@ test('알림 수준을 "확인이 필요할 때만"으로 두면 끝났다는 �
   none.send(none.state('running'), pending(bash), pending(), none.state('idle'))
   expect(none.shown).toEqual([])
 })
+
+test('자동 협업 중에는 승인을 알리되 중간 단계의 완료는 건너뛰고 종합 결과 한 건만 보낸다', () => {
+  const { send, shown, state } = setup()
+  send({ type:'patch', key:KEY, patch:{ teamId:'root' } }, state('running'), answer('검토'), state('idle'))
+  send(state('running'), pending(bash), pending(), state('idle'))
+  expect(shown.map(n=>n.kind)).toEqual(['request'])
+  send({type:'patch',key:KEY,patch:{teamId:undefined,teamResult:{status:'done',text:'두 검사를 통과했습니다.'},state:'idle'}})
+  expect(shown.map(n=>n.kind)).toEqual(['request','done'])
+  expect(shown[1].body).toContain('검사')
+})

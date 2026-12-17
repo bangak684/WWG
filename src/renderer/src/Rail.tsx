@@ -67,7 +67,7 @@ function Info({ view, clis, hidden, modelState, onResult, compactAt }: { compact
   const current = findModel(models, view.model)
   const modes = (Object.keys(MODE_LABEL) as PermissionModeChoice[]).filter((m) => m !== 'auto' || (current ?? findModel(models, 'default'))?.supportsAutoMode)
   const knownMode = modes.some((m) => m === view.permissionMode)
-  const busy = (CLAUDE_PAUSED && view.agent === CLAUDE) || view.state === 'running' || view.state === 'requires_action'
+  const busy = !!view.outbox || !!view.teamId || (CLAUDE_PAUSED && view.agent === CLAUDE) || view.state === 'running' || view.state === 'requires_action'
   // 대화 기록은 CLI마다 따로 있어서, 다른 CLI로는 아직 대화가 없는 새 세션만 바꿀 수 있다. Claude Code의 연결끼리는 언제든 바꾼다
   const context = contextLabels(view)
   const fresh = freshSession(view)
@@ -165,7 +165,7 @@ function Info({ view, clis, hidden, modelState, onResult, compactAt }: { compact
           {fresh ? '집계 전' : formatCost(view.usage?.costUsd ?? null)}
         </dd>
         {view.turnUsage && <>
-          <dt>이번 요청</dt>
+          <dt>{view.turnUsageInterim ? 'CLI 중간 보고' : '이번 요청'}</dt>
           <dd className="info-tokens info-turn" title={tokenSummary(view.turnUsage)}>
             <span>입력 {tokenNumber(view.turnUsage.inputTokens)}</span>
             {!!view.turnUsage.cachedTokens && <span className="turn-included">캐시 {tokenNumber(view.turnUsage.cachedTokens)} 포함</span>}

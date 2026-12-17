@@ -6,7 +6,7 @@ import type { PendingRequest, SessionState, WwgEvent } from '../shared/types'
 // 승인·질문을 기다릴 때, 작업이 끝났을 때, 오류가 났을 때 세 가지다.
 export type Notice = { key: string; kind: 'request' | 'done' | 'error'; title: string; body: string }
 
-type Tracked = { state: SessionState | null; title: string | null; pendingIds: Set<string>; lastAnswer: string | null; lastError: string | null }
+type Tracked = { team?: boolean; state: SessionState | null; title: string | null; pendingIds: Set<string>; lastAnswer: string | null; lastError: string | null }
 
 type Deps = {
   isFocused: () => boolean // 창이 앞에 있고 포커스를 가졌는가. 그때는 화면에 이미 보이므로 알리지 않는다
@@ -54,6 +54,7 @@ export class Notifier {
       const t = this.track(e.view.key)
       t.title = e.view.title
       t.state = e.view.state
+      t.team = !!e.view.teamId
       return
     }
     const t = this.track(e.key)
@@ -70,6 +71,11 @@ export class Notifier {
       return
     }
     const { patch } = e
+    if ('teamId' in patch) t.team = !!patch.teamId
+    if (patch.teamResult && patch.teamResult.status !== 'canceled') {
+      const ok = patch.teamResult.status === 'done'
+      this.notify(e.key, ok ? 'done' : 'error', ok ? '자동 협업 완료' : '자동 협업 확인 필요', oneLine(patch.teamResult.text))
+    }
     if (patch.title !== undefined) t.title = patch.title
     if (patch.pending) {
       const fresh = patch.pending.filter((r) => !t.pendingIds.has(r.id))
@@ -83,6 +89,7 @@ export class Notifier {
     if (patch.state !== undefined) {
       const prev = t.state
       t.state = patch.state
+      if (t.team || 'teamId' in patch) return
       const wasBusy = prev === 'running' || prev === 'requires_action'
       if (patch.state === 'idle' && wasBusy) this.notify(e.key, 'done', '작업 완료', t.lastAnswer ? oneLine(t.lastAnswer) : '응답이 끝났습니다')
       else if (patch.state === 'error' && prev !== 'error') this.notify(e.key, 'error', '오류', t.lastError ? oneLine(t.lastError) : '세션에서 오류가 났습니다')

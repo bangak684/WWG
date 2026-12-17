@@ -504,7 +504,7 @@ test('작업함에는 메인만 보기 상태에서도 하위 세션의 승인�
   const raw = withViews(child)
   const filtered = sessionDisplay(raw, sessionRoles(raw.lists, {}, true))
   expect(filtered.views.child).toBeUndefined()
-  const html = renderToStaticMarkup(createElement(Inbox, { views: raw.views, questions: [{
+  const html = renderToStaticMarkup(createElement(Inbox, { views: raw.views, select: vi.fn(), questions: [{
     id: 'desktop', agent: '@desktop', prompt: '확인 사항', updates: [{ kind: 'question', text: '어떻게 진행할까요?' }],
   } as never], restore: vi.fn(), close: vi.fn() }))
   expect(html).toContain('확인 대기 · 2')

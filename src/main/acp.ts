@@ -82,7 +82,7 @@ export function pickOption(options: unknown, allow: boolean): unknown {
 }
 
 // session/update 알림을 받아 Claude SDK 메시지 모양으로 내보낸다. live가 아닐 때(지난 기록을 다시 받는 중)는 글자 단위 조각을 내보내지 않는다
-export function createTranslator(emit: (msg: SDKMessage) => void, live: () => boolean, onContext?: (usage: import('../shared/context-window').ContextSample) => void, onUsage?: (sample: TurnTokens) => void) {
+export function createTranslator(emit: (msg: SDKMessage) => void, live: () => boolean, onContext?: (usage: import('../shared/context-window').ContextSample) => void, onUsage?: (sample: TurnTokens, interim?: boolean) => void) {
   let text = '' // 아직 내보내지 않은 응답 글
   let userText = '' // 지난 기록의 사용자 글
   let userImages: Json[] = []
@@ -151,7 +151,7 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
         case 'usage_update': {
           const { used, size, cost } = u
           const sample = live() && promptTokens(u.turnUsage ?? u.usage)
-          if (sample) onUsage?.(sample)
+          if (sample) onUsage?.(sample, true)
           if (isCount(used) && isCount(size) && size > 0) {
             context = { totalTokens: used, maxTokens: size, percentage: Math.min(100, used / size * 100) }
             onContext?.(context)
@@ -486,7 +486,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
         }
         if (acpEffort && effort?.choices.some((c) => c.value === acpEffort)) await setEffort(acpEffort)
         live = true
-        out.push({ type: 'system', subtype: 'init', session_id: sessionId, resumedWithoutHistory, imageInput, model: model?.current ?? null, permissionMode: null } as unknown as SDKMessage)
+        out.push({ type: 'system', subtype: 'init', session_id: sessionId, resumedWithoutHistory, supportsReplay: caps.loadSession === true, imageInput, model: model?.current ?? null, permissionMode: null } as unknown as SDKMessage)
         out.push(state('idle'))
         let floor: number | null = null
         let lastTurn = Date.now()
@@ -497,7 +497,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
           const pictures = blocks.flatMap(b => b.type === 'image' && b.source.type === 'base64'
             ? [{ type: 'image', data: b.source.data, mimeType: b.source.media_type }] : [])
           try {
-            index.touch({ ...(delegated || child ? { subagent: true } : {}), agent: def.id, sessionId, dir: cwd, title: text.trim().slice(0, 60) || (pictures.length ? '이미지' : ''), lastModified: Date.now() })
+            index.touch({ ...(delegated || child ? { subagent: true } : {}), agent: def.id, sessionId, dir: cwd, title: withoutLibrary(text).trim().slice(0, 60) || (pictures.length ? '이미지' : ''), lastModified: Date.now() })
           } catch (err) {
             console.error('WWG: 세션 목록 저장 실패', err) // 목록에 안 보일 뿐 대화는 계속한다
           }
@@ -530,7 +530,10 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
             const payload = [...(sent ? [{ type: 'text', text: sent }] : []), ...pictures]
             const response = await request('session/prompt', { sessionId, prompt: payload })
             lastTurn = Date.now()
-            tr.result(response, model?.current ?? def.id)
+            if (isObj(response) && response.stopReason === 'cancelled') {
+              tr.flush()
+              out.push(errorResult('작업을 중단했습니다.'))
+            } else tr.result(response, model?.current ?? def.id)
           } catch (err) {
             tr.flush()
             out.push({ type: 'system', subtype: 'status', status: null } as unknown as SDKMessage)

@@ -1,0 +1,274 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { commandText, type AgentInput, type AgentSettings } from '../../shared/agents'
+import type { CliAction, CliActivity, CliCandidate, CliInstallation, CliInventory, CliResult } from '../../shared/cli'
+import type { AgentChoice } from '../../shared/types'
+import { CliForm } from './CliForm'
+import { Copy } from './Copy'
+import { Glyph } from './Mark'
+import { checkConnection, type ConnectionResult } from './cli'
+import { errorText } from './chatLogic'
+import './cli-manager.css'
+
+type Manage = (action: CliAction, id?: string) => void
+type Page = 'list' | 'discover' | { input?: AgentInput; previous: 'list' | 'discover' }
+type Props = { onAgents: (choices: AgentChoice[]) => void; onRemoved: () => void; run: (work: Promise<unknown>) => void }
+const states: Record<CliResult['state'], string> = {
+  updated: '업데이트 완료', current: '변경 없음', skipped: '건너뜀', removed: '제거 완료',
+  failed: '실패', canceled: '취소', restored: '추가 완료',
+}
+
+function Activity({ status, dismiss }: { status: CliActivity; dismiss: () => void }) {
+  if (!status.action && !status.results.length) return null
+  const results = status.results
+  const issues = results.filter(r => r.state === 'failed').length
+  const skipped = results.filter(r => r.state === 'skipped').length
+  return (
+    <div className="cli-activity" role="status" data-issues={!!issues}>
+      {status.action ? <>
+        <span>{status.current ? status.current + ' 처리 중…' : '관리할 항목 확인 중…'}</span>
+        <progress value={results.length} max={status.total || 1} />
+        <span>{results.length} / {status.total}</span>
+      </> : <>
+        {results.length === 1
+          ? <span><b>{results[0].name}</b> · {results[0].message}</span>
+          : <details>
+              <summary>전체 {results.length}개 · 완료 {results.filter(r=>['updated','current','removed','restored'].includes(r.state)).length} · 건너뜀 {skipped} · 실패 {issues}{results.some(r=>r.state==='canceled') ? ' · 취소됨' : ''}</summary>
+              <ul>{results.map(r=><li key={r.id} data-state={r.state}><b>{r.name} · {states[r.state]}</b> {r.message}</li>)}</ul>
+            </details>}
+        <button type="button" className="icon-button" aria-label="관리 결과 닫기" onClick={dismiss}><Glyph name="close" size={14}/></button>
+      </>}
+    </div>
+  )
+}
+
+function Discovery({ rows, candidates, pending, query, onQuery, onPick, manual }: {
+  rows: AgentSettings[]; candidates: CliCandidate[]; pending: boolean; query: string; onQuery: (s: string)=>void
+  onPick: (row: CliCandidate) => void; manual: () => void
+}) {
+  const find = query.trim().toLowerCase()
+  const list = candidates.filter(c=> !find || [c.name,c.command,c.path].some(x=>x?.toLowerCase().includes(find)))
+  const render = (c: CliCandidate) => {
+    const existing = rows.find(r => r.id === c.registered)
+    const disabled = !!existing?.enabled && !c.connectPath
+    return (
+      <li key={c.registered ?? c.command} className="cli-option">
+        <div>
+          <strong>{c.name}</strong>
+          <span>{c.hidden ? '목록에서 제거됨' : c.manual ? 'ACP 인자 확인 필요' : c.args.join(' ')}</span>
+          <code title={c.path ?? c.command}>{c.path ?? c.command + ' · 설치되지 않음'}</code>
+        </div>
+        <button type="button" className="button button-small" disabled={pending || disabled} onClick={()=>onPick(c)}>
+          {c.hidden ? '다시 추가' : c.connectPath ? '경로 연결' : disabled ? '사용 중' : existing ? '사용하기' : c.manual ? '인자 설정' : '추가'}
+        </button>
+      </li>
+    )
+  }
+  const available = list.filter(c => c.hidden || c.connectPath || !c.registered || !rows.find(r=>r.id===c.registered)?.enabled)
+  const registered = list.filter(c => !available.includes(c))
+  return <div className="cli-discovery">
+    <div className="cli-discovery-head"><h2>이 Mac에서 찾기</h2>
+      <button type="button" className="quiet" disabled={pending} onClick={manual}>직접 입력</button>
+    </div>
+    <label className="cli-discovery-search">
+      <Glyph name="search" size={15} />
+      <input type="text" autoFocus aria-label="설치된 CLI 찾기" placeholder="이름으로 찾기 또는 명령 이름 입력" autoComplete="off" maxLength={80} spellCheck={false}
+        value={query} onChange={e => onQuery(e.target.value)} />
+      {query && <button type="button" className="icon-button" aria-label="검색어 지우기" onClick={()=>onQuery('')}><Glyph name="close" size={13}/></button>}
+    </label>
+    <p>실행 경로에서 ACP 호환 후보를 찾습니다. 검색하는 동안 프로그램은 실행하지 않습니다.</p>
+    <ul className="cli-options">
+      {available.map(render)}
+      {(!available.length || find) && registered.map(render)}
+    </ul>
+    {!list.length && <p className="cli-empty">일치하는 CLI가 없습니다. 실행 파일 경로와 ACP 인자를 직접 입력할 수 있습니다.</p>}
+    {!!available.length && !find && !!registered.length && <details>
+      <summary>이미 사용 중인 CLI {registered.length}개</summary>
+      <ul className="cli-options">{registered.map(render)}</ul>
+    </details>}
+  </div>
+}
+
+function CliRow({ cli, info, pending, manage, onEdit, onToggle, current }: {
+  cli: AgentSettings; info?: CliInstallation; pending: boolean; manage: Manage; onEdit: () => void
+  onToggle: (enabled: boolean) => void; current?: string
+}) {
+  const [result, setResult] = useState<ConnectionResult | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [open, setOpen] = useState(false)
+  const check = async () => {
+    setChecking(true)
+    setResult(null)
+    try { setResult(await checkConnection(cli,window.wwg.cliModels)) }
+    catch (err) { setResult({text:errorText(err),failed:true}) }
+    finally { setChecking(false) }
+  }
+  const reveal = () => window.wwg.revealCli(cli.id).catch(err=>setResult({text:errorText(err),failed:true}))
+  const busy = pending || checking
+  const here = current === cli.name
+  const restriction = info?.busy ? '작업이 끝나면 새로고침하세요.' : !info?.update ? info?.note : undefined
+  return <li className="cli-entry" data-enabled={cli.enabled} data-id={cli.id} aria-label={cli.name}>
+    <div className="cli-entry-main">
+      <button type="button" className="cli-title" aria-expanded={open} onClick={()=>setOpen(!open)}>
+        <span className="cli-symbol"><Glyph name="terminal" size={16}/></span>
+        <span className="cli-lines">
+          <span><b>{cli.name}</b>{info?.version && <code>{info.version}</code>}</span>
+          <small>{[cli.installed ? (info?.path ? info.source : '어댑터 연결') : '명령 없음', info?.busy && !here ? '작업 중' : null, info?.package].filter(Boolean).join(' · ')}</small>
+        </span>
+      </button>
+      <div className="cli-buttons">
+        <button type="button" className="button button-small cli-upgrade" disabled={busy || !info?.update || info.busy} title={restriction || info?.path || undefined}
+          aria-label={cli.name + ' 업데이트'} onClick={()=>manage('update',cli.id)}>
+          {here ? '처리 중…' : '업데이트'}
+        </button>
+        <button type="button" className="cli-switch" role="switch" title={cli.enabled ? '새 대화에서 숨기기' : '새 대화에서 사용하기'} aria-label={cli.name + ' 쓰기'}
+          aria-checked={cli.enabled} disabled={busy} onClick={()=>onToggle(!cli.enabled)}><span /></button>
+        <button type="button" className="icon-button" aria-label={cli.name + ' 관리'} aria-expanded={open} onClick={()=>setOpen(!open)}>
+          <Glyph name={open ? 'chevronDown' : 'more'} size={16}/>
+        </button>
+      </div>
+    </div>
+    {open && <div className="cli-entry-body">
+      <div className="cli-code"><span>실행 명령</span><code>{commandText(cli)}</code><Copy icon text={()=>commandText(cli)} label="실행 명령 복사"/></div>
+      {info?.path && <div className="cli-code"><span>설치 위치</span><code>{info.path}</code><button type="button" className="icon-button" title="Finder에서 보기" aria-label="Finder에서 보기" onClick={reveal}><Glyph name="folder" size={14}/></button><Copy icon text={()=>info.path!} label="경로 복사"/></div>}
+      {info?.note && <p>{info.note}</p>}
+      <p>연결을 확인하면 CLI에 빈 세션이 남을 수 있습니다.</p>
+      <div className="cli-item-actions">
+        <button type="button" className="button button-small" disabled={busy || !cli.installed || info?.busy} onClick={()=>void check()}>{checking ? '확인 중…' : '연결 확인'}</button>
+        {!cli.preset && <button type="button" className="button button-small" disabled={busy || info?.busy} onClick={onEdit}>편집</button>}
+        <span/>
+        <button type="button" className="quiet" disabled={busy || info?.busy} onClick={()=>manage('hide',cli.id)}>목록에서 제거</button>
+        {info?.trash && <button type="button" className="quiet cli-remove" disabled={busy || info.busy} onClick={()=>manage('trash',cli.id)}>
+          {info.trash==='link' ? '실행 링크 휴지통으로' : '실행 파일 휴지통으로'}
+        </button>}
+        {info?.uninstall && <button type="button" className="quiet cli-remove" disabled={busy || info?.busy} onClick={()=>manage('uninstall',cli.id)}>Mac에서 제거</button>}
+      </div>
+      {result && <div role="status" className={'cli-result notice notice-bar '+(result.failed?'notice-error':result.login?'notice-info':'notice-success')}>
+        {result.text}
+        {result.login && <div><code>{result.login}</code> <Copy text={()=>result.login!}/></div>}
+      </div>}
+    </div>}
+  </li>
+}
+
+export function CliManager({ onAgents, onRemoved, run }: Props) {
+  const [rows,setRows] = useState<AgentSettings[]>([])
+  const [inventory,setInventory] = useState<CliInventory>()
+  const [activity,setActivity] = useState<CliActivity>({total:0,results:[]})
+  const [pending,setPending] = useState(false)
+  const [page,setPage] = useState<Page>('list')
+  const [query,setQuery] = useState('')
+  const [feedback,setFeedback] = useState('')
+  const count = useRef(0)
+  const area = useRef<HTMLElement>(null)
+  const refresh = useCallback(async () => {
+    const seq = ++count.current
+    const [fresh, snapshot] = await Promise.all([window.wwg.agentSettings(), window.wwg.cliInventory()])
+    const enabled = await window.wwg.agents()
+    if (count.current !== seq) return
+    setRows(fresh)
+    setInventory(snapshot)
+    setActivity(snapshot.activity)
+    onAgents(enabled)
+  }, [onAgents])
+  useEffect(() => { run(refresh()) }, [refresh, run])
+
+  const active = pending || !!activity.action
+  useEffect(()=>{
+    if (!active) return
+    let stop = false
+    const timer = setInterval(()=>{
+      window.wwg.cliActivity().then(state => {
+        if (stop) return
+        if (state.action) setActivity(state)
+        else if (!pending) { clearInterval(timer); run(refresh()) }
+      }).catch(()=>clearInterval(timer))
+    },450)
+    return ()=>{ stop = true; clearInterval(timer) }
+  },[active,pending,refresh,run])
+  useEffect(()=>{
+    if (page !== 'discover' || active) return
+    let stop = false
+    const timer = setTimeout(()=>run(window.wwg.cliInventory(query).then(s=>{if(!stop)setInventory(s)})),180)
+    return ()=>{stop = true;clearTimeout(timer)}
+  },[query,page,active,run])
+
+  const show = (next: Page) => {
+    setPage(next)
+    setQuery('')
+    if (next !== 'list') setFeedback('')
+    area.current?.scrollIntoView({block:'nearest'})
+  }
+  const track = async (work:()=>Promise<void>) => {
+    if (active) return
+    setPending(true)
+    setFeedback('')
+    try { await work() } finally { setPending(false) }
+  }
+  const manage: Manage = (action,id) => run(track(async () => {
+    const done = await window.wwg.manageCli(action,id)
+    setActivity(done)
+    if (done.results.some(r=>r.state==='removed')) onRemoved()
+    if (done.results.some(r=>r.state==='restored')) show('list')
+    await refresh()
+  }))
+  const enable = (cli: AgentSettings, value: boolean) => run(track(async () => {
+    await window.wwg.setAgentEnabled(cli.id,value)
+    await refresh()
+    setActivity({total:0,results:[]})
+    if (page==='discover') {
+      show('list')
+      setFeedback('새 대화에서 ' + cli.name + ' 선택이 가능합니다.')
+    }
+  }))
+  const save = (input: AgentInput) => track(async () => {
+    const { id, name, command, args } = input
+    if (!await window.wwg.saveAgent({id,name,command,args})) return
+    show('list')
+    await refresh()
+    setActivity({total:0,results:[]})
+    setFeedback(name + (id ? ' 설정을 저장했습니다.' : ' 추가 완료 · 관리 메뉴에서 연결을 확인할 수 있습니다.'))
+  })
+  const pick = (c: CliCandidate) => {
+    if (c.hidden && c.presetId) return manage('restore', c.presetId)
+    if (c.connectPath && c.registered) return manage('connect',c.registered)
+    const row = rows.find(r=>r.id===c.registered)
+    if (row) return enable(row,true)
+    if (c.manual) return show({input:c, previous:'discover'})
+    run(save(c))
+  }
+  const installed = inventory?.installed ?? []
+  const managed = installed.filter(i=>i.update && !i.busy).length
+  const visible = [...rows].sort((a,b)=>Number(b.installed)-Number(a.installed))
+  const editable = typeof page === 'object'
+  return <section className="other-clis cli-manager" aria-label="CLI 관리" ref={area}>
+    <div className="cli-management">
+      <span className="cli-numbers">{!inventory ? '설치 정보 확인 중…' : '설치 '+rows.filter(c=>c.installed).length+'개 · 사용 '+rows.filter(c=>c.enabled).length+'개'}</span>
+      <div className="cli-tools">
+        <button type="button" className="icon-button" aria-label="CLI 새로고침" title="설치 상태 다시 확인" disabled={active} onClick={()=>run(track(refresh))}><Glyph name="refreshCli" size={15}/></button>
+        <button type="button" className="button cli-all" disabled={active || !managed} title={'작업 중인 항목과 직접 관리하는 항목은 건너뜁니다. 현재 '+managed+'개를 확인할 수 있습니다.'}
+          onClick={()=>manage('updateAll')}><Glyph name="downloadCli" size={14}/>모두 업데이트</button>
+        <button type="button" className={'button '+(page==='list'?'button-primary':'')} disabled={active}
+          aria-expanded={page!=='list'} onClick={()=>show(page==='list'?'discover':'list')}>
+          <Glyph name={page==='list'?'plus':'close'} size={14}/>{page==='list'?'CLI 추가':'닫기'}
+        </button>
+      </div>
+    </div>
+    <Activity status={activity} dismiss={()=>setActivity({total:0,results:[]})}/>
+    {feedback && <div className="cli-activity" role="status">{feedback}</div>}
+    {page==='discover' && <Discovery rows={rows} query={query} onQuery={setQuery} candidates={inventory?.candidates ?? []}
+      pending={active} onPick={pick} manual={()=>show({previous:'discover'})}/>}
+    {editable && <div className="cli-discovery">
+      <h2>{page.input?.id?'CLI 편집':'직접 입력'}</h2>
+      <CliForm key={page.input?.command ?? 'new'} initial={page.input} onSave={save} onCancel={()=>show(page.previous)}/>
+    </div>}
+    {!editable && <ul className="cli-entries">
+      {visible.map(cli=>{
+        const info=installed.find(i=>i.id===cli.id)
+        return <CliRow key={JSON.stringify([cli.id,cli.command,cli.args,info?.version])} cli={cli} info={info} pending={active} current={activity.current} manage={manage}
+          onEdit={()=>show({input:cli,previous:'list'})} onToggle={v=>enable(cli,v)}/>
+      })}
+    </ul>}
+    {!editable && !!inventory && !rows.length && <p className="cli-empty">등록한 CLI가 없습니다. ‘CLI 추가’에서 내 Mac의 CLI를 선택하세요.</p>}
+    <p className="cli-help">스위치로 새 대화에서 사용할 CLI를 고릅니다. 이름을 누르면 설치 위치와 연결 확인, 제거 메뉴가 열립니다.</p>
+  </section>
+}

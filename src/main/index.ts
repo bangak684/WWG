@@ -27,6 +27,7 @@ import { packagedClaudePath } from './paths'
 import { sharedVault } from './vault'
 import { createProviderStore } from './providers'
 import { SessionManager } from './sessions'
+import { TurnStore } from './turns'
 import { subagentOptions } from './subagent'
 import { loginShellEnv } from './shell-env'
 import { Scheduler } from './schedules'
@@ -200,12 +201,22 @@ async function startApp() {
     level: () => multi.notify,
   })
   const shellEnv = await loginShellEnv()
-  const agents = createAgentStore(join(app.getPath('userData'), 'agents.json'), shellEnv.PATH ?? '', agentSessions)
+  let checkingImage = 0
+  const agents = createAgentStore(join(app.getPath('userData'), 'agents.json'), shellEnv.PATH ?? '', agentSessions, {
+    trash: file => shell.trashItem(file), reveal: file => shell.showItemInFolder(file),
+    externalBusy: id => id === 'codex' && (!!desk?.imageCount || checkingImage > 0),
+    deactivate: id => scheduler.pauseAgent(id),
+  })
   const claudeExecutable = app.isPackaged && !CLAUDE_PAUSED ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}
   // 각 CLI가 자기 로그인으로 조회한 구독 한도. 설정의 사용량에서 본다
   const limits = createLimits({ sources: cliSources({ query: query as never, env: shellEnv, cwd: app.getPath('userData'), ...claudeExecutable }).filter((source) => !CLAUDE_PAUSED || source.id !== CLAUDE) })
+  const drafts = new DraftStore(join(app.getPath('userData'), 'drafts'), vault)
   const manager = new SessionManager({
+    backupFollowup: (row,retry) => drafts.write(row,retry),
+    fileCheckpoints: () => multi.fileCheckpoints !== false,
+    turns: new TurnStore(join(app.getPath('userData'), 'turn-history'), vault),
     pauseClaude: CLAUDE_PAUSED,
+    cancelTeam: id => desk?.cooperation.cancel(id),
     turnEnded: (key, error) => { try { desk?.result(key, error) } catch (err) { log.record('app', err) } },
     sdk: { query, listSessions, getSessionMessages, forkSession, renameSession, deleteSession },
     archive: createArchive(join(app.getPath('userData'), 'archive.json')),
@@ -217,6 +228,7 @@ async function startApp() {
     },
     // 꺼 둔 CLI도 지난 세션을 찾고 이어 할 때는 필요하다.
     get agents() { return agents.sdks },
+    maintaining: (id) => agents.maintenance.holds(id),
     env: shellEnv,
     emit: send,
     readGit,
@@ -251,7 +263,10 @@ async function startApp() {
     if (win && !win.isDestroyed()) win.webContents.send('wwg:deskChanged', desk?.active ?? 0)
   }
   const images = codexImages(shellEnv)
-  desk = new Desk({ generateImage: images.generate, root: join(app.getPath('userData'), 'parallel'), manager, folders: () => workspaces,
+  desk = new Desk({ generateImage: async (...args) => {
+    if (agents.maintenance.holds('codex')) throw new Error('Codex 관리 작업을 마친 뒤 다시 시도하세요.')
+    return images.generate(...args)
+  }, root: join(app.getPath('userData'), 'parallel'), manager, folders: () => workspaces,
     agents: () => agents.choices.map((a) => a.id), emit: send, notify: deskChanged })
   desktop = new DesktopLink({ dir: join(app.getPath('userData'), 'desktop-mcp'), env: shellEnv, desk,
     notify: deskChanged, approve: (text) => ask(text, '허용') })
@@ -291,12 +306,19 @@ async function startApp() {
         throw err
       }
     })
-  const drafts = new DraftStore(join(app.getPath('userData'), 'drafts'), vault)
-  handle('wwg:savedDrafts', () => drafts.read())
+  handle('wwg:savedDrafts', async () => {
+    const saved = await drafts.read()
+    const pending = manager.pendingMessages().ids
+    return { ...saved, items:saved.items.filter(row => !pending.has(row.id)) }
+  })
   handle('wwg:writeDraft', (v, retry) => drafts.write(v, retry === true))
   const uploads = new ImageUploads()
   registerDesk(handle, desk, desktop, () => win, uploads)
-  handle('wwg:imageConnection', images.check)
+  handle('wwg:imageConnection', async () => {
+    if (agents.maintenance.holds('codex')) return { ready:false, message:'Codex 관리 작업을 마친 뒤 다시 확인하세요.' }
+    checkingImage++
+    try { return await images.check() } finally { checkingImage-- }
+  })
   handle('wwg:awakeMode', awake.mode)
   handle('wwg:diagnostics', log.list)
   handle('wwg:clearDiagnostics', log.clear)
@@ -350,7 +372,9 @@ async function startApp() {
     }
     const active = manager.activeCount() + (desk?.imageCount ?? 0)
     const unsaved = drafts.unsavedCount
-    if (quitting === 'yes' || (active === 0 && unsaved === 0)) {
+    const pending = manager.pendingMessages()
+    const updating = agents.maintenance.running
+    if (quitting === 'yes' || (active === 0 && unsaved === 0 && !updating && !pending.total)) {
       quitting = 'yes'
       scheduler.stop()
       notifier.stop()
@@ -361,7 +385,10 @@ async function startApp() {
     if (quitting === 'asking') return
     quitting = 'asking'
     const message = [
-      active ? `실행 중인 세션이 ${active}개 있습니다. 종료하면 중단됩니다.` : '',
+      active ? '진행 중이거나 대기 중인 세션 ' + active + '개가 종료됩니다.' : '',
+      pending.total ? '전송 대기 ' + pending.total + '개 중 글 ' + pending.saved + '개는 작업함에서 복구할 수 있습니다. 자동 전송되지는 않습니다.' : '',
+      pending.images ? '대기 중인 첨부 이미지 ' + pending.images + '장은 종료하면 사라집니다.' : '',
+      updating ? 'CLI 관리 작업이 아직 끝나지 않았습니다. 지금 종료하면 설치가 중단될 수 있습니다.' : '',
       unsaved ? `초안 ${unsaved}개의 변경 사항을 저장하지 못했습니다. 종료하면 변경 사항이 사라집니다. 취소 후 작업함에서 저장을 다시 시도할 수 있습니다.` : '',
     ].filter(Boolean).join('\n\n')
     void ask(message, unsaved ? '저장하지 않고 종료' : '종료').then(async (yes) => {

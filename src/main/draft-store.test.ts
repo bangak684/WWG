@@ -66,3 +66,45 @@ test('실패한 초안만 종료 경고에 포함하고 재시도와 삭제가 �
   expect(shelf.unsavedCount).toBe(0)
   expect((await shelf.read()).items[0].text).toBe('최종')
 })
+
+test('대기 메시지는 일반 초안과 따로 암호화하고 첨부 바이트를 남기지 않는다', async () => {
+  const { Followups } = await import('./followups')
+  const root = temp()
+  const shelf = new DraftStore(root, fake)
+  const q = new Followups((row,retry) => shelf.write(row,retry))
+  const view = {sessionId:'old',title:'질문',dir:'/tmp',agent:'codex',model:'gpt',effort:'high',effortChoices:[{value:'high',displayName:'높음'}]} as import('../shared/types').SessionView
+  await shelf.write({...session,session:'old'})
+  const a = q.add(view,'두 번째 비밀 질문',[{mediaType:'image/png',data:'WWG_image_data'}])
+  const b = q.add(view,'다음 질문',[],null)
+  await Promise.all([q.backup(a),q.backup(b)])
+  expect(q.snapshot()?.items.map(i=>i.backup)).toEqual(['saved','saved'])
+  const records = (await shelf.read()).items
+  expect(records).toHaveLength(3)
+  expect(records).toContainEqual(expect.objectContaining({kind:'queued',text:a.text,images:1,effort:'high',session:'old'}))
+  expect(JSON.stringify(records)).not.toContain('WWG_image_data')
+  for (const name of readdirSync(root)) expect(readFileSync(join(root,name),'utf8')).not.toContain(a.text)
+  q.remove(a)
+  q.remove(b)
+  await shelf.drain()
+  expect((await shelf.read()).items.map(i=>i.text)).toEqual([session.text])
+})
+
+test('키체인 오류 후 대기 글 재저장과 저장 중 취소를 처리한다', async () => {
+  const { Followups } = await import('./followups')
+  const shelf = new DraftStore(temp(), {...fake, available:async (retry?:boolean)=>!!retry})
+  const q = new Followups((row,retry)=>shelf.write(row,retry))
+  const view = {sessionId:'id',title:'제목',dir:'/tmp',agent:'codex',model:null,effort:null,effortChoices:[]} as unknown as import('../shared/types').SessionView
+  const item = q.add(view,'다시 저장',[])
+  await q.backup(item)
+  expect(q.snapshot()?.items[0].backup).toBe('failed')
+  expect(shelf.unsavedCount).toBe(1)
+  await q.backup(item,true)
+  expect(shelf.unsavedCount).toBe(0)
+  expect(q.snapshot()?.items[0].backup).toBe('saved')
+  const tempItem = q.add(view,'삭제 테스트',[])
+  const write = q.backup(tempItem,true)
+  q.remove(tempItem)
+  await write
+  await shelf.drain()
+  expect((await shelf.read()).items.map(i=>i.text)).toEqual(['다시 저장'])
+})

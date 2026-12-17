@@ -1,0 +1,177 @@
+import { commandText } from '../shared/agents'
+import type { CliAction, CliActivity, CliInventory, CliResult } from '../shared/cli'
+import type { AgentDef } from './agents'
+import { CliScanner, type Examined, type ScanRoots } from './cli-inventory'
+import { install, runInstaller, UpdateError, type InstallerRun } from './cli-installer'
+import type { SessionManager } from './sessions'
+
+type Manager = Pick<SessionManager, 'busyAgent' | 'agentChanged'>
+type Ask = (text: string, yes: string) => Promise<boolean>
+export type CliOptions = { externalBusy?: (id:string) => boolean; deactivate?: (id:string) => void; roots?: ScanRoots; run?: InstallerRun; trash?: (path: string) => Promise<void>; reveal?: (path: string) => void }
+type Context = {
+  path: string
+  defs(): AgentDef[]
+  hidden(id: string): boolean
+  delegated(id: string): boolean
+  connect(def: AgentDef, command: string, manager: Manager): void
+  change(id: string, hidden: boolean, manager: Manager): void
+  disable(ids: string[]): void
+  rescan(): void
+}
+type Row = Examined & { def: AgentDef }
+const actions: CliAction[] = ['connect','update', 'updateAll', 'uninstall', 'trash', 'hide', 'restore']
+const invalid = () => new Error('잘못된 요청')
+const actionBusy = '이 CLI를 사용 중인 작업이 있어 건너뛰었습니다. 작업이 끝나면 다시 시도하세요.'
+const changed = '확인 중에 설치 위치나 설정이 바뀌었습니다. 새로고침 후 다시 시도하세요.'
+const detail = (r: Row) => [r.def.name, r.info.version, r.info.source, r.info.package].filter(Boolean).join(' · ') + '\n' + (r.info.path ?? r.def.command)
+const failure = (error: unknown) => error instanceof UpdateError ? error.message : '작업을 마치지 못했습니다. 설치 상태와 연결을 확인하세요.'
+
+export class CliMaintenance {
+  private status: CliActivity = { total: 0, results: [] }
+  private locked = new Set<string>()
+  constructor(private ctx: Context, private options: CliOptions = {}) {}
+  private scanner() { return new CliScanner(this.ctx.path, this.options.roots) }
+  get running() { return !!this.status.action }
+  holds(id: string) { return this.locked.has(id) }
+  activity(): CliActivity { return { ...this.status, results: [...this.status.results] } }
+  private inUse(id: string, manager: Manager) {
+    return manager.busyAgent(id) || this.ctx.delegated(id) || !!this.options.externalBusy?.(id)
+  }
+  private async read(scanner: CliScanner, defs: AgentDef[]) {
+    return Promise.all(defs.map(async def => ({ def, ...await scanner.inspect(def) })))
+  }
+  async reveal(id: string) {
+    const def = this.ctx.defs().find(d=>d.id===id && !this.ctx.hidden(id))
+    if (!def || !this.options.reveal) throw invalid()
+    const {info} = await this.scanner().inspect(def)
+    if (!info.path) throw new Error('실행 파일이 없습니다. 설치 경로를 다시 확인하세요.')
+    this.options.reveal(info.path)
+  }
+  async inventory(manager: Manager, search: unknown = ''): Promise<CliInventory> {
+    if (typeof search !== 'string' || search.length > 80 || /[\p{Cc}\u2028\u2029]/u.test(search)) throw invalid()
+    const defs = this.ctx.defs()
+    const hidden = new Set(defs.filter(d => this.ctx.hidden(d.id)).map(d => d.id))
+    const scanner = this.scanner()
+    const [rows, candidates] = await Promise.all([this.read(scanner,defs), scanner.candidates(defs, hidden, search)])
+    const installed = rows.filter(row => !hidden.has(row.def.id)).map(({ info }) => ({ ...info, busy: this.inUse(info.id, manager) || this.holds(info.id) }))
+    return { installed, candidates, activity: this.activity() }
+  }
+  private result(row: Row, state: CliResult['state'], message: string) {
+    this.status.results.push({ id: row.def.id, name: row.def.name, state, message })
+  }
+
+  async manage(op: unknown, id: unknown, ask: Ask, manager: Manager): Promise<CliActivity> {
+    if (!actions.includes(op as CliAction) || (op === 'updateAll' ? id !== undefined : typeof id !== 'string')) throw invalid()
+    if (this.running) throw new Error('다른 CLI 관리 작업이 진행 중입니다.')
+    const action = op as CliAction
+    const defs = this.ctx.defs()
+    const chosen = defs.filter(d => (action === 'updateAll' || d.id === id) && this.ctx.hidden(d.id) === (action === 'restore'))
+    if (action !== 'updateAll' && chosen.length !== 1) throw invalid()
+    this.status = { action, total: chosen.length, results: [] }
+    try {
+      const rows = await this.read(this.scanner(), defs)
+      const targets = rows.filter(row => chosen.includes(row.def))
+      if (action === 'connect') {
+        const row = targets[0]
+        const {def} = row
+        const alt = await this.scanner().alternative(def)
+        if (!alt || this.inUse(def.id,manager)) this.result(row,'skipped',alt ? actionBusy : changed)
+        else {
+          const label = commandText({command:alt.path,args:def.args})
+          const ok = await ask('기존 ' + def.name + '에 찾은 경로를 연결할까요?\n\n' + label + (def.approval === 'auto' ? '\n\n이 CLI는 자동 허용 설정을 사용합니다.' : ''), '연결')
+          if (!ok) this.result(row,'canceled','연결하지 않았습니다.')
+          else if ((await this.scanner().alternative(def))?.fingerprint !== alt.fingerprint || this.inUse(def.id,manager)) this.result(row,'skipped',changed)
+          else {
+            this.ctx.connect(def,alt.path,manager)
+            this.result(row,'restored','기존 항목에 설치 위치를 연결했습니다.')
+          }
+        }
+      } else if (action === 'restore' || action === 'hide') {
+        const row = targets[0]
+        const hidden = action === 'hide'
+        if (this.inUse(row.def.id, manager)) this.result(row,'skipped',actionBusy)
+        else if (hidden && !await ask('WWG 목록에서 ‘' + row.def.name + '’ 항목을 제거할까요?\n\nMac의 프로그램과 대화 기록을 유지하고 연결된 예약만 끕니다. 기본 CLI는 ‘CLI 추가’에서 다시 표시할 수 있습니다.', '목록에서 제거')) {
+          this.result(row,'canceled','목록을 그대로 두었습니다.')
+        } else if (!this.ctx.defs().includes(row.def) || this.inUse(row.def.id,manager)) this.result(row,'skipped',changed)
+        else {
+          this.ctx.change(row.def.id,hidden,manager)
+          this.result(row,hidden ? 'removed' : 'restored',hidden ? 'WWG 목록에서 제거했습니다.' : 'WWG 목록에 다시 추가했습니다.')
+        }
+      } else await this.update(targets, rows, action, ask, manager)
+    } finally {
+      this.locked.clear()
+      this.status.action = undefined
+      this.status.current = undefined
+      this.ctx.rescan()
+    }
+    return this.activity()
+  }
+
+  private async update(targets: Row[], rows: Row[], action: CliAction, ask: Ask, manager: Manager) {
+    const trash = action === 'trash'
+    const uninstall = action === 'uninstall' || trash
+    const work: Row[] = []
+    const aliases = (row: Row) => rows.filter(r => r.def === row.def || (row.actual && r.actual === row.actual))
+    const busy = (row: Row) => aliases(row).some(r => this.inUse(r.def.id, manager))
+    for (const row of targets) {
+      if (!row.installer || (trash ? !row.info.trash || !this.options.trash : uninstall && !row.info.uninstall)) {
+        this.result(row,'skipped', uninstall ? '설치 도구로 안전하게 제거할 수 없는 항목입니다.' : row.info.note ?? '직접 관리하는 항목입니다.')
+      } else if (busy(row)) this.result(row,'skipped',actionBusy)
+      else if (work.some(r => r.actual === row.actual)) this.result(row,'skipped','같은 설치본을 다른 항목에서 처리합니다.')
+      else work.push(row)
+    }
+    if (!work.length) return
+    const dsh = work.some(r => r.installer?.target === '@deepseek-ai/dsh')
+    const prompt = [
+      trash ? (work[0].info.trash === 'link' ? '실행 링크' : '실행 파일') + ' 하나를 휴지통으로 옮길까요?' : uninstall ? '이 패키지를 Mac에서 제거할까요? 다른 앱에서도 사용할 수 없게 됩니다.' : 'CLI ' + work.length + '개의 최신 버전을 확인하고 업데이트할까요?',
+      work.map(detail).join('\n\n'),
+      trash ? '해당 경로로는 다른 앱이나 터미널에서도 실행할 수 없게 됩니다. 별도 설치 폴더와 설정, 대화 기록을 유지하며 휴지통에서 되돌릴 수 있습니다.' : uninstall ? '설치 도구로 패키지만 제거하고 WWG 연결은 끕니다. 대화 기록과 사용자 설정은 직접 삭제하지 않습니다.' :
+        '각 설치 도구가 새 버전을 내려받고 실행합니다. WWG 밖에서 사용 중인 CLI가 있다면 먼저 작업을 마치세요.',
+      uninstall ? '연결된 예약은 기록을 남기고 실행을 끕니다.' : '',
+      !trash && work.some(r => r.def.id === 'codex') ? 'Codex 본체에만 적용합니다. WWG의 ACP 어댑터 버전은 유지됩니다.' : '',
+      dsh && !uninstall ? 'DeepSeek Harness 버전이 바뀌면 대용량 이미지 관련 로컬 수정이 덮어써질 수 있습니다.' : '',
+    ].filter(Boolean).join('\n\n')
+    if (!await ask(prompt,trash ? '휴지통으로 이동' : uninstall ? 'Mac에서 제거' : '업데이트')) {
+      for (const row of work) this.result(row,'canceled','취소했습니다.')
+      return
+    }
+    for (const row of work) {
+      const { def, installer: plan, info } = row
+      this.status.current = def.name
+      const related = aliases(row)
+      const check = async () => {
+        const fresh = await this.scanner().inspect(def)
+        if (!this.ctx.defs().includes(def) || this.ctx.hidden(def.id) || !fresh.installer ||
+          JSON.stringify(fresh.installer) !== JSON.stringify(plan) || info.path !== fresh.info.path) throw new UpdateError(changed)
+        if (busy(row)) throw new UpdateError(actionBusy)
+      }
+      try {
+        if (busy(row)) { this.result(row,'skipped',actionBusy); continue }
+        for (const alias of related) this.locked.add(alias.def.id)
+        await check()
+        if (trash) {
+          if (!info.trash || !info.path || !this.options.trash || plan!.file !== info.path) throw new UpdateError(changed)
+          try { await this.options.trash(info.path) }
+          catch { throw new UpdateError('휴지통으로 옮기지 못했습니다. Finder에서 이 경로의 권한을 확인하세요.') }
+        }
+        const outcome = trash ? 'done' : await install(plan!,uninstall,info.version,this.options.run ?? runInstaller,check)
+        if (outcome === 'current') { this.result(row,'current','현재 버전을 유지했습니다. ' + info.version); continue }
+        const after = await this.scanner().inspect(def)
+        for (const alias of related) manager.agentChanged(alias.def.id,false,true)
+        if (uninstall) {
+          if (after.actual && after.actual === row.actual) throw new UpdateError('실행 파일이 남아 있습니다. 설치 상태를 확인하세요.')
+          this.ctx.disable(related.map(alias => alias.def.id))
+          this.result(row,'removed',(trash ? '실행 ' + (info.trash==='link'?'링크를':'파일을') + ' 휴지통으로 옮겼습니다.' : 'Mac에서 제거했습니다.') + (after.actual ? ' 다른 경로에 설치된 사본이 남아 있습니다.' : ''))
+        } else {
+          if (!after.info.path) throw new UpdateError('업데이트 후 실행 파일이 보이지 않습니다. 설치 경로를 확인하세요.')
+          const version = after.info.version
+          if (version && version === info.version) this.result(row,'current','버전 유지 · ' + version)
+          else this.result(row,'updated', version ? [info.version, version].filter(Boolean).join(' → ') : '자체 업데이트 명령이 완료됐습니다.')
+        }
+      } catch (error) {
+        const message = failure(error)
+        this.result(row,message === actionBusy || message === changed ? 'skipped' : 'failed',message)
+      } finally { this.locked.clear() }
+    }
+  }
+}

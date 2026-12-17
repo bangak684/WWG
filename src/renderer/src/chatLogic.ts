@@ -127,7 +127,7 @@ export function questionEnter(e: Parameters<typeof shouldSend>[0], input: boolea
 }
 
 type Attached = { id: number; name: string; size: number; upload: File }
-export type Draft = { reading?: boolean; files?: (import('../../shared/desk').DeskFile & { upload?: File; fromJob?: string })[]; text: string; images: Attached[]; sending: boolean; sentPrefix?: string; error: string | null }
+export type Draft = { nextEffort?: string | null; reading?: boolean; files?: (import('../../shared/desk').DeskFile & { upload?: File; fromJob?: string })[]; text: string; images: Attached[]; sending: boolean; sentPrefix?: string; error: string | null }
 
 export function initialDraft(existing: Draft | undefined, seed: string): Draft {
   return existing ?? { text: seed, images: [], sending: false, error: null }
@@ -145,6 +145,7 @@ export function draftAfterSend(current: Draft, sent: Draft, success: boolean, er
   if (!success) return { ...draft, sending: false, error }
   return {
     ...draft,
+    ...(sent.nextEffort !== undefined && sent.nextEffort === current.nextEffort ? { nextEffort: undefined } : {}),
     text: draft.text.startsWith(sentPrefix) ? draft.text.slice(sentPrefix.length) : draft.text,
     ...(draft.files ? { files: draft.files.filter((f) => !sent.files?.includes(f)) } : {}),
     images: draft.images.filter((img) => !sent.images.includes(img)),

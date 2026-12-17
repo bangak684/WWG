@@ -10,6 +10,7 @@ import { cliValue, needsNewSession, pickerChoices, pickerKey, scheduleModelRead,
 import { useBackdropClose } from './useBackdropClose'
 
 export type PickerProps = {
+  onManage?: () => void
   onRemote?: (agent: ChatAgent) => void
   clis: CliChoice[]
   settings: ModelSettings
@@ -19,7 +20,7 @@ export type PickerProps = {
 
 type Result = ModelChoice[] | 'error' | null
 
-export function CliPicker({ view, onRemote, clis, settings, models, onPick, onClose }: PickerProps & { view: SessionView; onClose: () => void }) {
+export function CliPicker({ view, onManage, onRemote, clis, settings, models, onPick, onClose }: PickerProps & { view: SessionView; onClose: () => void }) {
   const box = useRef<HTMLDialogElement>(null)
   const backdrop = useBackdropClose()
   const current = cliValue(view)
@@ -186,6 +187,7 @@ export function CliPicker({ view, onRemote, clis, settings, models, onPick, onCl
             <EffortSelect id="picker-effort" view={view} disabled={busy || saving} onChange={(level) => void apply(() => window.wwg.setEffort(view.key, level))} />
           </div>
         )}
+        {onManage && <button type="button" className="button button-small" onClick={() => { box.current?.close(); onManage() }}>CLI 관리</button>}
         <button type="button" className="button button-small" onClick={() => box.current?.close()}>닫기</button>
       </div>
       {(saving || busy) && <p className="cli-status" role="status">{busy ? '실행이 끝난 뒤에 바꿀 수 있습니다' : '적용 중…'}</p>}

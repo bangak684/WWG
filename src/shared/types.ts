@@ -1,3 +1,4 @@
+import type { CliAction, CliActivity, CliInventory } from './cli'
 import type { AgentInput, AgentSettings } from './agents'
 import type { Archived } from './archive'
 import type { CompactSettings } from './compaction'
@@ -76,7 +77,16 @@ export type LibraryItem = {
 export type EffortChoice = { value: string; displayName: string }
 export type ModelChoice = { value: string; displayName: string; supportsAutoMode: boolean; resolvedModel?: string; effortChoices?: EffortChoice[] }
 
+export type FollowupAction = 'retry' | 'pause' | 'resume' | 'now' | 'remove' | 'edit'
+export type QueuedMessage = { backup?: 'saving' | 'saved' | 'failed'; id: string; preview: string; images: number; effort: string | null }
+export type Outbox = { items: QueuedMessage[]; paused?: string; delivering?: string; interrupting?: string }
+export type Origin = { key: string; sessionId: string | null; title: string; kind: 'fork' | 'aside'; questions: number; clipped: boolean; attachments: number }
 export type SessionView = {
+  origin?: Origin
+  outbox?: Outbox
+  checkpoints?: { id: string; count: number; undo: boolean; reason?: string }[]
+  teamId?: string
+  teamResult?: { status: 'done' | 'failed' | 'canceled'; text: string }
   imageInput?: boolean // ACP 초기화 전에는 미정. false면 메시지에 임시 파일 경로를 붙인다.
   subagent?: boolean
   key: string // 이 앱 실행 동안의 식별자. 지난 세션은 sessionId, 새 세션은 `new:<uuid>`
@@ -103,6 +113,7 @@ export type SessionView = {
   contextReport?: { turn?: string; at: number } | null
   turnId?: string // 지금 측정하는 사용자 메시지
   turnUsage?: import('./turn-tokens').TurnTokens | null // CLI가 보고한 이번 요청만. 화면 추정치는 저장하지 않는다.
+  turnUsageInterim?: boolean // usage_update의 마지막 중간 보고. 응답 종료 시 확정치가 없는 CLI가 있다.
   turnStartedAt?: number // 지금 차례를 시작한 때. 실행 중에 걸린 시간을 보인다
   compacting?: boolean // 지금 대화를 압축하는 중
   usage: Usage | null // 이 세션이 지금까지 쓴 비용과 토큰(추정). 알려 주지 않는 에이전트는 null
@@ -119,7 +130,7 @@ export type WwgEvent =
   | { type: 'select'; key: string } // 알림을 눌렀을 때 그 세션을 화면에 연다
 
 export type StoredDraft = {
-  id: string; kind: 'session' | 'chat' | 'batch'; text: string; title: string
+  id: string; kind: 'session' | 'chat' | 'batch' | 'queued'; effort?: string | null; images?: number; text: string; title: string
   at: number; dir: string; agent: string; session: string | null
 }
 export interface WwgApi {
@@ -141,6 +152,10 @@ export interface WwgApi {
   removeWorkspace(dir: string): Promise<string[]>
   openWorkspace(dir: string): Promise<void> // Finder에서 연다
   sessions(dir: string): Promise<SessionMeta[]>
+  cliInventory(search?: string): Promise<CliInventory>
+  revealCli(id: string): Promise<void>
+  cliActivity(): Promise<CliActivity>
+  manageCli(action: CliAction, id?: string): Promise<CliActivity>
   agentSettings(): Promise<AgentSettings[]>
   saveAgent(input: AgentInput): Promise<boolean>
   setAgentEnabled(id: string, enabled: boolean): Promise<void>
@@ -149,7 +164,8 @@ export interface WwgApi {
   open(dir: string, sessionId: string | null, agent?: string, options?: OpenOptions): Promise<SessionView> // agent와 options는 새 세션에만 쓴다
   stageImage(bytes: Uint8Array): Promise<string>
   discardImages(ids: string[]): Promise<void>
-  send(key: string, text: string, images?: ImageInput[] | { tokens: string[] }): Promise<boolean> // 확인 창에서 취소하면 false. CLI에 맞춰 이미지 블록 또는 첨부 파일로 전달한다
+  followup(key: string, id: string, action: FollowupAction): Promise<{ text: string; effort: string | null } | null>
+  send(key: string, text: string, images?: ImageInput[] | { tokens: string[] }, effort?: string | null): Promise<boolean> // 확인 창에서 취소하면 false. CLI에 맞춰 이미지 블록 또는 첨부 파일로 전달한다
   pathForFile(file: File): string // 끌어 놓은 파일의 경로. 메인 프로세스를 거치지 않는다
   interrupt(key: string): Promise<void>
   answer(key: string, requestId: string, answer: RequestAnswer): Promise<void>
@@ -180,7 +196,7 @@ export interface WwgApi {
   setMultiSettings(settings: MultiSettings): Promise<MultiSettings>
   subagentSettings(): Promise<SubagentSettings>
   setSubagentSettings(settings: SubagentSettings): Promise<SubagentSettings>
-  fork(key: string, entryId: string): Promise<{ view: SessionView; text: string }> // 그 글 앞까지의 대화로 새 세션을 연다. text는 입력창에 채울 글
+  fork(key: string, entryId: string, mode?: 'aside'): Promise<{ view: SessionView; text: string }> // 그 글 앞까지의 대화로 새 세션을 연다. text는 입력창에 채울 글
   renameSession(sessionId: string, title: string): Promise<void>
   archiveSession(sessionId: string): Promise<void> // 목록에서 숨긴다. 14일 뒤 기록까지 지운다
   archived(): Promise<Archived[]>

@@ -28,6 +28,7 @@ type Handlers = {
   onHome: () => void
   onInbox?: () => void
   pendingCount?: number
+  queuedCount?: number
   draftIssue?: string
   mainOnly?: boolean
   onMainOnly?: (enabled: boolean) => void
@@ -248,10 +249,10 @@ export function SessionList({ awake, state, rows, agents, providers, pins, close
           {rows.waiting.length > 0 && <span className="badge badge-wait">{rows.waiting.length}</span>}
           <kbd>⌘L</kbd>
         </button>
-        <button className="quiet nav-home desk-open" onClick={handlers.onInbox} title={handlers.draftIssue || '승인과 질문을 확인하고 저장된 세션 초안을 엽니다'}>
+        <button className="quiet nav-home desk-open" onClick={handlers.onInbox} title={handlers.draftIssue || '승인, 전송 대기 메시지와 저장한 초안을 확인합니다'}>
           <Glyph name="inbox" size={14} />
           <span className="nav-label">작업함</span>
-          {handlers.pendingCount ? <span className="badge badge-wait">{handlers.pendingCount}</span> : handlers.draftIssue ? <span className="badge badge-error" role="alert">초안 오류</span> : <kbd>⌘I</kbd>}
+          {handlers.pendingCount ? <span className="badge badge-wait">{handlers.pendingCount}</span> : handlers.draftIssue ? <span className="badge badge-error" role="alert">초안 오류</span> : handlers.queuedCount ? <span className="badge">대기 {handlers.queuedCount}</span> : <kbd>⌘I</kbd>}
         </button>
         <button className="quiet find" onClick={handlers.onFind}>
           <Glyph name="search" size={14} />

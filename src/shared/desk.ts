@@ -9,6 +9,12 @@ export type DesktopStatus = {
   installed: boolean; running: boolean; enabled: boolean; registered: boolean
   lastContact: number; lastPoll: number; issue: string
 }
+export const STAGES = { plan: '설계', build: '구현', review: '코드 검토', test: '테스트', fix: '재수정', report: '결과 정리' }
+export type Stage = keyof typeof STAGES
+export type TeamStep = { stage: Stage; round: number }
+export type Verdict = 'pass' | 'fix' | 'blocked'
+export const OUTCOMES = { pass: '검토·테스트 통과', fix: '추가 수정 필요', blocked: '판정 확인 필요' }
+export type TeamInput = { key: string; prompt: string; build: string; review: string; test: string; limit: number }
 export const MAX_JOBS = 6
 export const FILE_LIMIT = 8 * 1024 * 1024
 export const STATUSES = {
@@ -24,6 +30,8 @@ export type JobInput = {
 export type Update = { at: number; kind: 'progress' | 'question' | 'answer' | 'extra' | 'cancel'; text: string }
 export type Job = Omit<JobInput, 'files'> & {
   id: string; group: string; dir: string; created: number; updated: number; status: JobStatus
+  team?: TeamStep & { limit: number; outcome?: Verdict }
+  step?: TeamStep & { verdict?: Verdict }
   imageUsage?: ImageUsage
   thread?: string; source: 'app' | 'desktop'; roleName?: string; roleInstructions?: string; key?: string; sessionId?: string; usedModel?: string; usedEffort?: string
   files: DeskFile[]; artifacts: DeskFile[]; updates: Update[]; answer: string; error: string
@@ -33,6 +41,7 @@ export type DeskSnapshot = {
 }
 export type DeskAction =
   | GenerationRequest
+  | ({ type: 'team' } & TeamInput)
   | { type: 'roles'; roles: Role[] }
   | { type: 'desktop'; operation: 'connect' | 'stop' | 'remove' | 'check' }
   | { type: 'list' }

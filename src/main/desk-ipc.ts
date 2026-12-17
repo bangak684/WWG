@@ -7,12 +7,13 @@ import { RATIOS } from '../shared/image-generation'
 import { ImageUploads } from './image-uploads'
 import { MAX_IMAGE_BYTES } from '../shared/attachments'
 import type { DesktopLink } from './desktop-link'
-import { Desk, jobRows, roleList } from './desk'
+import { Desk, jobRows, roleList, teamRequest } from './desk'
 import { readPicture } from './pictures'
 
 const id = z.string().uuid()
 const action = z.discriminatedUnion('type', [
   z.object({ type: z.literal('list') }),
+  teamRequest,
   z.strictObject({ type: z.literal('generateImage'), prompt: z.string().trim().min(1).max(32000), ratio: z.enum(RATIOS), thread: id.optional(),
     reference: z.union([
       z.strictObject({ job: id, file: id }),
@@ -80,6 +81,7 @@ export function registerDesk(
         desk.chat(a.agent, a.thread, a.text, a.files, files)
         break
       }
+      case 'team': desk.collaborate(a); break
       case 'submit':
         if (a.rows.some((r) => r.agent === DESKTOP) && !desktop.snapshot().enabled) throw new Error('ChatGPT 앱 연결을 먼저 켜세요.')
         desk.dispatch(a.dir, a.rows)

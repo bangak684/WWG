@@ -5,6 +5,7 @@ import { commandText, type AgentInput, type AgentSettings } from '../shared/agen
 import { CLAUDE, CLAUDE_PAUSED, pausedModel, type AgentChoice } from '../shared/types'
 import { acpSdk } from './acp'
 import { saveJson } from './json-file'
+import { CliMaintenance, type CliOptions } from './cli-maintenance'
 import type { SessionManager } from './sessions'
 
 // ACP(Agent Client Protocol)를 stdio로 말하는 명령 하나가 에이전트 하나다
@@ -41,7 +42,7 @@ function isDef(v: unknown): v is AgentDef {
 
 // 파일 내용: {"agents": [{"id": "...", "name": "...", "command": "...", "args": ["..."]}]}
 // 기본 목록에 더하고, 같은 id는 파일의 것이 이긴다. 파일이 없거나 틀리면 기본 목록만 쓴다.
-type AgentFile = { agents: unknown[]; enabled?: Record<string, boolean> }
+type AgentFile = { agents: unknown[]; hidden?: string[]; enabled?: Record<string, boolean> }
 
 function readAgents(file: string): AgentFile {
   try {
@@ -93,16 +94,17 @@ function parseInput(value: unknown): AgentInput {
 const preset = (id: string) => AGENT_PRESETS.find((a) => a.id === id)
 type AgentSessions = Pick<SessionManager, 'busyAgent' | 'agentChanged'>
 
-export function createAgentStore(file: string, path: string, index: SessionIndex) {
+export function createAgentStore(file: string, path: string, index: SessionIndex, options?: CliOptions) {
   let data = readAgents(file)
   let all = mergeAgents(data)
   const paused = (def: AgentDef) => CLAUDE_PAUSED && (pausedModel(def.id) || pausedModel(def.command.split('/').at(-1) ?? '') ||
     def.args.some((arg) => arg.includes('@anthropic-ai/claude-code') || arg.includes('claude-code-acp')))
-  const build = () => Object.fromEntries(all.filter((a) => !paused(a)).map((def) => [def.id, acpSdk(def, index)]))
+  const hidden = (id: string) => Array.isArray(data.hidden) && !!preset(id) && data.hidden.includes(id)
+  const build = () => Object.fromEntries(all.filter((a) => !paused(a) && !hidden(a.id)).map((def) => [def.id, acpSdk(def, index)]))
   let sdks = build()
   const scan = () => new Set(all.filter((a) => installed(a.command, path)).map((a) => a.id))
   let found = scan()
-  const enabled = (def: AgentDef) => !paused(def) && (data.enabled?.[def.id] ?? found.has(def.id)) === true
+  const enabled = (def: AgentDef) => !paused(def) && !hidden(def.id) && (data.enabled?.[def.id] ?? found.has(def.id)) === true
   const delegates = new Map<string, number>()
 
   function save(next: AgentFile) {
@@ -113,15 +115,63 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
     found = scan()
   }
 
+  const maintenance = new CliMaintenance({
+    path, defs: () => all.filter(a => !paused(a)), hidden, delegated: id => delegates.has(id),
+    rescan: () => { found = scan() },
+    disable(ids) {
+      const enabled = { ...data.enabled }
+      for (const id of ids) enabled[id] = false
+      save({ ...data, enabled })
+      for (const id of ids) options?.deactivate?.(id)
+    },
+    connect(def, command, manager) {
+      if (!all.includes(def) || !isAbsolute(command) || !installed(command,path)) bad()
+      const next = { ...def, command }
+      const custom = data.agents.some(item => item === def)
+      save({ ...data, agents: custom ? data.agents.map(item=>item===def ? next : item) : [...data.agents, next],
+        enabled: { ...data.enabled, [def.id]:true } })
+      manager.agentChanged(def.id,false,true)
+    },
+    change(id, hide, manager) {
+      if (!preset(id)) {
+        if (!hide) bad()
+        removeCustom(id, manager)
+        return
+      }
+      const next = all.filter(a => hidden(a.id) && a.id !== id).map(a => a.id)
+      if (hide) next.push(id)
+      const enabled = { ...data.enabled }
+      if (hide) enabled[id] = false
+      else delete enabled[id]
+      save({ ...data, hidden: next, enabled })
+      if (hide) {
+        manager.agentChanged(id, true)
+        options?.deactivate?.(id)
+      }
+    },
+  }, options)
+  function ensureIdle() {
+    if (maintenance.running) throw new Error('CLI 관리 작업이 끝난 뒤 다시 시도하세요.')
+  }
+  function removeCustom(id: string, manager: AgentSessions) {
+    editable(id,manager)
+    const enabled = { ...data.enabled }
+    delete enabled[id]
+    save({ ...data, enabled, agents: data.agents.filter((a) => !isDef(a) || a.id !== id) })
+    manager.agentChanged(id, true)
+    options?.deactivate?.(id)
+  }
+
   function editable(id: string, manager: AgentSessions) {
     const def = all.find((a) => a.id === id)
     if (!def || preset(id)) bad()
-    if (manager.busyAgent(id) || delegates.has(id)) throw new Error('이 CLI에서 실행 중인 세션이 있어 고치거나 지울 수 없습니다. 먼저 중단하거나 끝나기를 기다리세요.')
+    if (manager.busyAgent(id) || delegates.has(id) || options?.externalBusy?.(id)) throw new Error('이 CLI에서 실행 중인 세션이 있어 고치거나 지울 수 없습니다. 먼저 중단하거나 끝나기를 기다리세요.')
     return def
   }
 
   return {
-    get all() { return all },
+    maintenance,
+    get all() { return all.filter(a => !hidden(a.id)) },
     get sdks() { return sdks },
     get enabled() { return all.filter(enabled) },
     get choices(): AgentChoice[] {
@@ -131,21 +181,24 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
     },
     settings(): AgentSettings[] {
       found = scan()
-      return all.filter((def) => !paused(def)).map((def) => {
+      return all.filter((def) => !paused(def) && !hidden(def.id)).map((def) => {
         const { id, name, command, args } = def
         const base = preset(id)
         return { id, name, command, args, preset: !!base, login: base?.login, installed: found.has(id), enabled: enabled(def) }
       })
     },
     setEnabled(id: string, value: unknown) {
-      if (!all.some((a) => a.id === id) || typeof value !== 'boolean') bad()
+      ensureIdle()
+      if (!all.some((a) => a.id === id && !hidden(id)) || typeof value !== 'boolean') bad()
       save({ ...data, enabled: { ...data.enabled, [id]: value } })
     },
     async save(value: unknown, ask: (message: string, yes: string) => Promise<boolean>, manager: AgentSessions) {
+      ensureIdle()
       const input = parseInput(value)
       const old = input.id === undefined ? undefined : editable(input.id, manager)
       if (!await ask(`${input.name}을(를) 저장할까요?\n이 CLI를 쓸 때 다음 명령이 실행됩니다.\n\n${commandText(input)}`, '저장')) return false
       // 확인 창이 떠 있는 동안 세션이 시작되거나 같은 항목이 바뀔 수 있다.
+      ensureIdle()
       if (old && editable(old.id, manager) !== old) bad()
       let id = old?.id
       if (!id) {
@@ -159,15 +212,12 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
       return true
     },
     remove(id: string, manager: AgentSessions) {
-      editable(id, manager)
-      const enabled = { ...data.enabled }
-      delete enabled[id]
-      save({ ...data, enabled, agents: data.agents.filter((a) => !isDef(a) || a.id !== id) })
-      manager.agentChanged(id, true)
+      ensureIdle()
+      removeCustom(id,manager)
     },
     // 이미 열린 Claude 세션에 남아 있는 도구도 실행 직전에 현재 명령과 쓰기 선택을 확인한다.
     beginDelegate(def: AgentDef) {
-      if (!all.includes(def) || !enabled(def)) throw new Error('사용 CLI가 바뀌었거나 꺼져 있습니다.')
+      if (!all.includes(def) || !enabled(def) || maintenance.holds(def.id)) throw new Error('사용 CLI가 바뀌었거나 꺼져 있습니다.')
       delegates.set(def.id, (delegates.get(def.id) ?? 0) + 1)
       return () => {
         const count = delegates.get(def.id)! - 1

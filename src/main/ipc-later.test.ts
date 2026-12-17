@@ -37,7 +37,7 @@ function setup(over: { busy?: boolean; dirty?: boolean; confirm?: boolean } = {}
 }
 
 test('채널 목록', () => {
-  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'agentSettings', 'archiveSession', 'archived', 'cliModels', 'compactSettings', 'deleteSession', 'fork', 'limits', 'mergeWorktree', 'modelSettings', 'multiSettings', 'openWorkspace', 'pushWorktree', 'removeAgent', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'rewindFiles', 'runScheduleNow', 'saveAgent', 'schedules', 'setAgentEnabled', 'setBadge', 'setCompactSettings', 'setLook', 'setModelSettings', 'setMultiSettings', 'setScheduleEnabled', 'setSubagentSettings', 'subagentSettings'].map((n) => `wwg:${n}`))
+  expect([...setup().handlers.keys()].sort()).toEqual(['addSchedule', 'agentSettings', 'archiveSession', 'archived', 'cliActivity', 'cliInventory', 'cliModels', 'compactSettings', 'deleteSession', 'fork', 'limits', 'manageCli', 'mergeWorktree', 'modelSettings', 'multiSettings', 'openWorkspace', 'pushWorktree', 'removeAgent', 'removeSchedule', 'removeWorktree', 'renameSession', 'restoreSession', 'revealCli', 'rewindFiles', 'runScheduleNow', 'saveAgent', 'schedules', 'setAgentEnabled', 'setBadge', 'setCompactSettings', 'setLook', 'setModelSettings', 'setMultiSettings', 'setScheduleEnabled', 'setSubagentSettings', 'subagentSettings'].map((n) => `wwg:${n}`))
 })
 
 test('WWG가 만든 워크트리만, 도는 세션이 없을 때만 지운다', async () => {

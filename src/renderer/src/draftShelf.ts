@@ -22,6 +22,8 @@ export async function restoreDrafts() {
     readFailed = reply.failed
   } catch { readFailed = true }
 }
+const recoveredCount = () => records.reduce((n,record)=>n+Number(record.kind === 'queued'),0)
+export function useRecoveredCount() { return useSyncExternalStore(subscribe,recoveredCount,recoveredCount) }
 export function useDrafts() { return useSyncExternalStore(subscribe, () => records, () => records) }
 export function useDraftIssue() { return useSyncExternalStore(subscribe, draftIssue, draftIssue) }
 export function useFailedDraftCount() { return useSyncExternalStore(subscribe, () => failed.size, () => failed.size) }
@@ -48,7 +50,7 @@ export const sessionDraft = (v: SessionView) => records.find((r) => r.kind === '
   (r.id === 'session:' + v.key || (v.sessionId && r.session === v.sessionId)))
 export function putDraft(data: Omit<StoredDraft, 'at'>) {
   const before = getDraft(data.id)
-  if (before?.text === data.text && before.session === data.session && before.agent === data.agent || !before && !data.text) return
+  if (before?.text === data.text && before.session === data.session && before.agent === data.agent && before.effort === data.effort || !before && !data.text) return
   const next = { ...data, title: data.title.slice(0, 1024), at: Date.now() }
   records = records.filter((v) => v.id !== next.id)
   if (next.text) records.unshift(next)

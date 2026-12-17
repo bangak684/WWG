@@ -13,6 +13,7 @@ import { isLocalLink } from '../../shared/links'
 import { FileLink, linkedChildren, linkedText, ReplyFiles, ResultLink, spacedLinks, webAddress } from './MessageLinks'
 import { writtenPictures } from './pictureSource'
 import { TurnMeter } from './TurnMeter'
+import { FollowupQueue, effortLabel } from './FollowupQueue'
 import { contextLabels } from '../../shared/context-window'
 import { isPicturePath } from '../../shared/pictures'
 import { useImageDrop, type Dropped } from './imageDrop'
@@ -27,6 +28,8 @@ import { Copy } from './Copy'
 import { cliModelLabel } from './cli'
 import { CliPicker, type PickerProps } from './CliPicker'
 import { EffortSelect } from './EffortSelect'
+import { Outline, Quoted, SelectionMenu } from './ConversationTools'
+import { questionWindow, quoteText, readQuotes, writeQuotes, type QuestionRow } from './conversation'
 import { FindBar } from './Find'
 import { Recover } from './Recover'
 import { focusRequest, RequestCard } from './RequestCard'
@@ -128,8 +131,12 @@ function ToolEntry({ entry, tools }: { entry: Extract<Entry, { kind: 'tool' }>; 
   )
 }
 
-// 사용자 글에서 할 수 있는 일. 없으면 단추를 그리지 않는다(다른 에이전트의 세션, 아직 기록이 없는 세션)
-type Rewinds = { status: (entryId: string) => true | string | undefined; files: (entryId: string) => void; fork: (entryId: string) => void }
+// 사용자 글마다 파일을 복원할 수 있는지와 대화를 갈라낼 수 있는지를 따로 표시한다.
+type Rewinds = {
+  marks?: Map<string, NonNullable<SessionView['checkpoints']>[number]>
+  busy: boolean
+  quote: (value: string) => void
+  status: (entryId: string) => true | string | undefined; files: (entryId: string) => void; fork: (entryId: string) => void }
 
 function Speaker({ name }: { name: string }) {
   return <div className="speaker"><Mark size={18} /><span>{name}</span></div>
@@ -139,10 +146,15 @@ const EntryView = memo(function EntryView({ entry, rewinds, tools, speaker }: { 
   switch (entry.kind) {
     case 'user': {
       const status = rewinds?.status(entry.id)
+      const point = rewinds?.marks?.get(entry.id)
+      const unavailable = rewinds?.busy ? '작업이 끝나면 파일을 되돌릴 수 있습니다.' :
+        rewinds?.marks && !point ? '이 질문에는 WWG가 저장한 복원 지점이 없습니다.' :
+        point?.reason || (point?.count === 0 ? '기록된 파일 변경이 없습니다.' : '')
+      const { quotes, body } = readQuotes(entry.text)
       return (
         <div data-entry={entry.id} className="msg msg-user">
           <div className="msg-user-body">
-            {linkedText(entry.text)}
+            <Quoted quotes={quotes} />{linkedText(body)}
             {entry.previews?.length ? <span className="sent-pictures">{entry.previews.map((src, i) =>
               <Picture key={src} src={src} alt={'보낸 이미지 ' + (i + 1)} />)}</span>
               : entry.images ? <span className="msg-images">이미지 {entry.images}장</span> : null}
@@ -151,9 +163,9 @@ const EntryView = memo(function EntryView({ entry, rewinds, tools, speaker }: { 
             <span className="msg-actions">
               {entry.text && <Copy text={() => entry.text} label="내 글 복사" icon />}
               {rewinds && <>
-                <button className="quiet" title="이 글을 보내기 전의 파일 상태로 되돌린다. 대화는 그대로 둔다" onClick={() => rewinds.files(entry.id)}>
+                <button className="quiet" disabled={!!unavailable} title={unavailable || (point?.undo ? '직전에 되돌린 파일을 복구합니다. 다음 질문 전까지 가능합니다.' : '이 글을 보내기 전의 파일 상태로 되돌립니다. 변경 목록을 먼저 확인합니다.')} onClick={() => rewinds.files(entry.id)}>
                   <Glyph name="undo" size={12} />
-                  <span>파일 되돌리기</span>
+                  <span>{point?.undo ? '되돌리기 취소' : '파일 되돌리기'}{!unavailable && !!point?.count && ' · ' + point.count}</span>
                 </button>
                 <button className="quiet" disabled={status === true} title="이 글 앞까지의 대화로 새 세션을 열고, 이 글을 입력창에 채운다" onClick={() => rewinds.fork(entry.id)}>
                   <Glyph name="fork" size={12} />
@@ -173,7 +185,11 @@ const EntryView = memo(function EntryView({ entry, rewinds, tools, speaker }: { 
         <div data-entry={entry.id} className="answer">
           {speaker && <Speaker name={speaker} />}
           <Prose text={entry.text} />
-          <span className="msg-actions"><Copy text={() => entry.text} label="답 복사" icon /></span>
+          <span className="msg-actions">
+            {rewinds && entry.text && <button className="quiet" title="답변 전체를 인용합니다. 필요한 부분만 드래그해도 됩니다." onClick={() => rewinds.quote(entry.text)}>
+              <Glyph name="quote" size={12} />인용</button>}
+            <Copy text={() => entry.text} label="답 복사" icon />
+          </span>
         </div>
       )
     case 'tool':
@@ -223,9 +239,11 @@ type Reading = {
   tools: Set<string>
   top?: number
   anchor?: { id: string; offset: number }
+  end?: number
 }
 
-function Thread({ view, cli, model, rewinds, remote }: { remote?: RemoteActions; view: SessionView; cli: string; model: string; rewinds?: Rewinds }) {
+type Navigate = { current: ((row: QuestionRow) => void) | null }
+function Thread({ view, cli, model, rewinds, remote, navigate }: { navigate: Navigate; remote?: RemoteActions; view: SessionView; cli: string; model: string; rewinds?: Rewinds }) {
   const box = useRef<HTMLDivElement>(null)
   const user = view.entries.findLast((entry) => entry.kind === 'user')?.id
   const saved = useRef<Reading | null>(null)
@@ -235,7 +253,26 @@ function Thread({ view, cli, model, rewinds, remote }: { remote?: RemoteActions;
   const [jump, setJump] = useState<ReturnType<typeof requestJump>>(null)
   const hidden = threadStart(view.entries, first)
   const streaming = useDeferredValue(view.streamingText)
-  const items = useMemo(() => groupTurns(view.entries.slice(hidden)), [view.entries, hidden])
+  const [end, setEnd] = useState(reading.end)
+  const [target, setTarget] = useState<{id: string}>()
+  const later = !!end && end < view.entries.length
+  const items = useMemo(() => groupTurns(view.entries.slice(hidden, end)), [view.entries, hidden, end])
+  useLayoutEffect(() => {
+    navigate.current = row => {
+      const at = view.entries.findIndex(e => e.id === row.id)
+      if (at === -1) return
+      const next = questionWindow(view.entries, at)
+      reading.expanded = true
+      reading.first = next.first
+      reading.end = next.end
+      reading.top = 0
+      reading.anchor = { id: row.id, offset: 24 }
+      setRange({ first: next.first, away: true })
+      setEnd(next.end)
+      setTarget({ id: row.id })
+    }
+    return () => { navigate.current = null }
+  }, [view.entries, navigate, reading])
   const active = view.state === 'running' || view.state === 'requires_action'
 
   const checkRequests = useCallback(() => {
@@ -270,6 +307,17 @@ function Thread({ view, cli, model, rewinds, remote }: { remote?: RemoteActions;
     }
   }
   const toBottom = () => {
+    if (reading.end || reading.expanded) {
+      reading.end = undefined
+      reading.first = undefined
+      reading.expanded = false
+      reading.top = undefined
+      reading.anchor = undefined
+      setEnd(undefined)
+      setRange({ first: undefined, away: false })
+      if (box.current) box.current.scrollTop = box.current.scrollHeight
+      return
+    }
     const el = box.current!
     el.scrollTop = el.scrollHeight
     remember(el, false)
@@ -300,6 +348,18 @@ function Thread({ view, cli, model, rewinds, remote }: { remote?: RemoteActions;
     return () => resize.disconnect()
   }, [view.key, user, hidden, items, checkRequests, reading])
 
+  useLayoutEffect(() => {
+    if (!target) return
+    const el = box.current!
+    const item = el.querySelector<HTMLElement>('[data-entry="' + CSS.escape(target.id) + '"]')
+    if (!item) return
+    el.scrollTop += item.getBoundingClientRect().top - el.getBoundingClientRect().top - 24
+    remember(el, later || el.scrollHeight - el.scrollTop - el.clientHeight > 48)
+    item.classList.add('found-question')
+    const timer = setTimeout(() => item.classList.remove('found-question'), 1800)
+    return () => { clearTimeout(timer); item.classList.remove('found-question') }
+  }, [target])
+
   const more = () => {
     remember(box.current!, true)
     reading.expanded = true
@@ -313,7 +373,7 @@ function Thread({ view, cli, model, rewinds, remote }: { remote?: RemoteActions;
       ref={box}
       onScroll={(e) => {
         const el = e.currentTarget
-        remember(el, el.scrollHeight - el.scrollTop - el.clientHeight >= 48)
+        remember(el, later || el.scrollHeight - el.scrollTop - el.clientHeight >= 48)
         if (view.pending.length) checkRequests()
       }}
     >
@@ -371,7 +431,13 @@ function Thread({ view, cli, model, rewinds, remote }: { remote?: RemoteActions;
             const live = active && item.current
             return <Work key={`${item.id}:${live}`} entries={item.entries} live={live} reading={reading} />
           })}
-          {streaming && (
+          {later && <button className="quiet thread-more" onClick={() => {
+            remember(box.current!, true)
+            const next = Math.min(view.entries.length, end! + 200)
+            reading.end = next < view.entries.length ? next : undefined
+            setEnd(reading.end)
+          }}>이후 대화 더 보기 ({view.entries.length - end!})</button>}
+          {!later && streaming && (
             <div className="answer">
               {view.entries.at(-1)?.kind !== 'assistant' && <Speaker name={cli} />}
               <Prose text={streaming} streaming />
@@ -379,7 +445,7 @@ function Thread({ view, cli, model, rewinds, remote }: { remote?: RemoteActions;
           )}
         </PictureSession.Provider>
         {/* 보내고 첫 글이 오기 전, 도구가 도는 동안에도 살아 있음을 보인다 */}
-        {view.state === 'running' && !streaming && (
+        {!later && view.state === 'running' && !streaming && (
           <p className="thinking" role="status">
             <i /><i /><i />
             {remote?.info.agent === IMAGE ? <span>{remote.info.turns[0]?.status === 'starting' ? 'ChatGPT에 이미지 요청을 전달하고 있습니다' : '이미지를 만들고 있습니다'}</span> : remote && <span>{remote.info.turns[0]?.status === 'queued' ? '수신 대기 중' : '응답을 작성하고 있습니다'}</span>}
@@ -417,7 +483,7 @@ export function bindDraft(v: SessionView) {
   const id = stored?.id ?? old?.id ?? 'session:' + v.key
   bindings.set(v.key, { id, agent: v.agent, dir: v.dir, title: v.title, session })
   const draft = drafts.get(v.key)
-  if (!draft && stored) seedDraft(v.key, stored.text)
+  if (!draft && stored) saveDraft(v.key, { ...initialDraft(undefined, stored.text), nextEffort: stored.effort })
   else if (draft?.text && (!old || old.session !== session || old.agent !== v.agent)) saveDraft(v.key, draft)
 }
 export function eraseDraft(id: string) {
@@ -434,7 +500,9 @@ export function recoverDraft(v: SessionView, id: string) {
   bindDraft(v)
   const draft = drafts.get(v.key)
   if (draft?.text && draft.text !== item.text) throw new Error('이미 작성 중인 글이 있습니다. 초안 내용을 복사해 주세요.')
-  saveDraft(v.key, editDraft(draft ?? emptyDraft, item.text))
+  const next = editDraft(draft ?? emptyDraft, item.text)
+  if (item.effort !== undefined) next.nextEffort = item.effort
+  saveDraft(v.key, next)
   if (bindings.get(v.key)?.id !== id) discardDraft(item)
 }
 const drafts = new Map<string, Draft>()
@@ -449,8 +517,18 @@ function subscribe(listener: () => void) {
 function saveDraft(key: string, draft: Draft) {
   drafts.set(key, draft)
   const meta = bindings.get(key)
-  if (meta && !draft.sending) putDraft({ ...meta, kind: chatAgent(meta.agent) ? 'chat' : 'session', text: draft.text })
+  if (meta && !draft.sending) putDraft({ ...meta, kind: chatAgent(meta.agent) ? 'chat' : 'session', text: draft.text, effort: draft.nextEffort })
   listeners.forEach((listener) => listener())
+}
+
+export function useTeamDraft(key: string) {
+  const current = () => drafts.get(key) ?? emptyDraft
+  const draft = useSyncExternalStore(subscribe, current, current)
+  return {
+    text: draft.text, locked: !!(draft.reading || draft.sending), attached: !!(draft.images.length || draft.files?.length),
+    edit: (text: string) => saveDraft(key, editDraft(current(), text)),
+    clear: () => { if (current().text === draft.text) saveDraft(key, editDraft(current(), '')) },
+  }
 }
 
 export function seedDraft(key: string, text: string) {
@@ -581,7 +659,8 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
   }, [])
   useLayoutEffect(() => bindDraft(view), [view.key, view.sessionId, view.agent, view.entries.length > 0])
   const current = () => drafts.get(view.key) ?? emptyDraft
-  const { text, images, files = [], sending, reading, error } = useSyncExternalStore(subscribe, current, current)
+  const { text, images, files = [], sending, reading, error, nextEffort } = useSyncExternalStore(subscribe, current, current)
+  const { quotes, body } = useMemo(() => view.agent === IMAGE ? { quotes: [], body: text } : readQuotes(text), [text, view.agent])
   const image = view.agent === IMAGE
   const [ratio, setRatio] = useState<Ratio>('auto')
   const guide = inputGuide(view.imageInput)
@@ -591,6 +670,12 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
   const picker = useRef<HTMLInputElement>(null)
   const active = view.state === 'running' || view.state === 'requires_action'
   const hasEffort = !remote && view.effortChoices.length > 0
+  const canQueue = !remote && !view.teamId && view.agent !== CLAUDE
+  const queuing = canQueue && (active || !!view.outbox?.items.length)
+  const pending = view.outbox?.items.at(-1)
+  const targetEffort = nextEffort !== undefined ? nextEffort : pending ? pending.effort : view.effort
+  const effortMissing = canQueue && nextEffort != null && !view.effortChoices.some(c=>c.value===nextEffort)
+  const effortForNext = hasEffort && canQueue && (queuing || nextEffort !== undefined)
   const fullLabel = cliModelLabel(cli, view.model, choices.models, view)
   const buttonLabel = hasEffort ? cliModelLabel(cli, view.model, choices.models) : fullLabel
 
@@ -609,6 +694,9 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
   const attach = (files: File[]) => attachToDraft(view, { files })
   const submit = async () => {
     const draft = current()
+    if (view.teamId) return
+    if (effortMissing) return setError('추론 강도를 확인하거나 현재 설정을 선택한 뒤 보내세요.')
+    if (!body.trim() && quotes.length && !draft.images.length) return setError('인용한 내용에 질문을 덧붙여 주세요.')
     if ((!draft.text.trim() && !draft.images.length) || draft.sending || draft.reading) return
     if (image && (active || !remote?.info.connected)) return
     update({ sending: true, error: null })
@@ -633,7 +721,7 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
         return
       }
       for (const img of draft.images) await prepareImage(img.upload, tokens)
-      const sent = tokens.length ? await window.wwg.send(view.key, draft.text, { tokens }) : await window.wwg.send(view.key, draft.text)
+      const sent = await window.wwg.send(view.key, draft.text, tokens.length ? { tokens } : undefined, effortForNext ? targetEffort : undefined)
       saveDraft(view.key, draftAfterSend(current(), draft, sent))
     } catch (err) {
       if (tokens.length) void window.wwg.discardImages(tokens).catch(() => {})
@@ -651,6 +739,15 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
     >
       {error ? <NoticeBar item={{ kind: 'error', text: error }} onClose={() => setError(null)} /> : notice}
       {(!remote || (image && view.turnUsage)) && view.turnId && <TurnMeter key={view.turnId} id={view.turnId} view={view} />}
+      {canQueue && <FollowupQueue view={view} locked={!!(text || images.length || reading || sending)} onError={setError}
+        onEdit={(value, level) => {
+          const previous = current()
+          saveDraft(view.key, { ...editDraft(previous, [value, previous.text].filter(Boolean).join('\n\n')), nextEffort: level })
+          box.current?.focus()
+        }} />}
+      {effortMissing && <div className="followup-retry" role="status">선택한 추론 강도({nextEffort})를 현재 모델에서 확인할 수 없습니다.
+        <button type="button" className="button button-small" onClick={()=>update({nextEffort:undefined,error:null})}>현재 설정 사용</button>
+      </div>}
       {reading && <p className="hint" role="status">첨부 파일 확인 중…</p>}
       {image && remote && <div className="image-explain" role="status">
         {remote.link?.ready ? 'ChatGPT 로그인 · Codex 한도 사용' : remote.link?.message || 'ChatGPT 로그인 확인 중…'}
@@ -677,6 +774,7 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
         </ul>
       )}
       {images.length > 0 && view.imageInput === false && <p className="hint" role="status">전송하면 이 CLI에 첨부 파일의 임시 경로를 전달합니다.</p>}
+      <Quoted quotes={quotes} remove={sending ? undefined : i => setText(writeQuotes(quotes.filter((_, j) => j !== i), body))} />
       <div className="composer-input">
         {/* 끌어 놓기와 붙여넣기도 같은 검사를 거친다. */}
         <input
@@ -696,12 +794,12 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
           data-draft={view.key}
           aria-label="메시지"
           readOnly={!!remote && sending}
-          maxLength={limit}
-          placeholder={image ? (files.length ? '이미지에서 바꿀 내용을 적어 주세요' : '만들고 싶은 이미지를 설명해 주세요') : waiting ? '질문에 답하기' : remote && active ? '추가로 부탁할 내용' : cli + '에 메시지 보내기'}
+          maxLength={limit === undefined ? undefined : Math.max(0, limit - text.length + body.length)}
+          placeholder={view.teamId ? '협업 중입니다. 다음 요청을 미리 작성할 수 있습니다.' : queuing ? '다음 질문을 입력하세요. Enter로 대기열에 추가합니다.' : image ? (files.length ? '이미지에서 바꿀 내용을 적어 주세요' : '만들고 싶은 이미지를 설명해 주세요') : waiting ? '질문에 답하기' : remote && active ? '추가로 부탁할 내용' : cli + '에 메시지 보내기'}
           title="Enter 전송 · Shift+Enter 줄바꿈 · ↑ 지난 글"
           rows={1}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
+          value={body}
+          onChange={(e) => setText(writeQuotes(quotes, e.target.value))}
           onPaste={(e) => {
             // 글 붙여넣기는 그대로 두고, 클립보드에 파일(스크린샷)이 있을 때만 가로챈다
             if (!e.clipboardData.files.length) return
@@ -747,7 +845,7 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
               aria-haspopup="dialog"
               aria-label={buttonLabel}
               aria-expanded={choosing}
-              disabled={active || sending}
+              disabled={active || !!view.teamId || !!view.outbox || sending}
               title={active || sending ? fullLabel + ' · 실행이 끝난 뒤에 바꿀 수 있습니다' : fullLabel}
               onClick={() => setChoosing(true)}
             >
@@ -759,14 +857,16 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
             </button>
           )}
           {hasEffort && (
-            <label className="composer-effort" title={active || sending ? '실행이 끝난 뒤에 바꿀 수 있습니다' : '추론 강도'}>
+            <label className={'composer-effort' + (effortForNext ? ' is-next' : '')}
+              title={effortForNext ? '현재 강도는 ' + effortLabel(view, view.effort) + '입니다. 선택한 값은 다음 메시지부터 적용됩니다.' : '추론 강도'}>
               <Glyph name="sliders" size={12} />
               <EffortSelect
                 id="composer-effort"
-                ariaLabel="추론 강도"
-                view={view}
-                disabled={active || sending}
+                ariaLabel={effortForNext ? '다음 메시지 추론 강도' : '추론 강도'}
+                view={{ effort: targetEffort, effortChoices: view.effortChoices }}
+                disabled={(active && !canQueue) || !!view.teamId || sending}
                 onChange={(level) => {
+                  if (effortForNext) { update({ nextEffort: level, error: null }); return }
                   setError(null)
                   void window.wwg.setEffort(view.key, level).catch((err) => setError(errorText(err)))
                 }}
@@ -775,7 +875,7 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
           )}
         </div>
         <div className="composer-right">
-          {active && (
+          {(active || !!view.teamId) && (
             <button type="button" className="button composer-stop" title="중단 (⌘.)" onClick={() => {
               const action = last ? window.wwg.desk({ type: 'cancel', id: last.id }) : window.wwg.interrupt(view.key)
               void action.catch((err) => setError(errorText(err)))
@@ -796,8 +896,8 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
           )) : remote && !remote.info.connected ? (
             <button type="button" className="button button-primary composer-send" onClick={remote.connect}>연결하기</button>
           ) : (
-            <button type="submit" className="button button-primary composer-send" title={sending ? '전송 중…' : waiting ? '답변 보내기' : '보내기 (Enter)'} disabled={reading || sending || (!text.trim() && !images.length)}>
-              <span className={sending ? undefined : 'send-label'}>{sending ? '전송 중…' : waiting ? '답변 보내기' : '보내기'}</span>
+            <button type="submit" className="button button-primary composer-send" title={sending ? '전송 중…' : queuing ? '다음 메시지로 추가 (Enter)' : waiting ? '답변 보내기' : '보내기 (Enter)'} aria-label={queuing ? '대기열에 추가' : undefined} disabled={!!view.teamId || reading || sending || (!body.trim() && !images.length)}>
+              <span className={sending ? undefined : 'send-label'}>{sending ? '전송 중…' : queuing ? '대기 추가' : waiting ? '답변 보내기' : '보내기'}</span>
               {!sending && <Glyph name="send" size={13} />}
             </button>
           )}
@@ -822,11 +922,12 @@ function Elapsed({ since }: { since: number }) {
 }
 
 // findAt: ⌘F를 누른 때(0이면 찾기 줄을 닫는다). onRewind, onFork는 App이 만들어 둔 것이라 바뀌지 않는다
-export function Chat({ focused, onToggleFocus, tasks, remote, tabs, onDiagnostics, notice, cli, model, picker, view, opening, title, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork }: { focused?: boolean; onToggleFocus?: () => void; tasks?: ReactNode; remote?: RemoteActions; tabs?: ReactNode; onDiagnostics?: () => void; notice: ReactNode; cli: string; model: string; picker: PickerProps; view: SessionView; opening: AppState['opening']; title: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string) => void }) {
+export function Chat({ focused, onToggleFocus, tasks, remote, tabs, onDiagnostics, notice, cli, model, picker, view, opening, title, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork, onOrigin }: { onOrigin?: () => void; focused?: boolean; onToggleFocus?: () => void; tasks?: ReactNode; remote?: RemoteActions; tabs?: ReactNode; onDiagnostics?: () => void; notice: ReactNode; cli: string; model: string; picker: PickerProps; view: SessionView; opening: AppState['opening']; title: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string, quote?: string) => void }) {
   const key = view.key
   // 다른 CLI의 새 세션으로 옮긴 뒤에도 강도를 이어서 고를 수 있게 한다.
   const [choosing, setChoosing] = useState(false)
   useEffect(() => { if (remote) setChoosing(false) }, [!!remote])
+  const navigate = useRef<Navigate['current']>(null)
   const context = contextLabels(view)
   const paused = CLAUDE_PAUSED && view.agent === CLAUDE
   const image = view.agent === IMAGE
@@ -838,11 +939,27 @@ export function Chat({ focused, onToggleFocus, tasks, remote, tabs, onDiagnostic
     add: item => { void attachToDraft(view, item) },
     error: text => draftError(key, text),
   })
-  const can = !paused && view.agent === CLAUDE && view.sessionId !== null
-  const rewinds = useMemo(() => (key && can ? { status: (id: string) => opening[forkId(key, id)], files: (id: string) => onRewind(key, id), fork: (id: string) => onFork(key, id) } : undefined), [key, can, opening, onRewind, onFork])
+  const can = !remote && !paused && (view.agent !== CLAUDE || view.sessionId !== null)
+  const addQuote = useCallback((value: string) => {
+    try {
+      const current = drafts.get(key) ?? emptyDraft
+      if (current.sending) throw new Error('메시지 전송을 마친 뒤 인용하세요.')
+      saveDraft(key, { ...editDraft(current, quoteText(current.text, value)), error: null })
+      document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true })
+    } catch (err) { draftError(key, errorText(err)) }
+  }, [key])
+  const busy = !!view.teamId || view.state === 'running' || view.state === 'requires_action'
+  const rewinds = useMemo(() => (key && can ? {
+    status: (id: string) => opening[forkId(key, id)], busy, quote: addQuote,
+    marks: view.agent === CLAUDE ? undefined : new Map(view.checkpoints?.map(p => [p.id, p])),
+    files: (id: string) => onRewind(key, id), fork: (id: string) => onFork(key, id),
+  } : undefined), [key, can, opening, onRewind, onFork, addQuote, busy, view.agent, view.checkpoints])
   return (
     <main className="chat" {...drop.events}>
       {drop.overlay}
+      {!paused && !image && <SelectionMenu key={key} quote={addQuote} aside={can && view.agent !== CLAUDE ? (id, text) => {
+        try { onFork(key, id, quoteText('', text)) } catch (err) { draftError(key, errorText(err)) }
+      } : undefined} />}
       <header className="chat-head">
         <button className="icon-button" aria-label="왼쪽 목록" aria-pressed={list} title={`왼쪽 목록 ${list ? '접기' : '펴기'} (⌘B)`} onClick={onToggleList}>
           <Glyph name="sidebarLeft" size={15} />
@@ -868,6 +985,7 @@ export function Chat({ focused, onToggleFocus, tasks, remote, tabs, onDiagnostic
           <span aria-hidden="true">{remote?.info.turns[0] ? STATUSES[remote.info.turns[0].status] : view.compacting ? '압축 중' : STATE_LABEL[view.state]}</span>
           {view.state === 'running' && view.turnStartedAt !== undefined && <Elapsed key={view.turnStartedAt} since={view.turnStartedAt} />}
         </span>
+        <Outline key={'outline:' + key} entries={view.entries} choose={row => navigate.current?.(row)} />
         <span className="chat-copy" title="대화 전체를 Markdown으로 복사합니다(도구 기록은 뺍니다)">
           <Copy text={() => remote ? chatTranscript(remote.info.turns) : toMarkdown(title, view.entries)} label="대화 복사" icon />
         </span>
@@ -883,9 +1001,15 @@ export function Chat({ focused, onToggleFocus, tasks, remote, tabs, onDiagnostic
         </button>
       </header>
       {tabs}
+      {view.origin && <div className="chat-origin">
+        <button className="quiet" onClick={onOrigin} title={view.origin.title}>← 원래 대화</button>
+        <span>{view.origin.kind === 'aside' ? '곁대화 · 선택한 인용만 담았습니다' :
+          '갈래 · 앞선 질문 ' + view.origin.questions + '개' + (view.origin.clipped ? ' · 최근 대화만 가져옴' : '') +
+          (view.origin.attachments ? ' · 첨부 ' + view.origin.attachments + '개는 다시 선택해 주세요' : ' · 파일은 현재 상태입니다')}</span>
+      </div>}
       {findAt > 0 && <FindBar key={`find:${view.key}`} at={findAt} onClose={onCloseFind} />}
       <Recover key={`thread:${key}`} title="이 대화를 그리지 못했습니다">
-        <Thread remote={remote} cli={cli} model={model} view={view} rewinds={rewinds} />
+        <Thread navigate={navigate} remote={remote} cli={cli} model={model} view={view} rewinds={rewinds} />
       </Recover>
       {!remote && view.state === 'error' && <Failure view={view} onDiagnostics={onDiagnostics} />}
       {tasks}

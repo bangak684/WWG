@@ -129,10 +129,12 @@ export function reducer(state: AppState, action: Action): AppState {
       const next: SessionView =
         e.type === 'patch' ? { ...view, ...e.patch } : e.type === 'ops' ? { ...view, entries: applyOps(view.entries, e.ops) } : { ...view, streamingText: view.streamingText + e.text }
       // 일하던 세션이 보고 있지 않은 사이에 끝났다(승인 대기는 목록에 따로 표시된다)
-      const finished = e.type === 'patch' && busy(view.state) && !busy(next.state) && e.key !== state.selected
+      const finished = e.type === 'patch' && e.key !== state.selected && (e.patch.teamResult
+        ? e.patch.teamResult.status !== 'canceled'
+        : !view.teamId && !next.teamId && busy(view.state) && !busy(next.state))
       // shortcut: 목록에서 읽는 필드만 비교한다, 행에 새 정보를 표시할 때 비교 대상도 함께 늘린다
       const changed = e.type === 'patch' && (view.sessionId !== next.sessionId || view.agent !== next.agent ||
-        view.title !== next.title || view.state !== next.state || view.pending !== next.pending ||
+        view.teamId !== next.teamId || view.title !== next.title || view.state !== next.state || view.pending !== next.pending ||
         view.dir !== next.dir || view.workspace !== next.workspace || view.worktree !== next.worktree)
       return { ...state, rowVersion: changed ? state.rowVersion + 1 : state.rowVersion, views: { ...state.views, [e.key]: next }, unread: finished ? { ...state.unread, [e.key]: true } : state.unread }
     }

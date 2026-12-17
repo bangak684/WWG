@@ -134,3 +134,20 @@ test('앱이 꺼져 있던 동안의 실행은 몰아서 하지 않는다', () =
     ['f', true, T0 + 60 * MIN, null],
   ])
 })
+
+test('CLI를 지워도 예약과 요청 내용은 남고 자동 실행만 중지된다',()=>{
+  const {scheduler,file} = setup()
+  scheduler.add({...daily,agent:'omp'})
+  scheduler.add(daily)
+  scheduler.pauseAgent('omp')
+  expect(scheduler.all().map(s=>s.enabled)).toEqual([false,true])
+  const saved = JSON.parse(readFileSync(file,'utf8'))
+  saved.schedules[0].agent='former-cli'
+  saved.schedules[0].enabled=true
+  writeFileSync(file,JSON.stringify(saved))
+  const loaded=setup({file})
+  loaded.scheduler.load()
+  expect(loaded.scheduler.all()[0]).toMatchObject({agent:'former-cli', prompt:daily.prompt, enabled:false, nextRun:null})
+  expect(loaded.scheduler.all()[1].enabled).toBe(true)
+  expect(loaded.fire).not.toHaveBeenCalled()
+})

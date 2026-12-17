@@ -6,7 +6,7 @@ import type { AgentChoice, LibraryItem, OpenOptions, SessionView } from '../../s
 import { totalOf, type Usage } from '../../shared/usage'
 import { ActiveSessions } from './ActiveSessions'
 import { Inbox } from './Inbox'
-import { useDraftIssue } from './draftShelf'
+import { useDraftIssue, useRecoveredCount } from './draftShelf'
 import { DESKTOP, chatAgent, type ChatAgent, type Job } from '../../shared/desk'
 import { IMAGE } from '../../shared/image-generation'
 import { ImageRail, useImageLink } from './ImageChat'
@@ -57,7 +57,8 @@ export function App() {
   const [models, setModels] = useState(DEFAULT_MODELS)
   const [savingModels, setSavingModels] = useState(true)
   const [awake, setAwake] = useState<SleepMode>('off')
-  const [taskPage, setTaskPage] = useState<'compose' | 'jobs' | null>(null)
+  const [taskPage, setTaskPage] = useState<'compose' | 'jobs' | 'team' | null>(null)
+  useEffect(() => setTaskPage(old => old === 'team' ? null : old), [rawState.selected])
   const [pendingJob, setPendingJob] = useState<{ id: string; from: string }>()
   const deskVisible = !!taskPage || settingsAt === 'desktop'
   const [inbox, setInbox] = useState(false)
@@ -224,14 +225,17 @@ export function App() {
   const toggle = (id: string) => (ids: string[]) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id])
 
   const rewind = useCallback((key: string, entryId: string) => report(() => window.wwg.rewindFiles(key, entryId)), [report])
-  const fork = useCallback((key: string, entryId: string) => {
+  const fork = useCallback((key: string, entryId: string, quote?: string) => {
     requestOpen(forkId(key, entryId), async () => {
-      const { view, text } = await window.wwg.fork(key, entryId)
-      seedDraft(view.key, text)
+      const { view, text } = await window.wwg.fork(key, entryId, quote ? 'aside' : undefined).catch(err => {
+        if (quote) notify({ kind: 'error', text: errorText(err) })
+        throw err
+      })
+      seedDraft(view.key, quote ?? text)
       refreshList(workspaceOf(view))
       return view
     })
-  }, [requestOpen, refreshList])
+  }, [requestOpen, refreshList, notify])
 
   const pickSession = useCallback(({ dir, row }: Found) => {
     if (row.key) dispatch({ type: 'select', key: row.key })
@@ -285,7 +289,7 @@ export function App() {
         const target = activeSessions(s)[shortcut.index]
         if (target) dispatch({ type: 'select', key: target.key })
       } else if (shortcut.type === 'interrupt') {
-        if (view && (view.state === 'running' || view.state === 'requires_action')) {
+        if (view && (view.teamId || view.state === 'running' || view.state === 'requires_action')) {
           const job = remote.info[view.key]?.turns[0]
           run(job ? window.wwg.desk({ type: 'cancel', id: job.id }).then(accept) : window.wwg.interrupt(view.key))
         }
@@ -326,6 +330,14 @@ export function App() {
   const clis = useMemo(() => cliChoices(agents, providers.providers), [agents, providers.providers])
   const cli = view && clis.find((c) => c.value === cliValue(view))
   const select = (key: string) => dispatch({ type: 'select', key })
+  const goOrigin = () => {
+    const parent = view?.origin
+    if (!view || !parent) return
+    const found = rawState.views[parent.key] ?? Object.values(rawState.views).find(v => parent.sessionId && v.sessionId === parent.sessionId)
+    if (found) return select(found.key)
+    if (parent.sessionId && state.lists[workspaceOf(view)]?.some(row => row.sessionId === parent.sessionId)) return open(workspaceOf(view), parent.sessionId)
+    notify({ kind: 'info', text: '원래 대화를 목록에서 찾지 못했습니다. 보관함을 확인해 주세요.' })
+  }
   const goJob = (job: Job) => {
     if (!chatAgent(job.agent) && !job.key && !job.sessionId && state.selected) {
       setPendingJob({ id: job.id, from: state.selected })
@@ -386,6 +398,7 @@ export function App() {
   const refreshAll = () => state.workspaces.forEach(refreshList)
 
   // Dock 아이콘에 확인할 세션 수를 적는다(승인·질문 대기, 보지 않은 결과)
+  const queuedCount = useRecoveredCount() + Object.values(rawState.views).reduce((n,v)=>n+(v.outbox?.items.length ?? 0),0)
   const waitingCount = Object.values(rawState.views).reduce((n, v) => n + v.pending.length, questions.length)
   useEffect(() => {
     window.wwg.setBadge(Math.min(waitingCount + unseen, 999)).catch(() => {})
@@ -433,7 +446,7 @@ export function App() {
         newSession={{ target, onPick: setPicked, onWorktree: setWorktree }}
         onHome={goHome}
         mainOnly={mainOnly} onMainOnly={setMainOnly}
-        onInbox={() => setInbox(true)} pendingCount={waitingCount} draftIssue={draftIssue}
+        onInbox={() => setInbox(true)} pendingCount={waitingCount} queuedCount={queuedCount} draftIssue={draftIssue}
         onFind={() => setShowPalette(true)}
         onManage={(sessionId, title) => setManaging({ sessionId, title })}
         pins={pins}
@@ -454,14 +467,17 @@ export function App() {
         onTools={setSettingsAt} onOpen={open} options={target?.options} onSelect={select} onAddWorkspace={addWorkspace} />}
       {view && <Chat remote={chat} tasks={<ChatTasks openImage={() => newChat(IMAGE)} data={desk} onData={accept} connect={setSettingsAt} sessionKey={view.key}
         mainOnly={mainOnly} page={taskPage} setPage={setTaskPage} folders={state.workspaces} dir={target?.dir} agents={agents}
-        first={view.agent} worktree={worktree} views={rawState.views} go={goJob} />} tabs={<Tabs state={state} keys={tabs} onHome={goHome} onSelect={select} onHide={hideTab} />} onDiagnostics={() => setSettingsAt('diagnostics')} model={startModel(view, modelState.models)} cli={chat ? remoteName(chat.info.agent) : cli?.label ?? view.agent} picker={{ clis, onRemote: newChat, settings: models, models: modelState.models, onPick: pickCli }} notice={!settingsAt && notice} view={view} opening={state.opening} title={title} findAt={findAt} onCloseFind={closeFind} list={listOpen} onToggleList={toggleList} rail={railOpen} onToggleRail={toggleRail} focused={focused} onToggleFocus={toggleFocus} onRewind={rewind} onFork={fork} />}
+        first={view.agent} worktree={worktree} views={rawState.views} go={goJob} />} tabs={<Tabs state={state} keys={tabs} onHome={goHome} onSelect={select} onHide={hideTab} />} onDiagnostics={() => setSettingsAt('diagnostics')} model={startModel(view, modelState.models)} cli={chat ? remoteName(chat.info.agent) : cli?.label ?? view.agent} picker={{ clis, onManage: () => setSettingsAt('providers'), onRemote: newChat, settings: models, models: modelState.models, onPick: pickCli }} notice={!settingsAt && notice} view={view} opening={state.opening} title={title} findAt={findAt} onCloseFind={closeFind} list={listOpen} onToggleList={toggleList} rail={railOpen} onToggleRail={toggleRail} focused={focused} onToggleFocus={toggleFocus} onOrigin={goOrigin} onRewind={rewind} onFork={fork} />}
       <aside className="rail" aria-label="세션 요약" hidden={!railOpen}>
         <Recover key={view?.key} title="오른쪽 칸을 그리지 못했습니다">
           {chat?.info.agent === IMAGE ? <ImageRail remote={chat} /> : chat ? <RemoteRail remote={chat} /> : <Rail compactAt={compactAt} view={view} clis={clis} hidden={view ? hiddenModels(models, cliValue(view)) : []} modelState={modelState} mode={railMode} onMode={setRailMode} onResult={report} />}
           <ActiveSessions state={state} onSelect={select} />
         </Recover>
       </aside>
-      {inbox && <Inbox views={rawState.views} questions={questions} close={() => setInbox(false)} restore={async (d) => {
+      {inbox && <Inbox views={rawState.views} select={v => {
+        if (roles.child(v.sessionId, v.subagent)) setMainOnly(false)
+        select(v.key)
+      }} questions={questions} close={() => setInbox(false)} restore={async (d) => {
         if (d.kind === 'chat' && chatAgent(d.agent)) {
           const key = remoteKey(d.agent, d.session ?? undefined)
           if (!remote.views[key]) throw new Error('기존 대화가 없습니다. 초안을 복사해 새 대화에서 사용하세요.')

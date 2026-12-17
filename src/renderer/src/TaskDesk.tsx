@@ -15,13 +15,14 @@ import { IMAGE } from '../../shared/image-generation'
 import { Prose, RemoteReply, taskSeed } from './Chat'
 import { PictureSession } from './Picture'
 import { getDraft, putDraft } from './draftShelf'
+import { TeamSetup, TeamTimeline, teamLabel } from './Cooperation'
 import { Teams } from './Teams'
 import { batchDraft, batchSummary, jobFilter, readBatch, teamDrafts, type JobFilter, type Draft } from './deskHelpers'
 
 type Props = {
   openImage?: () => void
-  mainOnly: boolean; page: 'compose' | 'jobs' | null; setPage: (page: 'compose' | 'jobs' | null) => void
-  data?: DeskSnapshot; onData: (d: DeskSnapshot) => void; connect: (section: 'desktop') => void
+  mainOnly: boolean; page: 'compose' | 'jobs' | 'team' | null; setPage: (page: 'compose' | 'jobs' | 'team' | null) => void
+  data?: DeskSnapshot; onData: (d: DeskSnapshot) => void; connect: (section: 'desktop' | 'subagents') => void
   sessionKey: string
   dir?: string; folders: string[]; agents: AgentChoice[]; first: string; worktree: boolean
   views: Record<string, SessionView>; go: (job: Job) => void
@@ -129,12 +130,13 @@ export function ConnectionSettings({ data, onData }: {
   </div>
 }
 
-function Detail({ job, view, go, act, reuse, mainOnly }: { mainOnly: boolean; job: Job; view?: SessionView; go: () => void; act: Action; reuse: () => void }) {
+function Detail({ job, view, go, act, reuse, mainOnly, timeline }: { timeline?: React.ReactNode; mainOnly: boolean; job: Job; view?: SessionView; go: () => void; act: Action; reuse: () => void }) {
   const [text, setText] = useState('')
   const waiting = job.status === 'waiting'
   const done = ended(job.status)
   const image = job.agent === IMAGE
   const remote = receiver(job.agent) || image
+  const grouped = job.team || job.step
   const send = async () => {
     const result = await act({ type: waiting && remote ? 'answer' : 'extra', id: job.id, text })
     if (result) setText('')
@@ -143,7 +145,8 @@ function Detail({ job, view, go, act, reuse, mainOnly }: { mainOnly: boolean; jo
     <div className="desk-line"><span className={'desk-status is-' + job.status}>{STATUSES[job.status]}</span>
       <small>{new Date(job.created).toLocaleString('ko-KR')}</small>
       {(remote || view || job.sessionId) && <button className="button" onClick={go}>{mainOnly && (job.role || job.source === 'desktop') ? '필터 해제하고 열기' : '세션 열기'}<Glyph name="arrowUpRight" size={13} /></button>}</div>
-    {job.roleName && <details className="desk-events"><summary>역할 · {job.roleName}</summary><p>{job.roleInstructions}</p></details>}
+    {timeline}
+    {job.roleInstructions && <details className="desk-events"><summary>역할 · {job.roleName}</summary><p>{job.roleInstructions}</p></details>}
     <p className="desk-prompt">{job.prompt}</p>
     <small>요청　{job.model || '기본 모델'} · {job.effort || '자동'}{remote ? ' · ' + (job.environment || '자동 환경') : job.worktree ? ' · 워크트리' : ''}</small>
     {(job.usedModel || job.usedEffort) && <small>실제　{[job.usedModel, job.usedEffort].filter(Boolean).join(' · ')}</small>}
@@ -153,19 +156,19 @@ function Detail({ job, view, go, act, reuse, mainOnly }: { mainOnly: boolean; jo
       {job.updates.map((e, i) => <div key={i}><small>{clock(e.at)} · {phrases[e.kind]}</small><p>{e.text}</p></div>)}
     </details>}
     {!done && view?.streamingText && <p className="desk-prompt">{view.streamingText.slice(-650)}</p>}
-    {!done && view?.pending.map((r) => <RequestCard key={r.id} request={r} sessionKey={view.key} />)}
+    {!job.team && !done && view?.pending.map((r) => <RequestCard key={r.id} request={r} sessionKey={view.key} />)}
     {job.error && <p className="desk-error">{job.error}</p>}
     {job.answer && <section className="desk-answer"><div className="desk-line"><h3>최종 답변</h3><Copy text={() => job.answer} /></div>
       {remote ? <RemoteReply text={job.answer} job={job} /> : <PictureSession.Provider value={view?.key ?? ''}><Prose text={job.answer} /></PictureSession.Provider>}</section>}
     {job.artifacts.length > 0 && <section><h3>결과 파일</h3>
       {job.artifacts.map((f) => <ResultFile key={f.id} file={f} job={job} act={act} />)}</section>}
-    {done ? <div className="desk-line">{!image && <button className="button" onClick={reuse}>새 작업으로 준비</button>}
-      <ConfirmButton label="작업 기록과 첨부·결과 파일 삭제" onConfirm={() => void act({ type: 'remove', id: job.id })}>기록 삭제</ConfirmButton></div> : <>
-      {!image && job.status !== 'starting' && <label className="desk-field">{waiting && remote ? '질문에 답하기' : '추가 요청'}
+    {done ? <div className="desk-line">{!image && !grouped && <button className="button" onClick={reuse}>새 작업으로 준비</button>}
+      {!job.step && <ConfirmButton label={job.team ? '협업 묶음의 모든 작업 기록 삭제' : '작업 기록과 첨부·결과 파일 삭제'} onConfirm={() => void act({ type: 'remove', id: job.id })}>기록 삭제</ConfirmButton>}</div> : <>
+      {!image && !grouped && job.status !== 'starting' && <label className="desk-field">{waiting && remote ? '질문에 답하기' : '추가 요청'}
         <textarea rows={2} value={text} maxLength={4000} onChange={(e) => setText(e.target.value)} placeholder={remote ? '전달할 내용을 적으세요.' : '현재 차례가 끝난 후 같은 세션에서 이어서 실행합니다.'} /></label>}
       <div className="desk-line">
-        <button className="button" onClick={() => void act({ type: 'cancel', id: job.id })}>작업 취소</button>
-        {!image && <button className="button button-primary" disabled={!text.trim()} onClick={send}>{waiting && remote ? '답변 보내기' : '추가 요청 보내기'}</button>}
+        <button className="button" onClick={() => void act({ type: 'cancel', id: job.id })}>{grouped ? '협업 전체 취소' : '작업 취소'}</button>
+        {!image && !grouped && <button className="button button-primary" disabled={!text.trim()} onClick={send}>{waiting && remote ? '답변 보내기' : '추가 요청 보내기'}</button>}
       </div>
     </>}
   </>
@@ -173,6 +176,20 @@ function Detail({ job, view, go, act, reuse, mainOnly }: { mainOnly: boolean; jo
 
 export function ChatTasks({ openImage, data, onData, mainOnly, page, setPage, connect, sessionKey, dir, folders, agents, first, worktree, views, go }: Props) {
   const close = () => setPage(null)
+  const leader = views[sessionKey]
+  const canLead = leader && !leader.subagent && agents.some(a => a.id === leader.agent)
+  const runningTeam = data?.jobs.find(j => j.team && j.id === leader?.teamId)
+  const [dismissed, dismiss] = useState('')
+  const latestQuestion = leader?.entries.findLast(e => e.kind === 'user')?.text.trim()
+  const lastTeam = !runningTeam && leader && data?.jobs.find(j => j.team && ended(j.status) && j.prompt === latestQuestion &&
+    (j.key === sessionKey || (leader.sessionId && leader.sessionId === j.sessionId)))
+  const openRecord = (id: string) => {
+    setError('')
+    setSelected(id)
+    setSearch('')
+    setFilter('all')
+    setPage('jobs')
+  }
   const initialAgent = first === IMAGE ? agents[0]?.id ?? DESKTOP : first || DESKTOP
   const newTask = () => fresh(initialAgent, !receiver(initialAgent) && worktree)
   const [saved] = useState(() => readBatch(getDraft('batch')?.text))
@@ -228,6 +245,7 @@ export function ChatTasks({ openImage, data, onData, mainOnly, page, setPage, co
   const canSend = !missingFiles && invalid < 0 && folders.includes(project) && drafts.length + active <= MAX_JOBS && drafts.every((d) => d.prompt.trim() && (d.agent === DESKTOP ? data?.desktop.enabled : agents.some((a) => a.id === d.agent)))
   const jobs = (data?.jobs ?? []).filter((j) => jobFilter(j, filter, search))
   const current = jobs.find((j) => j.id === selected) ?? jobs[0]
+  const rows = filter === 'all' && !search.trim() ? jobs.filter(j => !j.step) : jobs
   const add = (item: Draft) => { setIndex(drafts.length); setDrafts([...drafts, item]) }
   const patch = (value: Partial<Draft>) => setDrafts((old) => old.map((d, i) => i === index ? { ...d, ...value } : d))
   const change = (next: 'compose' | 'desktop') => {
@@ -239,14 +257,34 @@ export function ChatTasks({ openImage, data, onData, mainOnly, page, setPage, co
     <div className="task-actions">
       <button className="quiet" aria-expanded={page === 'compose'} disabled={busy} onClick={() => { setError(''); setPage(page === 'compose' ? null : 'compose') }}>
         <Glyph name="parallel" size={13} />작업 나누기</button>
+      {runningTeam ? <button className="quiet team-indicator" title="자동 협업 진행 상황과 승인 보기" onClick={() => openRecord(runningTeam.id)}>
+        <Glyph name="users" size={13} />{teamLabel(runningTeam)}</button>
+        : canLead && <button className="quiet" aria-expanded={page === 'team'} disabled={busy}
+          onClick={() => { setError(''); setPage(page === 'team' ? null : 'team') }}>
+          <Glyph name="users" size={13} />자동 협업</button>}
       <button className="quiet" aria-expanded={page === 'jobs'} disabled={busy} onClick={() => { setError(''); setPage(page === 'jobs' ? null : 'jobs') }}>
         <Glyph name="clock" size={13} />작업 기록{active > 0 && ' · ' + active}</button>
       {!page && openImage && <button className="quiet image-action" title="기존 ChatGPT 로그인으로 GPT 이미지 대화 열기" onClick={openImage}>
         <Glyph name="photo" size={14} />{first === IMAGE ? '새 이미지 대화' : '이미지 생성'}</button>}
       {page && <button className="quiet" onClick={close}>접기</button>}
     </div>
+    {!page && lastTeam && lastTeam.id !== dismissed && <div className="team-outcome" role="status">
+      <button className="quiet" title={lastTeam.error || lastTeam.prompt} onClick={() => openRecord(lastTeam.id)}>
+        <span className={'desk-status is-' + lastTeam.status}>{teamLabel(lastTeam)}</span>
+        <span>자동 협업 · 재수정 {lastTeam.team?.round}회</span><Glyph name="chevronRight" size={12} /></button>
+      <button className="icon-button" aria-label="협업 결과 닫기" onClick={() => dismiss(lastTeam.id)}><Glyph name="close" size={12} /></button>
+    </div>}
     {page && <div className="task-desk inline-tasks">
     {error && <p role="alert" className="desk-error">{error}</p>}
+    {page === 'team' && leader && <TeamSetup key={sessionKey} view={leader} data={data} agents={agents} roles={() => connect('subagents')} busy={busy}
+      start={async input => {
+        const result = await act(input)
+        if (!result) return false
+        const job = result.jobs.find(j => j.team && j.key === sessionKey)
+        if (job) setSelected(job.id)
+        close()
+        return true
+      }} />}
     {page === 'compose' && draft && <div className="desk-layout">
       <aside><div className="desk-line"><strong>작업 목록</strong><small>{drafts.length} / {MAX_JOBS}</small></div>
         {drafts.map((row, i) => <button className="desk-row" key={i} aria-pressed={index === i} onClick={() => setIndex(i)}>
@@ -295,15 +333,17 @@ export function ChatTasks({ openImage, data, onData, mainOnly, page, setPage, co
       </select>
         <input className="job-search" type="search" aria-label="작업 검색" value={search} placeholder="작업, 답변, 파일 찾기" onChange={(e) => setSearch(e.target.value)} />
         {current && <Copy label="묶음 결과 전체 복사" text={() => batchSummary(data?.jobs.filter((j) => j.group === current.group) ?? [])} />}
-        {jobs.map((job, i) => <div key={job.id}>
-          {job.group !== jobs[i - 1]?.group && <small className="desk-group">{clock(job.created)} · {job.thread ? '대화' : (job.source === 'desktop' ? 'ChatGPT · ' : '') + folderName(job.dir)}</small>}
-          <button className="desk-row" aria-pressed={current?.id === job.id} onClick={() => setSelected(job.id)}>
+        {rows.map((job, i) => <div key={job.id}>
+          {job.group !== rows[i - 1]?.group && <small className="desk-group">{clock(job.created)} · {job.thread ? '대화' : (job.source === 'desktop' ? 'ChatGPT · ' : '') + folderName(job.dir)}</small>}
+          <button className="desk-row" aria-pressed={current?.id === job.id || (!!job.team && current?.group === job.id)} onClick={() => setSelected(job.id)}>
             <small><span className={'desk-status is-' + job.status}>{STATUSES[job.status]}</span> {job.roleName ?? title(job.agent, agents)}</small>
             <strong>{job.prompt}</strong>
           </button>
         </div>)}
       </aside>
       <section className="desk-pane">{current ? <Detail mainOnly={mainOnly} key={current.id} job={current} view={views[current.key ?? '']} act={act}
+        timeline={current.team ? <TeamTimeline root={current} jobs={data?.jobs ?? []} views={views} open={step => openRecord(step.id)} />
+          : current.step && <button className="quiet" onClick={() => openRecord(current.group)}>전체 협업 보기</button>}
         go={() => { close(); go(current) }} reuse={() => {
           const next = { ...fresh(current.agent, current.worktree), role: current.role, prompt: current.prompt, environment: current.environment, model: current.model, effort: current.effort }
           if (drafts.length === 1 && !drafts[0].prompt && !drafts[0].files.length && !drafts[0].role) {

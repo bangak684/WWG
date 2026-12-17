@@ -1,0 +1,82 @@
+.other-clis.cli-manager { margin-top: 4px; container-type: inline-size; }
+.cli-manager :is(button,summary):not(:disabled) { cursor: pointer; }
+.cli-manager :is(.cli-management,.cli-tools,.cli-entry-main,.cli-buttons,.cli-title,.cli-discovery-head,.cli-option,.cli-code,.cli-item-actions,.cli-activity,.cli-discovery-search) {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+}
+.cli-manager :is(.cli-management, .cli-item-actions) { flex-wrap: wrap; }
+.cli-numbers { font-size: var(--text-s); color: var(--muted); flex: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cli-manager .cli-tools { gap: 6px; }
+.cli-tools .button { gap: 5px; }
+.cli-manager .cli-entry-main { padding: 12px 14px; }
+.cli-manager .cli-entry-main:has(.cli-title:hover) { background: color-mix(in srgb,var(--raised) 58%,transparent); }
+.cli-entries, .cli-options { margin: 14px 0 0; padding: 0; list-style: none; }
+.cli-entries:not(:empty) { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-l); overflow: hidden; }
+.cli-entry + .cli-entry { border-top: 1px solid var(--line-soft); }
+.cli-manager .cli-title { gap: 12px; flex: 1 1 0; }
+.cli-symbol { display: grid; place-items: center; width: 31px; height: 31px; flex: none; border-radius: 9px; background: var(--raised); color: var(--muted); border: 1px solid var(--line-soft); }
+.cli-entry[data-enabled=true] .cli-symbol { color: var(--accent); background: var(--accent-tint); border-color: transparent; }
+.cli-lines { display: grid; gap: 2px; min-width: 0; }
+.cli-lines > span { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 7px; }
+.cli-lines b { font-size: 13px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.cli-lines small, .cli-lines code { font-size: var(--text-xs); color: var(--muted); overflow-wrap: anywhere; }
+.cli-lines code { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.cli-manager .cli-buttons { gap: 12px; }
+.cli-manager .cli-switch { flex: none; display: flex; align-items: center; width: 30px; height: 18px; border-radius: 20px; padding: 2.5px; background: color-mix(in srgb, var(--muted) 60%, var(--line)); transition: background .14s; }
+.cli-switch[aria-checked=true] { background: var(--accent); }
+.cli-switch span { width: 13px; height: 13px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #0003; transition: transform .14s var(--ease); }
+.cli-switch[aria-checked=true] span { transform: translateX(12px); }
+.cli-switch:focus-visible { outline-offset: 2px; }
+.cli-entry-body { padding: 4px 14px 12px 57px; color: var(--ink-soft); background: var(--surface); }
+.cli-code { font-size: var(--text-s); }
+.cli-code > span { flex: none; color: var(--muted); }
+.cli-code code { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; font: var(--text-xs)/1.55 var(--mono); user-select: text; }
+.cli-manager :is(.cli-entry-body p,.cli-help,.cli-discovery p) { margin: 7px 0 0; color: var(--muted); font-size: var(--text-s); line-height: 1.6; }
+.cli-manager .cli-help { margin-top: 11px; }
+.cli-manager .cli-item-actions { margin-top: 10px; gap: 6px; }
+.cli-item-actions .quiet { font-size: var(--text-s); }
+.cli-item-actions .cli-remove { color: var(--err-text); }
+.cli-item-actions > span, .cli-discovery-head > h2, .cli-activity > :first-child { flex: 1; min-width: 0; }
+.cli-discovery, .cli-activity { padding: 15px; background: var(--surface); border-radius: var(--radius-l); border: 1px solid var(--accent-line); margin-top: 12px; }
+.cli-manager .cli-discovery-search { background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-m); padding: 0 10px; color: var(--muted); margin-top: 9px; }
+.cli-discovery-search:focus-within { border-color: var(--accent); }
+.cli-manager .cli-discovery-search input[type=text] { display: block; outline: 0; color: var(--ink); border: 0; border-radius: 0; flex: 1; min-width: 0; padding: 8px 0; background: none; font-size: 13px; }
+.cli-manager .cli-options { margin-top: 8px; max-height: min(38vh, 325px); overflow: auto; overscroll-behavior: contain; }
+.cli-manager .cli-option { padding: 9px 2px; border-top: 1px solid var(--line-soft); }
+.cli-option > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cli-option span { margin-left: 7px; color: var(--muted); font-size: var(--text-s); }
+.cli-option code { display: block; color: var(--muted); font: var(--text-xs)/1.65 var(--mono); overflow-wrap: anywhere; user-select: text; }
+.cli-manager summary { color: var(--ink-soft); font-size: var(--text-s); }
+.cli-manager .cli-activity { font-size: var(--text-s); border-color: var(--line-soft); padding: 8px 12px; background: var(--run-soft); overflow-wrap: anywhere; }
+.cli-manager .cli-activity[data-issues=true] { background: var(--wait-soft); border-color: var(--wait-line); }
+.cli-activity progress { width: 25%; height: 6px; accent-color: var(--accent); }
+.cli-activity ul { padding: 0; margin: 6px 0 0; list-style: none; }
+.cli-activity li { padding: 4px 0; }
+.cli-activity li[data-state=failed] { color: var(--err-text); }
+.cli-activity li[data-state=skipped] { color: var(--muted); }
+.cli-activity li b { margin-right: 7px; }
+.cli-manager .cli-empty { padding: 18px 0; font-size: var(--text-s); color: var(--muted); }
+.cli-manager .form :is(input,textarea) { min-width: 0; }
+.cli-actions > button + button { margin-left: 0; }
+@container (max-width: 475px) {
+  .cli-manager .cli-entry-main { padding: 10px; }
+  .cli-symbol { display: none; }
+  .cli-manager .cli-buttons { gap: 7px; }
+  .cli-entry-body { padding: 0 10px 12px; }
+  .cli-item-actions > span { display: none; }
+  .cli-manager .cli-tools { flex-wrap: wrap; }
+}
+@container (max-width: 330px) {
+  .cli-manager .cli-entry-main { flex-wrap: wrap; }
+  .cli-manager .cli-title { flex-basis: 100%; }
+  .cli-manager .cli-buttons { width: 100%; justify-content: flex-end; }
+  .cli-manager .cli-upgrade { margin-right: auto; }
+}
+
+.cli-manager .quiet { width: auto; flex: none; white-space: nowrap; }
+.cli-manager .cli-discovery-head h2 { min-width: max-content; }
+.cli-manager .cli-code .copy-btn { padding: 0 6px; height: 26px; }
+.cli-manager .cli-discovery > details { border-top: 1px solid var(--line-soft); padding: 9px 2px 0; }
+.cli-manager .cli-discovery summary { padding: 3px 0; }
+@container (max-width: 410px) {
+  .cli-code .copy-btn span { position: absolute; height: 1px; width: 1px; overflow: hidden; clip-path: inset(50%); }
+}

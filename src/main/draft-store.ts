@@ -6,7 +6,8 @@ import type { StoredDraft } from '../shared/types'
 import type { Vault } from './providers'
 
 const record = z.object({
-  id: z.string().min(1).max(8192), kind: z.enum(['session', 'chat', 'batch']),
+  id: z.string().min(1).max(8192), kind: z.enum(['session', 'chat', 'batch', 'queued']),
+  effort: z.string().max(32).nullable().optional(), images: z.number().int().nonnegative().max(5).optional(),
   text: z.string().max(1_000_000), at: z.number().int().nonnegative(), title: z.string().max(1024),
   agent: z.string().max(180), dir: z.string().max(4096), session: z.string().max(4096).nullable(),
 })

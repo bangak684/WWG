@@ -12,6 +12,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
     open: vi.fn(async () => ({ key: 'k' })),
     needsConfirm: vi.fn(() => over.needsConfirm ?? false),
     send: vi.fn(async () => {}),
+    followup: vi.fn(async()=>null),
     interrupt: vi.fn(async () => {}),
     answer: vi.fn(),
     removeAllowRule: vi.fn(async () => {}),
@@ -63,7 +64,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
 test('WwgApi의 모든 메서드에 채널이 있다', () => {
   const { handlers } = setup()
   expect([...handlers.keys()].sort()).toEqual(
-    ['addWorkspace', 'agents', 'answer', 'diff', 'discardImages', 'installLibrary', 'interrupt', 'library', 'models', 'open', 'picture', 'providers', 'removeAllowRule', 'removeLibrary', 'removeProvider', 'removeWorkspace', 'revealLink', 'saveProvider', 'send', 'sessions', 'setAgent', 'setEffort', 'setFolderProvider', 'setModel', 'setPermissionMode', 'setProvider', 'stageImage', 'usage', 'workspaces'].map((n) => `wwg:${n}`),
+    ['addWorkspace', 'agents', 'answer', 'diff', 'discardImages', 'followup', 'installLibrary', 'interrupt', 'library', 'models', 'open', 'picture', 'providers', 'removeAllowRule', 'removeLibrary', 'removeProvider', 'removeWorkspace', 'revealLink', 'saveProvider', 'send', 'sessions', 'setAgent', 'setEffort', 'setFolderProvider', 'setModel', 'setPermissionMode', 'setProvider', 'stageImage', 'usage', 'workspaces'].map((n) => `wwg:${n}`),
   )
 })
 
@@ -288,4 +289,15 @@ test('파일 링크는 세션에서 작업 폴더를 찾고 잘못된 입력을 
   await expect(call('wwg:revealLink', 'k', {})).rejects.toThrow('잘못된 요청')
   await expect(call('wwg:revealLink', 'k', 'javascript:bad')).resolves.toBe('invalid')
   expect(manager.dirOf).toHaveBeenCalledWith('k')
+})
+
+test('추가 대화는 정해진 동작과 올바른 추론 값만 허용한다',async () => {
+  const { call,manager }=setup()
+  await expect(call('wwg:followup','k','id','sendAll')).rejects.toThrow()
+  await expect(call('wwg:send','k','x',undefined,'잘못된\n강도')).rejects.toThrow()
+  expect(manager.send).not.toHaveBeenCalled()
+  await call('wwg:send','k','추가',undefined,'high')
+  expect(manager.send).toHaveBeenCalledWith('k','추가',[],false,undefined,'high')
+  await call('wwg:followup','k','id','now')
+  expect(manager.followup).toHaveBeenCalledWith('k','id','now')
 })

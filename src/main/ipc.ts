@@ -23,7 +23,7 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 export function registerIpc(deps: {
   uploads?: ImageUploads
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void // ipcMain.handle에서 event 인자를 뗀 것
-  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'removeAllowRule' | 'models' | 'setModel' | 'setEffort' | 'setPermissionMode' | 'setProvider' | 'setAgent' | 'dirOf' | 'picture'>
+  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'removeAllowRule' | 'models' | 'setModel' | 'setEffort' | 'setPermissionMode' | 'setProvider' | 'setAgent' | 'dirOf' | 'picture'> & Partial<Pick<SessionManager, 'followup'>>
   providers: Pick<ProviderStore, 'state' | 'save' | 'remove' | 'setFolder'>
   agents: AgentChoice[] // 새 세션에 고를 수 있는 에이전트. 꺼 둔 CLI는 제외
   getWorkspaces: () => string[]
@@ -74,19 +74,27 @@ export function registerIpc(deps: {
     return list
   }
   on('discardImages', async (tokens) => uploads.discard(ids(tokens, 6)))
-  on('send', async (key, text, images) => {
+  on('followup', async (key, id, action) => {
+    if (!manager.followup || (action !== 'retry' && action !== 'pause' && action !== 'resume' && action !== 'now' && action !== 'remove' && action !== 'edit')) return bad()
+    return manager.followup(str(key), str(id), action)
+  })
+  on('send', async (key, text, images, effort) => {
+    const level = effort === undefined || effort === null || isEffort(effort) ? effort : bad()
     const k = str(key)
     const t = str(text)
+    const submit = (pics: import('../shared/attachments').ImageInput[] = []) => level === undefined
+      ? pics.length ? manager.send(k, t, pics) : manager.send(k, t)
+      : manager.send(k, t, pics, false, undefined, level)
     if (images && typeof images === 'object' && 'tokens' in images) {
       const tokens = ids(images.tokens, MAX_IMAGES)
       const items = uploads.take(tokens)
       if (manager.needsConfirm(k) && !(await deps.confirm(CONFIRM_EXTERNAL))) return false
-      await manager.send(k, t, items.map(({ mediaType, data }) => ({ mediaType, data: data.toString('base64') })))
+      await submit(items.map(({ mediaType, data }) => ({ mediaType, data: data.toString('base64') })))
       return true
     }
     if (images !== undefined && !isImages(images)) bad()
     if (manager.needsConfirm(k) && !(await deps.confirm(CONFIRM_EXTERNAL))) return false
-    await (images?.length ? manager.send(k, t, images) : manager.send(k, t))
+    await submit(images)
     return true
   })
   on('interrupt', async (key) => manager.interrupt(str(key)))

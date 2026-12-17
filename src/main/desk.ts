@@ -7,6 +7,7 @@ import { IMAGE, RATIOS, RATIO_NAMES, type GenerationRequest } from '../shared/im
 import { IMAGE_LIMIT, MAX_IMAGE_BYTES } from '../shared/attachments'
 import { PREVIEW_LIMIT } from '../shared/pictures'
 import { imageType, type ImageGenerator } from './codex-images'
+import { Cooperation } from './cooperation'
 import { DeskFiles } from './desk-files'
 import { loadJson, saveJson } from './json-file'
 import type { SessionManager } from './sessions'
@@ -19,6 +20,10 @@ export const jobRows = z.array(z.object({
   environment: name, files: z.array(z.string().uuid()).max(6), worktree: z.boolean(),
 })).min(1).max(MAX_JOBS)
 const roleKey = z.string().regex(/^[a-z0-9-]{1,64}$/)
+export const teamRequest = z.strictObject({
+  type: z.literal('team'), key: z.string().min(1).max(2048), prompt: z.string().trim().min(1).max(16000),
+  build: roleKey, review: roleKey, test: roleKey, limit: z.number().int().min(0).max(2),
+})
 export const roleList = z.array(z.object({
   id: roleKey, name: name.min(1).max(48), instructions: z.string().trim().min(1).max(4000),
   agent: name.min(1), model: name, effort: name.max(32),
@@ -36,7 +41,8 @@ const DAY = 86400000
 type Data = { jobs: Job[]; events: { id: string; task_id: string; kind: string; text: string }[] }
 type Deps = {
   generateImage?: ImageGenerator
-  root: string; manager: Pick<SessionManager, 'open' | 'models' | 'setModel' | 'setEffort' | 'send' | 'interrupt'>
+  root: string; manager: Pick<SessionManager, 'open' | 'models' | 'setModel' | 'setEffort' | 'send' | 'interrupt'> &
+    Partial<Pick<SessionManager, 'teamView' | 'holdForTeam' | 'releaseTeam'>>
   agents: () => string[]; folders: () => string[]; emit: (e: WwgEvent) => void
   notify: () => void; now?: () => number
 }
@@ -47,15 +53,28 @@ export class Desk {
   private data: Data
   private path: string
   private now: () => number
-  private live = new Map<string, { job: Job; view: SessionView; pending: string[]; finished: boolean }>()
+  private live = new Map<string, { job: Job; view: SessionView; pending: string[]; finished: boolean; first?: number }>()
   private waiters = new Set<() => void>()
   roles: Role[]
   private lastSeen = 0
   private images = new Map<string, AbortController>()
+  readonly cooperation: Cooperation
   private opening = Promise.resolve()
   constructor(private deps: Deps) {
     this.now = deps.now ?? Date.now
     this.files = new DeskFiles(join(deps.root, 'files'))
+    this.cooperation = new Cooperation({
+      manager: deps.manager, now: this.now, roles: () => this.roles, agents: deps.agents, folders: deps.folders,
+      change: (j, status, reason) => this.change(j, status, reason),
+      opened: (view) => deps.emit({ type: 'opened', view }),
+      track: (job, view) => this.live.set(view.key, { job, view, pending: [], finished: false, first: view.entries.length }),
+      list: () => this.jobs,
+      insert: job => {
+        const at = job.step ? this.data.jobs.findLastIndex(j => j.group === job.group) + 1 : 0
+        this.data.jobs.splice(at, 0, job)
+        try { this.persist() } catch (err) { this.data.jobs.splice(at, 1); throw err }
+      },
+    })
     const available = deps.agents()
     this.roles = loadJson(join(deps.root, 'roles.json'), (v): v is Role[] => roleList.safeParse(v).success,
       presetRoles(available.includes('codex') ? 'codex' : available[0] ?? 'codex'))
@@ -80,7 +99,13 @@ export class Desk {
       ? j.agent === IMAGE || receiver(j.agent) || cliId(j.agent)
       : j.source === 'desktop' && cliId(j.agent))
   }
-  get active() { return this.jobs.filter((j) => !ended(j.status)).length }
+  get active() { return this.jobs.filter((j) => !j.team && !j.step && !ended(j.status)).length + this.cooperation.slots }
+  collaborate(raw: unknown) {
+    const req = teamRequest.safeParse(raw)
+    if (!req.success) throw new Error('목표와 세 역할, 재수정 횟수를 확인하세요.')
+    if (this.active + 2 > MAX_JOBS) throw new Error('코드 검토와 테스트를 위해 두 자리가 필요합니다.')
+    return this.cooperation.start(req.data)
+  }
   saveRoles(raw: unknown) {
     const v = roleList.safeParse(raw)
     if (!v.success) throw new Error('역할 이름과 지침을 입력하고 중복 이름을 확인하세요.')
@@ -141,7 +166,8 @@ export class Desk {
     job.updated = this.now()
     job.status = status
     job.error = error
-    if (ended(status) && job.key) this.live.delete(job.key)
+    if (ended(status) && job.key && this.live.get(job.key)?.job === job) this.live.delete(job.key)
+    if (job.step) this.cooperation.changed(job)
     this.persist()
   }
   get(id: string) {
@@ -157,15 +183,17 @@ export class Desk {
   remove(id: string) {
     const j = this.get(id)
     if (!ended(j.status)) throw new Error('실행 중인 작업입니다.')
+    if (j.step && this.jobs.some(r => r.team && r.group === j.group && !ended(r.status))) throw new Error('자동 협업이 끝난 후 삭제하세요.')
+    if (j.team) for (const step of this.jobs.filter(r => r.group === id && r.step)) this.files.remove(step.id)
     this.files.remove(id)
-    this.data.jobs = this.data.jobs.filter((job) => job.id !== id)
+    this.data.jobs = this.data.jobs.filter((job) => j.team ? job.group !== id : job.id !== id)
     this.data.events = this.data.events.filter((e) => e.task_id !== id)
     this.persist()
   }
   sweep() {
     for (const job of this.jobs) {
       const age = this.now() - job.updated
-      if (ended(job.status) && age > 30 * DAY) this.remove(job.id)
+      if (ended(job.status) && age > 30 * DAY && !job.step) this.remove(job.id)
       else if (receiver(job.agent) && job.status === 'running' && age > 600000) {
         this.change(job, 'stale', '10분간 진행 소식이 없습니다.')
       }
@@ -368,7 +396,7 @@ export class Desk {
       return
     }
     const last = view.entries.findLastIndex((e) => e.kind === 'user' || e.kind === 'tool')
-    const replies = view.entries.slice(last + 1).flatMap((e) => e.kind === 'assistant' && e.text ? [e.text] : [])
+    const replies = view.entries.slice(Math.max(current.first ?? 0, last + 1)).flatMap((e) => e.kind === 'assistant' && e.text ? [e.text] : [])
     job.answer = replies.join('\n\n').slice(0, 120000) || '세션에서 전체 결과를 확인하세요.'
     try { job.artifacts = this.files.collect(job.id) } catch { this.log(job, 'progress', '파일은 세션에서 확인하세요.') }
     this.change(job, 'done')
@@ -376,6 +404,10 @@ export class Desk {
   async control(id: string, kind: 'answer' | 'extra' | 'cancel', text = '') {
     const job = this.get(id)
     if (ended(job.status)) throw new Error('이미 끝난 작업입니다.')
+    if (job.team || job.step) {
+      if (kind !== 'cancel') throw new Error('자동 협업이 끝난 뒤 메인 대화에서 이어서 요청하세요.')
+      return this.cooperation.cancel(job.group)
+    }
     if (job.agent === IMAGE) {
       if (kind !== 'cancel') throw new Error('이미지 생성이 끝난 뒤 새 요청을 보내세요.')
       this.images.get(job.id)?.abort()

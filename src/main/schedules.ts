@@ -75,12 +75,21 @@ export class Scheduler {
     const now = this.now()
     this.list = raw.flatMap((v): Schedule[] => {
       const s = v as Partial<Schedule>
-      if (!isScheduleInput(v, this.deps.agents) || typeof s.id !== 'string' || typeof s.enabled !== 'boolean') return []
+      // 등록을 해제한 CLI의 예약도 본문을 보존한다. 알 수 없는 명령을 다시 실행하지 않는다.
+      const missing = typeof s?.agent === 'string' && /^[a-z0-9-]{1,32}$/.test(s.agent) && !this.deps.agents.includes(s.agent)
+      if (!isScheduleInput(v, missing ? [s.agent!] : this.deps.agents) || typeof s.id !== 'string' || typeof s.enabled !== 'boolean') return []
       const base: Schedule = { ...pick(v), id: s.id, enabled: s.enabled, nextRun: typeof s.nextRun === 'number' ? s.nextRun : null, lastRun: typeof s.lastRun === 'number' ? s.lastRun : null, lastResult: typeof s.lastResult === 'string' ? s.lastResult : null }
+      if (missing) return [{ ...base, enabled:false, nextRun:null, lastResult:'이 CLI가 목록에서 제거되어 예약을 껐습니다.' }]
       if (!base.enabled || base.nextRun === null || base.nextRun > now) return [base]
       const next = nextRunAfter(base.repeat, now)
       return [next === null ? { ...base, enabled: false, nextRun: null, lastResult: MISSED_ONCE } : { ...base, nextRun: next, lastResult: MISSED_REPEAT }]
     })
+    this.save()
+  }
+
+  pauseAgent(id: string) {
+    if (!this.list.some(s=>s.agent===id && s.enabled)) return
+    this.list = this.list.map(s=>s.agent===id && s.enabled ? { ...s, enabled:false, nextRun:null, lastResult:'CLI 연결을 제거하여 예약을 껐습니다.' } : s)
     this.save()
   }
 
