@@ -181,13 +181,12 @@ function NewSession({ state, agents, target, onPick, onWorktree, onOpen }: { sta
         </label>
       )}
       <div className="new-session">
-        <button className="quiet new-session-btn" title={`${dir}에서 새 세션 (⌘N)`} disabled={status() === true} onClick={() => start(!dir ? '@dot' : undefined)}>
+        <button className="quiet new-session-btn" title={`${dir}에서 새 세션 (⌘N)`} disabled={status() === true} onClick={() => start(!dir ? '@desktop' : undefined)}>
           <Glyph name="plus" size={13} />
           <span>{status() === true ? '여는 중…' : '새 세션'}</span>
         </button>
         <select className="quiet new-session-agent" aria-label={`${name(dir)}에서 에이전트 선택`} value="" onChange={(e) => e.target.value && start(e.target.value)}>
           <option value="">에이전트</option>
-          <option value="@dot">ChatGPT Dot</option>
           <option value="@desktop">ChatGPT 앱</option>
           <option value="@image">GPT 이미지</option>
           {others.map((a) => <option key={a.id} value={a.id} disabled={!dir || status(a.id) === true}>{a.name}</option>)}

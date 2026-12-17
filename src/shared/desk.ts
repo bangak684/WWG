@@ -1,8 +1,7 @@
 import { IMAGE, type GenerationRequest, type ImageUsage } from './image-generation'
-export const DOT = '@dot'
 export const DESKTOP = '@desktop'
-export type Receiver = typeof DOT | typeof DESKTOP
-export const receiver = (id: string): id is Receiver => id === DOT || id === DESKTOP
+export type Receiver = typeof DESKTOP
+export const receiver = (id: string): id is Receiver => id === DESKTOP
 export type ChatAgent = Receiver | typeof IMAGE
 export const chatAgent = (id: string): id is ChatAgent => id === IMAGE || receiver(id)
 export type Role = { id: string; name: string; instructions: string; agent: string; model: string; effort: string }
@@ -26,26 +25,23 @@ export type Update = { at: number; kind: 'progress' | 'question' | 'answer' | 'e
 export type Job = Omit<JobInput, 'files'> & {
   id: string; group: string; dir: string; created: number; updated: number; status: JobStatus
   imageUsage?: ImageUsage
-  owner?: string; primary?: string; thread?: string; source: 'app' | 'agent' | 'desktop'; roleName?: string; roleInstructions?: string; key?: string; sessionId?: string; usedModel?: string; usedEffort?: string
+  thread?: string; source: 'app' | 'desktop'; roleName?: string; roleInstructions?: string; key?: string; sessionId?: string; usedModel?: string; usedEffort?: string
   files: DeskFile[]; artifacts: DeskFile[]; updates: Update[]; answer: string; error: string
 }
 export type DeskSnapshot = {
   jobs: Job[]; active: number; roles: Role[]; desktop: DesktopStatus
-  bridge: { savedTunnel?: string; savedOrganization?: string; url: string; agentUrl: string; lastPoll: number; tunnel: 'off' | 'starting' | 'running' | 'failed'; issue: string }
 }
 export type DeskAction =
   | GenerationRequest
   | { type: 'roles'; roles: Role[] }
   | { type: 'desktop'; operation: 'connect' | 'stop' | 'remove' | 'check' }
-  | { type: 'list' } | { type: 'bridge'; enabled: boolean } | { type: 'tunnel'; id: string; apiKey?: string; remember?: boolean; organization?: string }
-  | { type: 'tunnelSaved'; id: string; organization?: string }
-  | { type: 'tunnelForget'; id: string }
+  | { type: 'list' }
   | { type: 'chat'; agent: Receiver; thread?: string; text: string; files: string[]; uploads?: ({ name: string; bytes: Uint8Array } | { name: string; token: string })[] }
   | { type: 'submit'; dir: string; rows: JobInput[] }
   | { type: 'cancel' | 'remove'; id: string }
   | { type: 'extra' | 'answer'; id: string; text: string }
   | { type: 'save'; id: string; file: string }
-export const DOT_GUIDE = [
+export const DESKTOP_GUIDE = [
   'WWG 작업을 처리해 주세요. get_current_user로 연결을 확인하고 poll_tasks(wait_seconds=20)로 작업과 제어 메시지를 받으세요.',
   'conversation_id가 있으면 해당 대화의 recent_messages만 배경으로 사용하세요. 다른 대화의 요청과 섞지 마세요.',
   '같은 batch_id의 new_tasks는 각각 별도의 하위 에이전트에 맡겨 병렬로 진행하세요. role과 role_instructions를 반영하고 작업별 prompt와 파일을 서로 섞지 마세요.',

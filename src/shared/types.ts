@@ -78,7 +78,6 @@ export type ModelChoice = { value: string; displayName: string; supportsAutoMode
 
 export type SessionView = {
   imageInput?: boolean // ACP 초기화 전에는 미정. false면 메시지에 임시 파일 경로를 붙인다.
-  dotDelegation?: boolean
   subagent?: boolean
   key: string // 이 앱 실행 동안의 식별자. 지난 세션은 sessionId, 새 세션은 `new:<uuid>`
   sessionId: string | null

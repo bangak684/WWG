@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { DOT_GUIDE, type DesktopStatus } from '../../shared/desk'
+import { DESKTOP_GUIDE, type DesktopStatus } from '../../shared/desk'
 import { Copy } from './Copy'
 import { ConfirmButton } from './ConfirmButton'
 
@@ -33,7 +33,7 @@ export function DesktopConnect({ value, busy, change }: { value: DesktopStatus; 
     </section>
     <section><h3>WWG에서 ChatGPT에 보내기</h3>
       <p>ChatGPT에서 아래 안내문으로 수신을 시작하고, WWG의 새 세션에서 ‘ChatGPT 앱’을 고르세요. 대화가 수신 도구를 실행하는 동안만 작업을 가져옵니다. 연결을 끄면 대기 중인 작업은 보관됩니다.</p>
-      <Copy text={() => 'wwg_desktop 도구만 사용하세요.\n' + DOT_GUIDE} label="수신 안내문 복사" />
+      <Copy text={() => 'wwg_desktop 도구만 사용하세요.\n' + DESKTOP_GUIDE} label="수신 안내문 복사" />
     </section>
   </div>
 }

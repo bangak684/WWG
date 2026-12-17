@@ -1,10 +1,10 @@
-import { DESKTOP, DOT, ended, chatAgent, STATUSES, type DeskAction, type DeskSnapshot, type Job, type ChatAgent } from '../../shared/desk'
+import { DESKTOP, ended, chatAgent, STATUSES, type DeskAction, type DeskSnapshot, type Job, type ChatAgent } from '../../shared/desk'
 import type { Entry, SessionView } from '../../shared/types'
 import { IMAGE, IMAGE_TITLE, type ImageStatus } from '../../shared/image-generation'
 import { chatUnread } from './deskHelpers'
 import type { Found } from './store'
 
-export const remoteName = (agent: string) => agent === IMAGE ? IMAGE_TITLE : agent === DOT ? 'ChatGPT Dot' : 'ChatGPT 앱'
+export const remoteName = (agent: string) => agent === IMAGE ? IMAGE_TITLE : 'ChatGPT 앱'
 export const remoteKey = (agent: ChatAgent, thread?: string) => thread ? 'chat:' + thread : 'new:chat:' + agent
 export type Remote = { agent: ChatAgent; turns: Job[]; connected: boolean; poll: number; thread?: string }
 export type RemoteActions = {
@@ -58,9 +58,8 @@ export function remoteSessions(data: DeskSnapshot | undefined, seen: Record<stri
     const goal = turns.at(-1)?.prompt ?? null
     const prefix = turns.at(-1)?.roleName
     const title = (prefix ? prefix + ' · ' : '') + (goal?.trim().replace(/\s+/g, ' ').slice(0, 90) || name + ' 새 세션')
-    const dot = agent === DOT
-    info[key] = { agent, turns, thread, connected: agent !== IMAGE && !!(dot ? data?.bridge.url : data?.desktop.enabled),
-      poll: agent === IMAGE ? 0 : (dot ? data?.bridge.lastPoll : data?.desktop.lastPoll) ?? 0 }
+    info[key] = { agent, turns, thread, connected: agent === DESKTOP && !!data?.desktop.enabled,
+      poll: agent === IMAGE ? 0 : data?.desktop.lastPoll ?? 0 }
     views[key] = { key, agent, title, dir: '원격 대화', state, sessionId: null, provider: null, entries: entries(turns),
       model: last?.usedModel ?? null, effort: last?.usedEffort ?? null, turnStartedAt: active ? last.created : undefined,
       summary: { goal, todos: [], todoDone: 0, todoTotal: 0 }, git: null, streamingText: '', pending: [], tasks: [],
@@ -74,7 +73,6 @@ export function remoteSessions(data: DeskSnapshot | undefined, seen: Record<stri
       needsAnswer: state === 'requires_action', lastModified: last.updated, unread: !!unread[key],
       badge: active || state === 'error' ? STATUSES[last.status] : undefined } })
   }
-  add(DOT, [])
   add(DESKTOP, [])
   add(IMAGE, [])
   for (const turns of groups.values()) if (chatAgent(turns[0].agent)) add(turns[0].agent, turns)

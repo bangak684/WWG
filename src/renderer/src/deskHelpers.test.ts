@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { batchDraft, readBatch, dotDraft, teamDrafts, jobFilter, batchSummary } from './deskHelpers'
+import { batchDraft, readBatch, teamDrafts, jobFilter, batchSummary } from './deskHelpers'
 import type { Job } from '../../shared/desk'
 
 const roles = ['설계','구현','검토'].map((name, i) => ({ id: 'role-' + i, name, agent: 'codex', model: 'm', instructions: '지침 ' + name, effort: 'high' }))
@@ -46,7 +46,7 @@ test('빠른 명령에서 한글 자모와 여러 검색어를 지원한다', as
 
 test('대화 복사는 과거부터 정렬하고 질문과 답변을 포함하며 처리 중인 메시지에 새 답변을 표시하지 않는다', async () => {
   const { chatTranscript, chatUnread } = await import('./deskHelpers')
-  const old = { prompt: '처음', agent: '@dot', updates: [{ kind: 'question', text: '확인?' }, { kind: 'answer', text: '네' }], answer: '이전 답변', artifacts: [] } as unknown as Job
+  const old = { prompt: '처음', agent: '@desktop', updates: [{ kind: 'question', text: '확인?' }, { kind: 'answer', text: '네' }], answer: '이전 답변', artifacts: [] } as unknown as Job
   const now = { ...old, updated: 4, status: 'done' as const, prompt: '두 번째', updates: [], answer: '새 답변' }
   const result = chatTranscript([now, old])
   expect(result.indexOf('확인?')).toBeLessThan(result.indexOf('이전 답변'))
@@ -56,11 +56,14 @@ test('대화 복사는 과거부터 정렬하고 질문과 답변을 포함하�
   expect(chatUnread({ ...now, status: 'waiting' }, 1)).toBe(false)
 })
 
-test('Dot 역할 조합은 로컬 CLI를 요구하지 않고 로컬 모델과 워크트리를 보내지 않는다', () => {
-  const rows = teamDrafts(team, roles, [], '공통 지시', true, true)
-  expect(rows.map((r) => r.role)).toEqual(team.ids)
-  expect(rows.every((r) => r.agent === '@dot' && r.model === '' && !r.worktree && !r.effort)).toBe(true)
-  const customized = { ...rows[0], model: 'chosen', environment: 'web' }
-  expect(dotDraft(customized)).toEqual(customized)
-  expect(readBatch(batchDraft(rows, ''))?.rows).toEqual(rows)
+test('이전 수신처의 작업 초안은 글만 살리고 에이전트를 새로 고르도록 한다', async () => {
+  const rows = teamDrafts(team, roles, ['codex'], '유지할 지시', true)
+  const original = { ...rows[0], agent: '@dot', environment: 'web' }
+  const batch = readBatch(batchDraft([original, rows[1]], '/project'))
+  expect(batch?.rows[0]).toMatchObject({ prompt: original.prompt, agent: '', effort: '', model: '', worktree: false, environment: '' })
+  expect(batch?.rows[0].role).toBeUndefined()
+  expect(batch?.rows[1]).toEqual(rows[1])
+  const { quickActions } = await import('./quickActions')
+  for (const q of ['Dot', '터널']) expect(quickActions(q)).toEqual([])
+  expect(quickActions('ChatGPT 앱 새 세션')[0][0]).toBe('appChat')
 })

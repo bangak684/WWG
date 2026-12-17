@@ -497,7 +497,7 @@ test('메인만 보기는 열려 있거나 고정된 하위 세션까지 숨기�
   expect(deskRows(sessionDisplay(state, sessionRoles(state.lists, { child: false }, true)))).toHaveLength(3)
 })
 
-test('작업함에는 메인만 보기 상태에서도 하위 세션의 승인과 Dot 질문을 같이 표시한다', async () => {
+test('작업함에는 메인만 보기 상태에서도 하위 세션의 승인과 ChatGPT 앱 질문을 같이 표시한다', async () => {
   const { Inbox } = await import('./Inbox')
   const child = view({ key: 'child', dir: '/demo', title: '코드 확인', subagent: true, agent: 'codex', state: 'requires_action',
     pending: [{ kind: 'permission', id: 'confirm-id', toolName: 'Read', input: {} }] })
@@ -505,7 +505,7 @@ test('작업함에는 메인만 보기 상태에서도 하위 세션의 승인�
   const filtered = sessionDisplay(raw, sessionRoles(raw.lists, {}, true))
   expect(filtered.views.child).toBeUndefined()
   const html = renderToStaticMarkup(createElement(Inbox, { views: raw.views, questions: [{
-    id: 'dot', agent: '@dot', prompt: '확인 사항', updates: [{ kind: 'question', text: '어떻게 진행할까요?' }],
+    id: 'desktop', agent: '@desktop', prompt: '확인 사항', updates: [{ kind: 'question', text: '어떻게 진행할까요?' }],
   } as never], restore: vi.fn(), close: vi.fn() }))
   expect(html).toContain('확인 대기 · 2')
   expect(html).toContain('코드 확인')

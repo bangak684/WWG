@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { DOT, DESKTOP, ended, receiver, MAX_JOBS, type Job, type Update, type Receiver, type Role } from '../shared/desk'
+import { DESKTOP, ended, receiver, MAX_JOBS, type Job, type Update, type Receiver, type Role } from '../shared/desk'
 import { CLAUDE, CLAUDE_PAUSED, pausedModel, PAUSED_MESSAGE, type SessionView, type WwgEvent } from '../shared/types'
 import { IMAGE, RATIOS, RATIO_NAMES, type GenerationRequest } from '../shared/image-generation'
 import { IMAGE_LIMIT, MAX_IMAGE_BYTES } from '../shared/attachments'
@@ -12,8 +12,10 @@ import { loadJson, saveJson } from './json-file'
 import type { SessionManager } from './sessions'
 
 const name = z.string().trim().max(180).regex(/^[^\0\r\n]*$/)
+// CLI ID에는 @를 쓸 수 없다. 예약된 수신처 중 현재 지원하는 것만 허용한다.
+const cliId = (id: unknown) => typeof id === 'string' && /^[a-z0-9-]+$/.test(id)
 export const jobRows = z.array(z.object({
-  role: z.string().max(64).optional(), prompt: z.string().trim().min(1).max(32000), model: name, effort: name.max(32), agent: name.min(1),
+  role: z.string().max(64).optional(), prompt: z.string().trim().min(1).max(32000), model: name, effort: name.max(32), agent: name.min(1).refine((id) => receiver(id) || cliId(id)),
   environment: name, files: z.array(z.string().uuid()).max(6), worktree: z.boolean(),
 })).min(1).max(MAX_JOBS)
 const roleKey = z.string().regex(/^[a-z0-9-]{1,64}$/)
@@ -31,7 +33,6 @@ function presetRoles(agent: string): Role[] {
   ].map(([id, name, instructions]) => ({ id, name, instructions, agent, model: '', effort: '' }))
 }
 const DAY = 86400000
-export type Sender = { owner: string; primary: string }
 type Data = { jobs: Job[]; events: { id: string; task_id: string; kind: string; text: string }[] }
 type Deps = {
   generateImage?: ImageGenerator
@@ -49,7 +50,7 @@ export class Desk {
   private live = new Map<string, { job: Job; view: SessionView; pending: string[]; finished: boolean }>()
   private waiters = new Set<() => void>()
   roles: Role[]
-  private lastSeen = { [DOT]: 0, [DESKTOP]: 0 }
+  private lastSeen = 0
   private images = new Map<string, AbortController>()
   private opening = Promise.resolve()
   constructor(private deps: Deps) {
@@ -73,7 +74,12 @@ export class Desk {
     }
     this.sweep()
   }
-  get jobs() { return this.data.jobs }
+  // 종료된 연결의 원본 기록과 첨부는 보존하되 실행, 수신, 만료 정리 대상에서는 제외한다.
+  get jobs() {
+    return this.data.jobs.filter((j) => j.source === 'app'
+      ? j.agent === IMAGE || receiver(j.agent) || cliId(j.agent)
+      : j.source === 'desktop' && cliId(j.agent))
+  }
   get active() { return this.jobs.filter((j) => !ended(j.status)).length }
   saveRoles(raw: unknown) {
     const v = roleList.safeParse(raw)
@@ -88,8 +94,7 @@ export class Desk {
     this.deps.notify()
   }
   targets() { return { agents: this.deps.agents(), folders: this.deps.folders() } }
-  get lastPoll() { return this.lastSeen[DOT] }
-  get lastDesktopPoll() { return this.lastSeen[DESKTOP] }
+  get lastDesktopPoll() { return this.lastSeen }
   get imageCount() { return this.images.size }
   stopImages() {
     if (!this.images.size) return
@@ -103,7 +108,6 @@ export class Desk {
     try { saveJson(this.path, this.data) } catch (err) { console.error('WWG: 이미지 작업 종료 상태 저장 실패', err) }
   }
   get desktopRunning() { return this.jobs.some((j) => j.agent === DESKTOP && j.status === 'running') }
-  get dotRunning() { return this.jobs.some((j) => j.agent === DOT && j.status === 'running') }
   private persist() {
     saveJson(this.path, this.data)
     this.deps.notify()
@@ -145,21 +149,16 @@ export class Desk {
     if (!j) throw new Error('작업을 찾지 못했습니다.')
     return j
   }
-  inbox(id: string, who: Receiver) {
+  inbox(id: string) {
     const j = this.get(id)
-    if (j.agent !== who) throw new Error('이 연결의 작업이 아닙니다.')
+    if (j.agent !== DESKTOP) throw new Error('이 연결의 작업이 아닙니다.')
     return j
-  }
-  dot(id: string, fromAgent = false) {
-    const job = this.get(id)
-    if (job.agent !== DOT || (fromAgent && job.source !== 'agent')) throw new Error('이 연결의 작업이 아닙니다.')
-    return job
   }
   remove(id: string) {
     const j = this.get(id)
     if (!ended(j.status)) throw new Error('실행 중인 작업입니다.')
     this.files.remove(id)
-    this.data.jobs = this.jobs.filter((job) => job.id !== id)
+    this.data.jobs = this.data.jobs.filter((job) => job.id !== id)
     this.data.events = this.data.events.filter((e) => e.task_id !== id)
     this.persist()
   }
@@ -218,7 +217,7 @@ export class Desk {
       this.persist()
     } catch (err) {
       this.images.delete(job.id)
-      this.data.jobs = this.jobs.filter((j) => j !== job)
+      this.data.jobs = this.data.jobs.filter((j) => j !== job)
       this.files.remove(job.id)
       throw err
     }
@@ -265,11 +264,12 @@ export class Desk {
     }
     return { conversation_id: job.thread, recent_messages: messages }
   }
-  dispatch(dir: string, raw: unknown, source: Job['source'] = 'app', uploads?: { name: string; data: Buffer }[][], thread?: string, sender?: Sender, names?: (string | undefined)[]) {
+  dispatch(dir: string, raw: unknown, source: Job['source'] = 'app', uploads?: { name: string; data: Buffer }[][], thread?: string) {
     const rows = jobRows.safeParse(raw)
     if (!rows.success) throw new Error('각 작업에 지시를 입력하세요. 한 번에 최대 6개까지 보낼 수 있습니다.')
     if (thread && (source !== 'app' || rows.data.length !== 1 || !receiver(rows.data[0].agent))) throw new Error('대화 요청 오류')
-    if (!thread && source !== 'agent' && !(dir === '' && rows.data.every((r) => r.agent === DOT)) && !this.deps.folders().includes(dir)) throw new Error('등록된 프로젝트를 선택하세요.')
+    if (source !== 'app' && source !== 'desktop') throw new Error('잘못된 작업 출처입니다.')
+    if (!thread && !this.deps.folders().includes(dir)) throw new Error('등록된 프로젝트를 선택하세요.')
     if (this.active + rows.data.length > MAX_JOBS) throw new Error('진행 및 대기 중인 작업을 합쳐 최대 6개입니다.')
     const group = randomUUID()
     const created = this.now()
@@ -277,15 +277,13 @@ export class Desk {
     try {
       for (const [index, input] of rows.data.entries()) {
         const role = input.role ? this.roles.find((r) => r.id === input.role) : undefined
-        const dotRole = source === 'app' && input.agent === DOT
-        if (input.role && (!role || (!dotRole && (role.agent !== input.agent || role.model !== input.model || role.effort !== input.effort))))
+        if (input.role && (!role || role.agent !== input.agent || role.model !== input.model || role.effort !== input.effort))
           throw new Error('역할 설정이 바뀌었습니다. 역할을 다시 선택하세요.')
         if (CLAUDE_PAUSED && (input.agent === CLAUDE || pausedModel(input.model))) throw new Error(PAUSED_MESSAGE)
-        if (source === 'agent' && input.agent !== DOT || source === 'desktop' && receiver(input.agent) ||
+        if (source === 'desktop' && receiver(input.agent) ||
           !receiver(input.agent) && !this.deps.agents().includes(input.agent)) throw new Error('사용할 수 없는 CLI입니다.')
         if (source !== 'app' && input.files.length) throw new Error('첨부 요청 오류')
         const job: Job = { ...input, id: randomUUID(), group, dir, source, thread, created, updated: created,
-          ...(source === 'agent' && { ...sender, roleName: names?.[index] }),
           ...(role && { roleName: role.name, roleInstructions: role.instructions }),
           status: receiver(input.agent) ? 'queued' : 'starting', files: [], artifacts: [], updates: [], error: '', answer: '' }
         jobs.push(job)
@@ -295,7 +293,7 @@ export class Desk {
       this.data.jobs.unshift(...jobs)
       this.persist()
     } catch (error) {
-      this.data.jobs = this.jobs.filter((j) => j.group !== group)
+      this.data.jobs = this.data.jobs.filter((j) => j.group !== group)
       for (const j of jobs) this.files.remove(j.id)
       throw error
     }
@@ -401,14 +399,15 @@ export class Desk {
     this.change(job, 'canceled')
     if (job.key) await this.deps.manager.interrupt(job.key)
   }
-  async poll(seconds: number, ack: string[], signal?: AbortSignal, who: Receiver = DOT) {
-    this.lastSeen[who] = this.now()
-    const owns = (e: Data['events'][number]) => this.jobs.some((j) => j.id === e.task_id && j.agent === who)
+  async poll(seconds: number, ack: string[], signal?: AbortSignal) {
+    this.lastSeen = this.now()
+    const owns = (e: Data['events'][number]) => this.data.jobs.some((j) =>
+      j.id === e.task_id && j.source === 'app' && j.agent === DESKTOP)
     if (ack.length) {
       this.data.events = this.data.events.filter((e) => !owns(e) || !ack.includes(e.id))
       this.persist()
     }
-    const ready = () => this.jobs.some((j) => j.status === 'queued' && j.agent === who) || this.data.events.some(owns)
+    const ready = () => this.jobs.some((j) => j.status === 'queued' && j.agent === DESKTOP) || this.data.events.some(owns)
     if (!ready() && seconds > 0 && !signal?.aborted) await new Promise<void>((resolve) => {
       const done = () => {
         clearTimeout(timer)
@@ -421,7 +420,7 @@ export class Desk {
       signal?.addEventListener('abort', done, { once: true })
     })
     if (signal?.aborted) throw new Error('연결 종료')
-    const jobs = this.jobs.filter((j) => j.agent === who && j.status === 'queued')
+    const jobs = this.jobs.filter((j) => j.agent === DESKTOP && j.status === 'queued')
     for (const job of jobs) {
       job.status = 'running'
       job.updated = this.now()
@@ -430,8 +429,8 @@ export class Desk {
     return { new_tasks: jobs.map((j) => ({ task_id: j.id, batch_id: j.group, role: j.roleName, role_instructions: j.roleInstructions, ...this.recent(j), prompt: j.thread ? [j.prompt, ...j.updates.filter((u) => u.kind === 'extra').map((u) => u.text)].join('\n\n') : j.prompt, model: j.model || 'auto', reasoning_effort: j.effort || 'auto',
       environment: j.environment || 'auto', attached_files: j.files })), control_events: this.data.events.filter(owns) }
   }
-  report(id: string, kind: 'progress' | 'question' | 'reply' | 'error', text: string, model?: string, effort?: string, who: Receiver = DOT) {
-    const job = this.inbox(id, who)
+  report(id: string, kind: 'progress' | 'question' | 'reply' | 'error', text: string, model?: string, effort?: string) {
+    const job = this.inbox(id)
     if (job.status !== 'running') throw new Error('진행 중인 작업에서만 보고할 수 있습니다.')
     if (model) job.usedModel = model
     if (effort) job.usedEffort = effort
@@ -444,8 +443,8 @@ export class Desk {
       this.change(job, kind === 'question' ? 'waiting' : 'running')
     }
   }
-  upload(id: string, name: string, data: Buffer, who: Receiver = DOT) {
-    const job = this.inbox(id, who)
+  upload(id: string, name: string, data: Buffer) {
+    const job = this.inbox(id)
     if (job.status !== 'running' || job.artifacts.length >= 6) throw new Error('진행 중인 작업에 파일을 6개까지 올릴 수 있습니다.')
     const file = this.files.put(job.id, name, data)
     job.artifacts.push(file)

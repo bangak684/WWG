@@ -12,8 +12,6 @@ import { DraftStore } from './draft-store'
 import { codexImages } from './codex-images'
 import { Desk } from './desk'
 import { DesktopLink } from './desktop-link'
-import { DotBridge } from './dot-bridge'
-import { TunnelKey } from './tunnel-key'
 import { registerDesk } from './desk-ipc'
 import { createWakeGuard } from './awake'
 import { areaOf, diagnostics } from './diagnostics'
@@ -164,11 +162,10 @@ async function startApp() {
     if (win && !win.isDestroyed()) win.webContents.send('wwg:awake', mode)
   })
   let desk: Desk | undefined
-  let bridge: DotBridge | undefined
   let desktop: DesktopLink | undefined
   const activeDelegates = new Set<symbol>()
   const updateAwake = () => {
-    try { awake.update(quitting !== 'yes' && (activeDelegates.size > 0 || !!desk?.imageCount || manager.hasRunningWork() || (!!bridge?.snapshot().url && !!desk?.dotRunning) || (!!desktop?.snapshot().enabled && !!desk?.desktopRunning)), multi.sleepMode) }
+    try { awake.update(quitting !== 'yes' && (activeDelegates.size > 0 || !!desk?.imageCount || manager.hasRunningWork() || (!!desktop?.snapshot().enabled && !!desk?.desktopRunning)), multi.sleepMode) }
     catch (error) { log.record('app', error) }
   }
   const send = (e: WwgEvent) => {
@@ -208,7 +205,6 @@ async function startApp() {
   // 각 CLI가 자기 로그인으로 조회한 구독 한도. 설정의 사용량에서 본다
   const limits = createLimits({ sources: cliSources({ query: query as never, env: shellEnv, cwd: app.getPath('userData'), ...claudeExecutable }).filter((source) => !CLAUDE_PAUSED || source.id !== CLAUDE) })
   const manager = new SessionManager({
-    dotLink: (agent, dir) => bridge!.link(agent, dir),
     pauseClaude: CLAUDE_PAUSED,
     turnEnded: (key, error) => { try { desk?.result(key, error) } catch (err) { log.record('app', err) } },
     sdk: { query, listSessions, getSessionMessages, forkSession, renameSession, deleteSession },
@@ -257,7 +253,6 @@ async function startApp() {
   const images = codexImages(shellEnv)
   desk = new Desk({ generateImage: images.generate, root: join(app.getPath('userData'), 'parallel'), manager, folders: () => workspaces,
     agents: () => agents.choices.map((a) => a.id), emit: send, notify: deskChanged })
-  bridge = new DotBridge(desk, deskChanged)
   desktop = new DesktopLink({ dir: join(app.getPath('userData'), 'desktop-mcp'), env: shellEnv, desk,
     notify: deskChanged, approve: (text) => ask(text, '허용') })
   void desktop.restore()
@@ -300,7 +295,7 @@ async function startApp() {
   handle('wwg:savedDrafts', () => drafts.read())
   handle('wwg:writeDraft', (v, retry) => drafts.write(v, retry === true))
   const uploads = new ImageUploads()
-  registerDesk(handle, desk, bridge, desktop, () => win, new TunnelKey(join(app.getPath('userData'), 'tunnel-key.json'), vault), uploads)
+  registerDesk(handle, desk, desktop, () => win, uploads)
   handle('wwg:imageConnection', images.check)
   handle('wwg:awakeMode', awake.mode)
   handle('wwg:diagnostics', log.list)
@@ -343,7 +338,7 @@ async function startApp() {
     },
   })
 
-  app.on('will-quit', () => { clearInterval(timer); desk?.stopImages(); desktop?.close(); bridge?.stop(); awake.update(false) })
+  app.on('will-quit', () => { clearInterval(timer); desk?.stopImages(); desktop?.close(); awake.update(false) })
   let draining = false
   app.on('before-quit', (event) => {
     if (drafts.busy || draining) {

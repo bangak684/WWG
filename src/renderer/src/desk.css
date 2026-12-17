@@ -151,27 +151,6 @@
 .desk-connect a { color: var(--accent); }
 .desk-connect section .desk-line { margin: 12px 0 6px; }
 
-.tunnel-form { display: grid; gap: 9px; margin-top: 8px; }
-.desk-connect .tunnel-form p { margin: 0 0 4px; }
-.tunnel-mode, .tunnel-start { display: flex; justify-content: space-between; align-items: center; gap: 9px; flex-wrap: wrap; }
-.tunnel-remember { display: flex; align-items: center; gap: 7px; font-size: var(--text-s); cursor: pointer; }
-.tunnel-remember input { accent-color: var(--accent); margin: 0; }
-.tunnel-mode { margin-top: 2px; font-size: var(--text-s); }
-.tunnel-mode [role=group] {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  border-radius: 8px;
-}
-.tunnel-mode button { padding: 4px 11px; border-radius: var(--radius-m); color: var(--muted); font-size: var(--text-s); }
-.tunnel-mode button[aria-pressed=true] { background: var(--selected); color: var(--ink); font-weight: 600; }
-.task-desk .tunnel-form input { background: var(--bg); }
-.tunnel-start small { flex: 1 1 260px; word-break: keep-all; }
-.tunnel-state { margin-top: 10px; font-size: var(--text-s); line-height: 1.65; }
-.task-desk .tunnel-hint { color: var(--err-text); }
 
 /* 메인 세션만 보기 체크박스 */
 .list .main-only {
@@ -219,17 +198,6 @@
 .desk-layout .desk-teams .desk-line { margin: 8px 0; flex-wrap: wrap; gap: 4px; }
 .desk-teams .quiet { overflow-wrap: anywhere; min-width: 0; text-align: left; }
 .desk-layout .job-search { margin-top: 8px; }
-.desk-layout aside .desk-callout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  margin-bottom: 10px;
-  gap: 6px;
-  word-break: keep-all;
-}
-.desk-layout aside .desk-callout :is(strong, p) { grid-column: 1 / -1; margin: 0; }
-.desk-layout aside .desk-callout p { font-size: var(--text-xs); color: var(--muted); }
-.desk-layout aside .desk-callout button { width: fit-content; }
 .desk-answer .prose p { white-space: normal; }
 .desk-answer .prose pre { max-width: 100%; overflow-x: auto; }
 

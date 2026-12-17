@@ -7,8 +7,8 @@ import { promisify } from 'node:util'
 import { WWG_VERSION } from '../shared/version'
 import type { DesktopStatus } from '../shared/desk'
 import type { Desk } from './desk'
-import { respond } from './dot-bridge'
-import type { Approve } from './dot-tools'
+import { respond } from './desktop-mcp'
+import type { Approve } from './desktop-tools'
 import helper from './desktop-helper.cjs?raw'
 
 const exec = promisify(execFile)
@@ -110,7 +110,7 @@ export class DesktopLink {
     const server = createServer((req, res) => {
       if (signal.aborted || req.method !== 'POST' || req.url !== '/mcp' || req.headers.origin) { res.writeHead(404).end(); return }
       if (this.status.enabled) this.status.lastContact = Date.now()
-      void respond(this.opts.desk, req, res, 'desktop', signal, approve)
+      void respond(this.opts.desk, req, res, signal, approve)
     })
     server.maxConnections = 24
     server.requestTimeout = 35000

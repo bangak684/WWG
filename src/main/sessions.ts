@@ -36,7 +36,7 @@ export type AgentRun = AsyncIterable<SDKMessage> & Pick<Query, 'interrupt' | 'su
   setEffort?(value: string | null): Promise<void>
 }
 export type Sdk = {
-  query: (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options; acpEffort?: string; onContext?: (usage: ContextSample) => void; onUsage?: (sample: TurnTokens) => void; delegated?: boolean; compact?: () => CompactSettings; pauseClaude?: boolean; dotLink?: import('./dot-bridge').DotLinkFactory }) => AgentRun
+  query: (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options; acpEffort?: string; onContext?: (usage: ContextSample) => void; onUsage?: (sample: TurnTokens) => void; delegated?: boolean; compact?: () => CompactSettings; pauseClaude?: boolean }) => AgentRun
   listSessions: (options: { dir: string; limit: number; includeWorktrees: boolean }) => Promise<Array<{ sessionId: string; summary?: string; firstPrompt?: string; subagent?: boolean; lastModified: number }>>
   getSessionMessages: (sessionId: string, options: { dir: string }) => Promise<RawMessage[]>
   forkSession?: (sessionId: string, options: { dir: string; upToMessageId: string; title: string }) => Promise<{ sessionId: string }> // Claude만
@@ -110,7 +110,6 @@ type Deps = {
   turnEnded?: (key: string, error?: string) => void
   sdk: Sdk
   pauseClaude?: boolean
-  dotLink?: import('./dot-bridge').DotLinkFactory
   library?: (agent: string) => LibraryOptions
   agents?: Record<string, Sdk> // id별 ACP 에이전트
   env: Record<string, string>
@@ -223,7 +222,6 @@ export class SessionManager {
     const s = this.get(key)
     this.checkAgent(s.view.agent, s.view.model)
     if (!text.trim() && !images.length) return
-    if (auto && /^\/dot(?:\s|$)/i.test(text)) throw new Error('Dot 위임은 메인 세션에서 직접 선택하세요.')
     let filePrompt: string | undefined
     if (images.length && s.view.agent !== CLAUDE) {
       // 아직 연결 중이거나 쉬고 있던 CLI라면 이번 프로세스의 초기화가 끝나야 지원 여부를 안다.
@@ -754,7 +752,7 @@ export class SessionManager {
     const onUsage = (turnUsage: TurnTokens) => {
       if (s.run?.queue === queue && s.run.owed === 1) this.patch(s, { turnUsage })
     }
-    const query = this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options, ...(acpEffort && { acpEffort }), ...(s.view.agent !== CLAUDE && { onContext, onUsage, delegated: s.view.subagent, dotLink: s.view.subagent ? undefined : this.deps.dotLink, compact: this.deps.compact, pauseClaude: this.deps.pauseClaude }) })
+    const query = this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options, ...(acpEffort && { acpEffort }), ...(s.view.agent !== CLAUDE && { onContext, onUsage, delegated: s.view.subagent, compact: this.deps.compact, pauseClaude: this.deps.pauseClaude }) })
     const run: Run = { query, queue, pending, replaying, fresh: options.resume === undefined, owed: 0 }
     if (s.view.agent !== CLAUDE) {
       // ACP는 초기화 응답이 와야 모델을 고를 수 있고 그때의 값이 기본 모델이다.
@@ -858,7 +856,6 @@ export class SessionManager {
           if (s.startEffort && effort !== undefined) s.startEffort = effort
           this.patch(s, {
             ...(s.view.agent !== CLAUDE && { imageInput: 'imageInput' in msg && msg.imageInput === true }),
-            ...('dotDelegation' in msg && { dotDelegation: msg.dotDelegation === true }),
             sessionId: msg.session_id, model: msg.model, permissionMode: msg.permissionMode,
             ...(effort !== undefined && { effort }),
             ...(choices.length || s.view.effortChoices.length ? { effortChoices: choices } : {}),

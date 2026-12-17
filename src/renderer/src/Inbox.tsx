@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { SessionView, StoredDraft } from '../../shared/types'
-import { DESKTOP, type Job } from '../../shared/desk'
+import { chatAgent, type Job } from '../../shared/desk'
 import { Copy } from './Copy'
 import { ConfirmButton } from './ConfirmButton'
 import { Glyph } from './Mark'
@@ -20,7 +20,7 @@ function Reply({ job }: { job: Job }) {
     catch (e) { error(errorText(e)); setBusy(false) }
   }
   return <article>
-    <h3>{job.agent === DESKTOP ? 'ChatGPT 앱' : 'Dot'} · {job.prompt.slice(0, 60)}</h3>
+    <h3>ChatGPT 앱 · {job.prompt.slice(0, 60)}</h3>
     <p>{job.updates.findLast((u) => u.kind === 'question')?.text}</p>
     <textarea aria-label="질문에 답하기" value={answer} onChange={(e) => set(e.target.value)} maxLength={4000} />
     <div className="desk-line">{err && <small role="alert">{err}</small>}
@@ -33,7 +33,7 @@ export function Inbox({ views, questions, restore, close }: {
 }) {
   const pending = Object.values(views).filter((v) => v.pending.length)
   const count = pending.reduce((n, v) => n + v.pending.length, questions.length)
-  const records = useDrafts().filter((d) => d.kind === 'session' || d.kind === 'chat')
+  const records = useDrafts().filter((d) => d.kind === 'session' || (d.kind === 'chat' && chatAgent(d.agent)))
   const problem = useDraftIssue()
   const failed = useFailedDraftCount()
   const [retrying, setRetrying] = useState(false)

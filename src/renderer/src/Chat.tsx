@@ -2,12 +2,12 @@ import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMem
 import Markdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { IMAGE_LIMIT } from '../../shared/attachments'
-import { DESKTOP, DOT, FILE_LIMIT, chatAgent, STATUSES, type Job } from '../../shared/desk'
-import { remoteMessage, remoteName, type RemoteActions } from './remoteSessions'
+import { FILE_LIMIT, chatAgent, STATUSES, type Job } from '../../shared/desk'
+import { remoteMessage, type RemoteActions } from './remoteSessions'
 import { chatTranscript } from './deskHelpers'
 import { IMAGE, type Ratio } from '../../shared/image-generation'
 import { ImageStart, ImageControls, generationRequest, type EditImage } from './ImageChat'
-import { ResultFile } from './DotChat'
+import { ResultFile } from './RemoteChat'
 import { Picture, PictureSession } from './Picture'
 import { isLocalLink } from '../../shared/links'
 import { FileLink, linkedChildren, linkedText, ReplyFiles, ResultLink, spacedLinks, webAddress } from './MessageLinks'
@@ -333,10 +333,6 @@ function Thread({ view, cli, model, rewinds, remote }: { remote?: RemoteActions;
             )}
             <div className="starters">
               {remote ? <>
-                <button onClick={() => remote.open(remote.info.agent === DOT ? DESKTOP : DOT)}>
-                  <span>{remoteName(remote.info.agent === DOT ? DESKTOP : DOT)}로 시작</span>
-                  <Glyph name="arrow" size={13} />
-                </button>
                 <button onClick={remote.connect}>
                   <span>연결 설정</span>
                   <Glyph name="arrow" size={13} />
@@ -594,7 +590,6 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
   const setError = (error: string | null) => update({ error })
   const picker = useRef<HTMLInputElement>(null)
   const active = view.state === 'running' || view.state === 'requires_action'
-  const useDot = /^\/dot(?:\s|$)/i.test(text)
   const hasEffort = !remote && view.effortChoices.length > 0
   const fullLabel = cliModelLabel(cli, view.model, choices.models, view)
   const buttonLabel = hasEffort ? cliModelLabel(cli, view.model, choices.models) : fullLabel
@@ -740,19 +735,6 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
           >
             <Glyph name={image ? 'photo' : remote ? 'paperclip' : 'plus'} size={14} />
           </button>
-          {view.dotDelegation && !view.subagent && (
-            <button
-              type="button"
-              className={'button composer-dot' + (useDot ? ' button-primary' : '')}
-              aria-label="Dot 위임" aria-pressed={useDot}
-              disabled={sending}
-              title="이번 요청에만 외부 ChatGPT Dot 작업 전송과 결과 조회를 허용합니다."
-              onClick={() => { setText(useDot ? text.slice(4).trimStart() : '/dot ' + text); box.current?.focus() }}
-            >
-              <Glyph name="bolt" size={12} />
-              <span>Dot<span className="dot-detail"> 위임</span></span>
-            </button>
-          )}
           {image ? <ImageControls ratio={ratio} change={setRatio} locked={sending || active} /> : remote ? (
             <button type="button" className="button composer-cli" onClick={remote.connect} title="연결 설정 열기">
               <Glyph name="chat" size={13} />

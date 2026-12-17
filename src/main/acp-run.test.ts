@@ -6,8 +6,6 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { WWG_VERSION } from '../shared/version'
 import type { GitInfo, SessionView, WwgEvent } from '../shared/types'
 import { DEFAULT_COMPACT } from '../shared/compaction'
-import { Desk } from './desk'
-import { DotBridge, type DotLinkFactory } from './dot-bridge'
 import { acpSdk } from './acp'
 import { createSessionIndex, type AgentDef } from './agents'
 import { SessionManager, type Sdk } from './sessions'
@@ -24,14 +22,14 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
 })
 
-function setup(def: Partial<AgentDef> = {}, dotLink?: DotLinkFactory) {
+function setup(def: Partial<AgentDef> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'wwg-acp-'))
   dirs.push(dir)
   const index = createSessionIndex(join(dir, 'agent-sessions.json'))
   const usage = createUsageStore(join(dir, 'usage.json'))
   const events: WwgEvent[] = []
   const manager = new SessionManager({
-    sdk: {} as Sdk, dotLink,
+    sdk: {} as Sdk,
     compact: () => DEFAULT_COMPACT,
     usage,
     agents: { fake: acpSdk({ id: 'fake', name: '가짜', command: process.execPath, args: [FAKE], ...def }, index) },
@@ -334,30 +332,17 @@ test.each(['compact','native'])('메인·위임 세션의 400k 경계와 명령 
   expect(!!v.compacting).toBe(false)
 })
 
-test('메인 ACP가 /dot 차례에만 위임해 응답을 받고 일반 요청과 하위 세션에는 권한을 주지 않는다', async () => {
-  const link: DotLinkFactory = (agent, dir) => bridge.link(agent, dir)
-  const { dir, manager } = setup({ args: [FAKE, '', 'dot'] }, link)
-  const desk = new Desk({ root: dir, manager, agents: () => [], folders: () => [], emit: vi.fn(), notify: vi.fn() })
-  const bridge = new DotBridge(desk, vi.fn())
-  await bridge.enable()
-  try {
-    const view = await manager.open(dir, null, 'fake')
-    await manager.send(view.key, '일반')
-    await vi.waitFor(() => expect(lines(view)).toContain('assistant: 권한 없음'))
-    expect(view.dotDelegation).toBe(true)
-    await manager.send(view.key, '/dot 문서 검토')
-    await vi.waitFor(() => expect(desk.jobs).toHaveLength(1))
-    const [j] = (await desk.poll(0, [])).new_tasks
-    desk.report(j.task_id, 'reply', '검토 완료')
-    await vi.waitFor(() => expect(lines(view)).toContain('assistant: 종합 검토 완료'))
-    await manager.send(view.key, '다음 일반')
-    await vi.waitFor(() => expect(lines(view).filter((s) => s === 'assistant: 권한 없음')).toHaveLength(2))
-    const child = await manager.open(dir, null, 'fake', { delegated: true })
-    await manager.send(child.key, '하위')
-    await vi.waitFor(() => expect(lines(child)).toContain('assistant: 도구 없음'))
-    expect(desk.jobs).toHaveLength(1)
-    await expect(manager.send(view.key, '/dot 예약', [], true)).rejects.toThrow()
-  } finally { bridge.stop() }
+test('HTTP MCP 지원 CLI로 열어도 위임 서버를 넣지 않고 입력을 그대로 전달한다', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wwg-local-acp-'))
+  dirs.push(dir)
+  const log = join(dir, 'calls')
+  const { manager } = setup({ args: [FAKE, log, 'supportsHttp'] })
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, '/dot 문서 검토')
+  await vi.waitFor(() => expect(lines(view)).toContain('assistant: 받은 글 /dot 문서 검토'))
+  const calls = readFileSync(log, 'utf8').trim().split('\n').map((s) => JSON.parse(s))
+  expect(calls.find((c) => c.method === 'session/new').mcpServers).toEqual([])
+  expect(view).not.toHaveProperty('dotDelegation')
 })
 
 test('응답 중 보고된 컨텍스트와 토큰을 즉시 표시하고 최종값만 저장하며 다음 전송 때 초기화한다', async () => {

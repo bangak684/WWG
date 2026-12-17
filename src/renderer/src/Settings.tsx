@@ -20,14 +20,13 @@ import { RoleSettings } from './RoleSettings'
 import { KEYS } from './shortcuts'
 import { UsageReportView } from './Usage'
 
-const SECTIONS = [['look', '모양'], ['providers', '사용 CLI'], ['dot', 'Dot 연결'], ['desktop', 'ChatGPT 앱 연결'], ['models', '모델'], ['folders', '폴더'], ['multi', '여러 세션'], ['subagents', '하위 에이전트'], ['library', '스킬·플러그인'], ['archive', '보관함'], ['compact', '자동 압축'], ['usage', '사용량'], ['diagnostics', '오류 기록'], ['keys', '단축키']] as const
+const SECTIONS = [['look', '모양'], ['providers', '사용 CLI'], ['desktop', 'ChatGPT 앱 연결'], ['models', '모델'], ['folders', '폴더'], ['multi', '여러 세션'], ['subagents', '하위 에이전트'], ['library', '스킬·플러그인'], ['archive', '보관함'], ['compact', '자동 압축'], ['usage', '사용량'], ['diagnostics', '오류 기록'], ['keys', '단축키']] as const
 export type Section = (typeof SECTIONS)[number][0]
 let lastSection: Section = 'look' // 다시 열면 보던 구획부터 보인다
 
 const SECTION_ICON: Record<Section, GlyphName> = {
   look: 'palette',
   providers: 'terminal',
-  dot: 'link',
   desktop: 'chat',
   models: 'cpu',
   folders: 'folder',
@@ -114,7 +113,7 @@ export function Settings({ desk, onDeskData, look, onLook, agents, onAgents, pro
               <OtherClis onAgents={onAgents} onRemoved={onSessionsChanged} run={run} />
             </>
           )}
-          {(section === 'dot' || section === 'desktop') && <ConnectionSettings key={section} section={section} data={desk} onData={onDeskData} />}
+          {section === 'desktop' && <ConnectionSettings data={desk} onData={onDeskData} />}
           {section === 'models' && <ModelSettingsForm {...models} />}
           {section === 'folders' && (
             <>

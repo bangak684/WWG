@@ -7,10 +7,10 @@ import { totalOf, type Usage } from '../../shared/usage'
 import { ActiveSessions } from './ActiveSessions'
 import { Inbox } from './Inbox'
 import { useDraftIssue } from './draftShelf'
-import { DESKTOP, DOT, chatAgent, type ChatAgent, type Job } from '../../shared/desk'
+import { DESKTOP, chatAgent, type ChatAgent, type Job } from '../../shared/desk'
 import { IMAGE } from '../../shared/image-generation'
 import { ImageRail, useImageLink } from './ImageChat'
-import { RemoteRail } from './DotChat'
+import { RemoteRail } from './RemoteChat'
 import { remoteSessions, remoteKey, remoteName, type RemoteActions } from './remoteSessions'
 import { useDesk } from './useDesk'
 import { Chat, bindDraft, recoverDraft, moveDraft, NoticeBar, seedDraft } from './Chat'
@@ -59,9 +59,10 @@ export function App() {
   const [awake, setAwake] = useState<SleepMode>('off')
   const [taskPage, setTaskPage] = useState<'compose' | 'jobs' | null>(null)
   const [pendingJob, setPendingJob] = useState<{ id: string; from: string }>()
-  const deskVisible = !!taskPage || settingsAt === 'dot' || settingsAt === 'desktop'
+  const deskVisible = !!taskPage || settingsAt === 'desktop'
   const [inbox, setInbox] = useState(false)
   const { desk, accept } = useDesk(deskVisible, notify)
+  // 기존 ChatGPT 앱과 이미지 대화의 읽음 표시를 유지한다.
   const [seen, mark] = useStored<Record<string, number>>('wwg.dotSeen', {})
   const remote = useMemo(() => remoteSessions(desk, seen), [desk, seen])
   const unread = useMemo(() => ({ ...rawState.unread, ...remote.unread }), [rawState.unread, remote])
@@ -77,7 +78,7 @@ export function App() {
     if (!thread || deskVisible || inbox || settingsAt || !state.selected || !remote.unread[state.selected]) return
     mark((old) => ({ ...old, [thread]: selectedRemote.turns[0].updated }))
   }, [selectedRemote, state.selected, remote, deskVisible, inbox, settingsAt, mark])
-  const newChat = useCallback((agent: ChatAgent = DOT) => {
+  const newChat = useCallback((agent: ChatAgent = DESKTOP) => {
     setTaskPage(null)
     dispatch({ type: 'select', key: remoteKey(agent) })
   }, [])
@@ -105,7 +106,7 @@ export function App() {
   const [sort, setSort] = useStored<Sort>('wwg.sort', 'recent')
   const [picked, setPicked] = useState<string | null>(null)
   const [preferred, setPreferred] = useStored('wwg.launchAgent', 'codex')
-  const launchAgent = chatAgent(preferred) || agents.some((a) => a.id === preferred) ? preferred : agents.find((a) => a.id === 'codex')?.id ?? agents[0]?.id ?? DOT
+  const launchAgent = chatAgent(preferred) || agents.some((a) => a.id === preferred) ? preferred : agents.find((a) => a.id === 'codex')?.id ?? agents[0]?.id ?? DESKTOP
   const [allTabs, setTabs] = useState<string[]>([])
   const tabs = useMemo(() => allTabs.filter((key) => state.views[key]), [allTabs, state.rowVersion, roles, remote])
   useEffect(() => {
@@ -310,7 +311,7 @@ export function App() {
   const chat: RemoteActions | undefined = selectedRemote && view ? {
     info: selectedRemote.agent === IMAGE ? { ...selectedRemote, connected: !!imageLink?.ready } : selectedRemote,
     link: selectedRemote.agent === IMAGE ? imageLink : undefined, open: newChat,
-    connect: selectedRemote.agent === IMAGE ? checkImage : () => setSettingsAt(selectedRemote.agent === DOT ? 'dot' : 'desktop'),
+    connect: selectedRemote.agent === IMAGE ? checkImage : () => setSettingsAt('desktop'),
     sent: (result) => {
       accept(result)
       if (selectedRemote.thread) return
@@ -484,7 +485,6 @@ export function App() {
       {showPalette && (
         <Palette state={state} agents={agents} runAction={(action) => {
           if (action === 'inbox') setInbox(true)
-          else if (action === 'chat') newChat()
           else if (action === 'appChat') newChat(DESKTOP)
           else if (action === 'desk' || action === 'results') {
             if (!view) newChat()

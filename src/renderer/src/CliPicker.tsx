@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { IMAGE, IMAGE_TITLE } from '../../shared/image-generation'
-import { DOT, DESKTOP, type ChatAgent } from '../../shared/desk'
+import { DESKTOP, type ChatAgent } from '../../shared/desk'
 import type { ModelSettings } from '../../shared/models'
 import type { ModelChoice, SessionView } from '../../shared/types'
 import { errorText, modelStatus } from './chatLogic'
@@ -118,7 +118,7 @@ export function CliPicker({ view, onRemote, clis, settings, models, onPick, onCl
       {onRemote && (
         <div className="cli-remote">
           <span className="cli-remote-label"><Glyph name="chat" size={13} />새 대화</span>
-          {([DOT, DESKTOP, IMAGE] as const).map((agent) => (
+          {([DESKTOP, IMAGE] as const).map((agent) => (
             <button
               key={agent}
               type="button"
@@ -127,7 +127,7 @@ export function CliPicker({ view, onRemote, clis, settings, models, onPick, onCl
               className="button button-small"
               onClick={() => { box.current?.close(); onRemote(agent) }}
             >
-              {agent === IMAGE ? IMAGE_TITLE : agent === DOT ? 'ChatGPT Dot' : 'ChatGPT 앱'}
+              {agent === IMAGE ? IMAGE_TITLE : 'ChatGPT 앱'}
             </button>
           ))}
         </div>

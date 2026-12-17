@@ -32,7 +32,7 @@ export function imageType(data: Buffer) {
   return type
 }
 
-// API 키나 터널 설정, 프로젝트 환경변수를 자식 프로세스에 전달하지 않는다.
+// API 키와 프로젝트 환경변수를 자식 프로세스에 전달하지 않는다.
 export function imageEnv(env: NodeJS.ProcessEnv) {
   const entries = ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'TMPDIR', 'CODEX_HOME']
   return Object.fromEntries(entries.flatMap((name) => env[name] ? [[name, env[name]!]] : []))

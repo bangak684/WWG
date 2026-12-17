@@ -1,4 +1,4 @@
-import { DOT, ended, MAX_JOBS, STATUSES, type Job, type Role, type JobInput, type DeskFile } from '../../shared/desk'
+import { DESKTOP, ended, MAX_JOBS, STATUSES, type Job, type Role, type JobInput, type DeskFile } from '../../shared/desk'
 export type Draft = Omit<JobInput, 'files'> & { files: DeskFile[] }
 export type Team = { name: string; ids: string[] }
 export type JobFilter = 'all' | 'active' | 'waiting' | 'failed' | 'done'
@@ -16,17 +16,12 @@ export function batchSummary(batch: Job[]) {
     j.artifacts.length ? '결과 파일  ' + j.artifacts.map((a) => a.name).join(', ') : '',
   ].filter(Boolean).join('\n\n')).join('\n\n---\n\n')
 }
-export function dotDraft(row: Draft): Draft {
-  if (row.agent === DOT) return row
-  return { ...row, agent: DOT, model: '', effort: '', environment: '', worktree: false }
-}
-export function teamDrafts(team: Team, roles: Role[], agents: string[], prompt: string, worktree: boolean, dot = false): Draft[] {
+export function teamDrafts(team: Team, roles: Role[], agents: string[], prompt: string, worktree: boolean): Draft[] {
   if (!Array.isArray(team.ids) || !team.ids.length || team.ids.length > MAX_JOBS) throw new Error('역할을 1~6개 선택하세요.')
   return team.ids.map((id) => {
     const role = roles.find((r) => r.id === id)
-    if (!role || (!dot && !agents.includes(role.agent))) throw new Error('역할이나 CLI가 비활성 상태입니다. 설정에서 확인하세요.')
-    const row = { role: id, agent: role.agent, model: role.model, effort: role.effort, prompt, files: [], worktree, environment: '' }
-    return dot ? dotDraft(row) : row
+    if (!role || !agents.includes(role.agent)) throw new Error('역할이나 CLI가 비활성 상태입니다. 설정에서 확인하세요.')
+    return { role: id, agent: role.agent, model: role.model, effort: role.effort, prompt, files: [], worktree, environment: '' }
   })
 }
 export function batchDraft(rows: Draft[], project: string, missingFiles = false) {
@@ -40,7 +35,13 @@ export function readBatch(value?: string): { rows: Draft[]; project: string; had
     if (typeof project === 'string' && Array.isArray(rows) && rows.length && rows.length <= MAX_JOBS &&
       rows.every((r) => r && typeof r === 'object' && typeof r.worktree === 'boolean' &&
         [r.agent, r.prompt, r.model, r.effort, r.environment].every((v) => typeof v === 'string') &&
-        Array.isArray(r.files) && !r.files.length)) return { rows, project, hadFiles: !!hadFiles }
+        Array.isArray(r.files) && !r.files.length)) {
+      // 사라진 수신처의 초안을 다른 에이전트에 자동으로 넘기지 않는다.
+      const restored = rows.map((row: Draft) => row.agent.startsWith('@') && row.agent !== DESKTOP
+        ? { ...row, agent: '', role: undefined, model: '', effort: '', environment: '', worktree: false }
+        : row)
+      return { rows: restored, project, hadFiles: !!hadFiles }
+    }
   } catch {}
 }
 
@@ -49,7 +50,7 @@ export function chatUnread(j: Job, seen = 0) {
 }
 export function chatTranscript(turns: Job[]) {
   return [...turns].reverse().map((j) => {
-    const name = j.agent === '@image' ? 'GPT 이미지' : j.agent === '@desktop' ? 'ChatGPT' : 'Dot'
+    const name = j.agent === '@image' ? 'GPT 이미지' : j.agent === DESKTOP ? 'ChatGPT' : j.agent
     const say = (speaker: string, text: string) => '### ' + speaker + '\n\n' + text
     return [say('나', j.prompt),
       ...j.updates.filter((u) => ['extra', 'question', 'answer'].includes(u.kind))

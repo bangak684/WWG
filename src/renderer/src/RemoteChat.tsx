@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { DESKTOP, DOT, STATUSES, type DeskAction, type DeskFile, type DeskSnapshot, type Job } from '../../shared/desk'
+import { DESKTOP, STATUSES, type DeskAction, type DeskFile, type DeskSnapshot, type Job } from '../../shared/desk'
 import { errorText } from './chatLogic'
 import { Glyph } from './Mark'
 import type { EditImage } from './ImageChat'
@@ -93,12 +93,10 @@ export function RemoteRail({ remote }: { remote: RemoteActions }) {
             <span className="rail-chevron" aria-hidden="true"><Glyph name="chevronRight" size={12} /></span>
           </summary>
           <div className="remote-new">
-            {([DOT, DESKTOP] as const).map((id) => (
-              <button key={id} className="button button-small" onClick={() => remote.open(id)}>
-                <Glyph name="plus" size={12} />
-                <span>{remoteName(id)}</span>
-              </button>
-            ))}
+            <button className="button button-small" onClick={() => remote.open(DESKTOP)}>
+              <Glyph name="plus" size={12} />
+              <span>ChatGPT 앱 새 세션</span>
+            </button>
           </div>
           <p>보낸 글과 첨부만 전달됩니다. 완료된 메시지와 첨부는 30일간 보관합니다.</p>
         </details>

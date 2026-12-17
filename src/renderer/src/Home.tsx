@@ -54,7 +54,6 @@ export function Home({ notice, state, options, agents = [], pins = [], today, fo
               </div>
               <div className="welcome-secondary">
                 <button className="quiet" onClick={() => onOpen('', null, '@image')}><Glyph name="photo" size={13} />GPT 이미지 생성</button>
-                <button className="quiet" onClick={() => onOpen('', null, '@dot')}><Glyph name="chat" size={13} />ChatGPT Dot 새 세션</button>
                 <button className="quiet" onClick={() => onOpen('', null, '@desktop')}><Glyph name="chat" size={13} />ChatGPT 앱 새 세션</button>
               </div>
             </div>
@@ -89,7 +88,6 @@ export function Home({ notice, state, options, agents = [], pins = [], today, fo
                   <label>
                     <span><Glyph name="terminal" size={13} />에이전트</span>
                     <select aria-label="새 세션 에이전트" value={agent} onChange={(e) => onAgent?.(e.target.value)}>
-                      <option value="@dot">ChatGPT Dot</option>
                       <option value="@desktop">ChatGPT 앱</option>
                       <option value="@image">GPT 이미지</option>
                       {agents.map((a) => <option value={a.id} key={a.id}>{agentName(a.id, agents)}</option>)}

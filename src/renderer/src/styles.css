@@ -910,7 +910,6 @@ details[open] > summary > .disclosure-chevron { transform: rotate(90deg); }
 .composer-row .button { height: 28px; border-radius: var(--radius-m); font-size: var(--text-s); }
 .composer-add { width: 28px; padding: 0; background: var(--surface); border-color: transparent; color: var(--muted); }
 .composer-add:hover:not(:disabled) { color: var(--ink); border-color: var(--line); }
-.composer-dot { padding: 0 9px; font-size: var(--text-xs); }
 .composer-cli {
   flex: 0 1 auto;
   min-width: 0;
@@ -960,7 +959,6 @@ details[open] > summary > .disclosure-chevron { transform: rotate(90deg); }
 .composer-stop:hover:not(:disabled) { border-color: var(--err); background: color-mix(in srgb, var(--err) 18%, var(--raised)); }
 .composer-row .composer-send { padding: 0 12px; border-radius: 14px; font-weight: 600; }
 .composer-effort select { field-sizing: content; max-width: 104px; text-overflow: ellipsis; }
-.composer-row .composer-dot { font-weight: 550; }
 
 /* 사용 CLI·모델 선택 팝오버 */
 .cli-picker {

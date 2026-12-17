@@ -7,7 +7,7 @@ import { type DeskFile, type Job } from '../../shared/desk'
 import type { RemoteActions } from './remoteSessions'
 import type { Draft } from './chatLogic'
 import { Glyph } from './Mark'
-import { ResultFile } from './DotChat'
+import { ResultFile } from './RemoteChat'
 
 export function useImageLink(active: boolean) {
   const [link, setLink] = useState<ImageStatus>()

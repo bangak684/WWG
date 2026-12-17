@@ -411,7 +411,7 @@
 }
 /* 대화 칸의 실제 폭에 따라 축약한다. 입력·모델·추론·보내기는 같은 줄에 둔다. */
 @container (max-width: 600px) {
-  .composer .composer-row kbd, .composer-dot .dot-detail { display: none; }
+  .composer .composer-row kbd { display: none; }
   .composer .composer-row .button { padding-inline: 7px; gap: 4px; }
   .composer-effort select { max-width: 72px; }
   .composer-stop svg { display: none; }
@@ -419,7 +419,7 @@
 @container (max-width: 480px) {
   .composer { width: calc(100% - 16px); padding-inline: 8px; }
   .composer-row, .composer-left, .composer-right { gap: 4px; }
-  .composer-dot svg, .composer-effort svg, .composer-cli svg:first-child { display: none; }
+  .composer-effort svg, .composer-cli svg:first-child { display: none; }
   .composer-effort { padding: 0 4px; }
   .composer-effort select { max-width: 56px; }
   .composer-send:has(.send-label) { width: 30px; flex: none; }

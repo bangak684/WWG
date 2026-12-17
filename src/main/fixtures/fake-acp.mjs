@@ -8,7 +8,6 @@ const text = (t) => ({ type: 'text', text: t })
 const waiting = new Map()
 let next = 1000
 let cost = 0
-let dotServer
 // 모델을 고를 수 있다고 알리는 에이전트(OpenCode 등)의 모양
 const model = { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'a/one', options: [{ value: 'a/one', name: 'a/One' }, { value: 'b/two', name: 'b/Two' }] }
 
@@ -32,12 +31,11 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     return
   }
   const p = msg.params ?? {}
-  if (process.argv[2]) appendFileSync(process.argv[2], JSON.stringify({ method: msg.method, clientVersion: p.clientInfo?.version, cwd: p.cwd && realpathSync(p.cwd), dir: process.cwd(), configId: p.configId, value: p.value, sessionId: p.sessionId }) + '\n')
-  if (p.mcpServers) dotServer = p.mcpServers.find((s) => s.type === 'http' && s.name === 'wwg_dot')
+  if (process.argv[2]) appendFileSync(process.argv[2], JSON.stringify({ method: msg.method, clientVersion: p.clientInfo?.version, mcpServers: p.mcpServers, cwd: p.cwd && realpathSync(p.cwd), dir: process.cwd(), configId: p.configId, value: p.value, sessionId: p.sessionId }) + '\n')
   switch (msg.method) {
     case 'initialize':
       if (process.argv[3] === 'images') return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } } })
-      if (process.argv[3] === 'dot') return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } } })
+      if (process.argv[3] === 'supportsHttp') return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } } })
       if (process.argv[3] === 'resume') return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } } })
       if (process.argv[3] === 'unsupported') return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: null } } } })
       if (process.argv[3] === 'both') return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } } })
@@ -80,27 +78,8 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
         update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text(blocks.join(' | ')) })
         return send({ id: msg.id, result: { stopReason: 'end_turn' } })
       }
-      if (process.argv[3] === 'dot') {
-        const call = async (name, args) => {
-          const response = await fetch(dotServer.url, {
-            method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-          })
-          const rpc = await response.json()
-          return rpc.result.isError ? null : JSON.parse(rpc.result.content[0].text)
-        }
-        let report = '도구 없음'
-        if (dotServer) {
-          const batch = await call('dispatch_tasks', { tasks: [{ prompt: '문서 검토' }] })
-          report = batch ? '권한 있음' : '권한 없음'
-          if (batch && said.includes('wwg_dot') && said.includes('get_batch_status')) {
-            for (let i = 0; i < 3; i++) {
-              const [job] = await call('get_batch_status', { batch_id: batch.batch_id, wait_seconds: 1 })
-              if (job.answer) { report = '종합 ' + job.answer; break }
-            }
-          }
-        }
-        update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text(report) })
+      if (process.argv[3] === 'supportsHttp') {
+        update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text('받은 글 ' + said) })
         return send({ id: msg.id, result: { stopReason: 'end_turn' } })
       }
       if (process.argv[3] === 'compact' || process.argv[3] === 'native') {
