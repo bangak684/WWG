@@ -519,13 +519,13 @@ async function attachToDraft(view: SessionView, batch: Dropped) {
     chooseReference(key, job, file)
     return
   }
-  const files = batch.files
-  if (!files.length) return
-  const count = remote ? before.files?.length ?? 0 : before.images.length
-  const problem = attachmentProblem(files, image ? 'image' : remote ? 'remote' : 'chat', count)
-  if (problem) return draftError(key, problem)
+  if (!batch.loadFile && !batch.files.length) return
   saveDraft(key, { ...before, reading: true, error: null })
   try {
+    const files = batch.loadFile ? [await batch.loadFile()] : batch.files
+    const count = remote ? before.files?.length ?? 0 : before.images.length
+    const problem = attachmentProblem(files, image ? 'image' : remote ? 'remote' : 'chat', count)
+    if (problem) throw new Error(problem)
     const paths: string[] = []
     const images: Draft['images'] = []
     for (const file of files) {

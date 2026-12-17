@@ -131,7 +131,7 @@ export interface WwgApi {
   deskFiles(): Promise<import('./desk').DeskFile[]>
   onDesk(cb: (active: number) => void): () => void
   revealLink(key: string, ref: string): Promise<import('./links').RevealResult>
-  picture(key: string, ref: string, manual?: boolean): Promise<import('./pictures').PreviewReply>
+  picture(key: string, ref: string, manual?: boolean | 'thumbnail'): Promise<import('./pictures').PreviewReply>
   awakeMode(): Promise<import('./multi').SleepMode>
   onAwake(cb: (mode: import('./multi').SleepMode) => void): () => void
   diagnostics(): Promise<import('./diagnostics').Diagnostic[]>

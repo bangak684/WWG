@@ -104,3 +104,56 @@ test('다시 연 사용자 이미지도 원본 대신 세션용 참조로 그린
   expect(ops[0]).toMatchObject({ entry: { kind: 'user', images: 1, previews: ['attachment:user'] } })
   expect(JSON.stringify(ops)).not.toContain('YQ==')
 })
+
+test('펼치지 않은 도구에서도 마크다운·출력 경로·파일 목록을 독립된 그림으로 표시한다', () => {
+  for (const [output, paths] of [
+    ['완료\n![시안](<out/첫 번째.png>)\n[원본](out/two.jpg)', ['out/첫 번째.png', 'out/two.jpg']],
+    ['1.0 s\nScreenshot saved to: ./build/demo.webp\n저장 위치: ./build/demo.webp', ['./build/demo.webp']],
+    ['image.png\nout/plot.gif', ['image.png', 'out/plot.gif']],
+    ['{"path":"out/first.png","artifacts":[{"file_path":"out/last.jpeg"}]}', ['out/first.png', 'out/last.jpeg']],
+    ['`screenshots/완료.png`', ['screenshots/완료.png']],
+    ['{"image_path":"첫 시안.png"}', ['첫 시안.png']],
+    ['![preview](out/card.webp?v=3)', ['out/card.webp?v=3']],
+    ['출력 파일: 그림/표.png\n실행 시간 1초', ['그림/표.png']],
+  ] as const) {
+    const ops = toOps(toolResult(output), 1)
+    expect(ops[0]).toMatchObject({ op: 'result', result: output })
+    expect(ops.flatMap(op => op.op === 'add' && op.entry.kind === 'assistant' ? [op.entry.picture] : [])).toEqual(paths)
+  }
+})
+
+test('도구의 인라인 이미지 본문은 작업 로그와 세션 정보에 복사하지 않는다', () => {
+  const png = 'data:image/png;base64,' + 'YWJj'.repeat(105000)
+  const refs: string[] = []
+  const ops = toOps(toolResult('작업 완료\n![미리보기](' + png + ')\n[@image](' + png + ')\n끝'), 1, p => {
+    refs.push(p)
+    return 'attachment:' + refs.length
+  })
+  expect(refs.length).toBe(1)
+  expect(refs[0] === png).toBe(true)
+  expect(ops.at(-1)).toMatchObject({ op: 'add', entry: { kind: 'assistant', picture: 'attachment:1' } })
+  expect(JSON.stringify(ops)).not.toContain('YWJj')
+  expect(ops[0]).toMatchObject({ result: expect.stringContaining('끝') })
+})
+
+test('실행 로그·명령 코드·외부 파일 스킴은 그림으로 바꾸지 않는다', () => {
+  for (const value of ['rm file.png', '파일이 없습니다: out/old.png', '```sh\n![테스트](skip.png)\n```',
+    'javascript:boom.png', '//host/photos/x.jpg', 'file://elsewhere/x.png', 'cat ./out.png > x.txt',
+    'FAILED /tmp/no.png', 'https://id:pw@example.com/x.png', '![예시](<bad.svg>)']) {
+    expect(toOps(toolResult(value), 1), value).toHaveLength(1)
+  }
+  expect(toOps(toolResult('![실패](x.png)', true), 1)).toHaveLength(1)
+})
+
+test('명시적인 결과 이미지와 본문의 같은 파일은 하나로 보인다', () => {
+  const content = [{ type: 'text', text: '![결과](out/result.png)' }, { type: 'resource_link', uri: 'out/result.png' }]
+  expect(toOps(toolResult(content), 1)).toHaveLength(2)
+})
+
+test('긴 결과 목록에서도 처음 여덟 장까지 표시하고 로그는 보존한다', () => {
+  const paths = Array.from({ length: 14 }, (_, i) => 'out/' + i + '.png')
+  const list = paths.join('\n')
+  const ops = toOps(toolResult(list), 2)
+  expect(ops[0]).toMatchObject({ op: 'result', result: list })
+  expect(ops.flatMap(op => op.op === 'add' && op.entry.kind === 'assistant' ? [op.entry.picture] : [])).toEqual(paths.slice(0, 8))
+})

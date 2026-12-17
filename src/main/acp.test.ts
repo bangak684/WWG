@@ -267,3 +267,35 @@ test('복원된 Codex 명령 뒤의 추가 알림이 도구 이름·입력·결�
   expect(entries()).toMatchObject([{ kind: 'tool', name: 'Bash', input, result: 'test 2' }])
   expect(tr.call(toolCallId)).toEqual({})
 })
+
+test('도구의 정상 실행과 복원 양쪽에서 결과 이미지를 일반 로그와 분리한다', () => {
+  const base = { sessionUpdate: 'tool_call', toolCallId: 'read-img', status: 'completed' }
+  for (const live of [true, false]) {
+    for (const extra of [
+      { kind: 'read', rawInput: { path: 'out/card.png' }, rawOutput: 'viewed' },
+      { kind: 'other', title: 'view_image', rawInput: { file_path: 'out/card.png' }, rawOutput: 'ok' },
+      { kind: 'execute', content: [{ type: 'content', content: { type: 'text', text: '캡처 성공' } }], rawOutput: { output_path: 'out/card.png' } },
+      { kind: 'other', rawOutput: { type: 'image', path: 'out/card.png' } },
+      { kind: 'other', rawOutput: { result: { content: [{ type: 'image_url', image_url: { url: 'out/card.png' } }] } } },
+      { kind: 'other', rawOutput: { content: [{ type: 'text', text: '![카드](out/card.png)' }] } },
+      { kind: 'execute', rawOutput: { stdout: 'Screenshot saved to: out/card.png\nOK', stderr: '' } },
+    ]) {
+      const { entries } = run([{ ...base, ...extra }, { ...base, toolCallId: 'next', kind: 'execute', rawOutput: '끝' }], live)
+      expect(entries.map(e => e.kind)).toEqual(['tool', 'assistant', 'tool'])
+      expect(entries[1]).toMatchObject({ picture: 'out/card.png' })
+    }
+    for (const status of ['failed', 'completed']) {
+      const { entries } = run([{ ...base, kind: status === 'failed' ? 'read' : 'delete', status,
+        rawInput: { path: 'private.png' }, rawOutput: 'no image' }], live)
+      expect(entries).toHaveLength(1)
+    }
+  }
+})
+
+test('읽기 도구가 별도 이미지 블록을 주면 입력 경로를 하나 더 만들지 않는다', () => {
+  const pic = { type: 'image', mimeType: 'image/png', data: 'YWJj' }
+  const { entries } = run([{ sessionUpdate: 'tool_call', toolCallId: 't', kind: 'read', status: 'completed',
+    rawInput: { path: 'out/image.png' }, content: [{ type: 'content', content: pic }], rawOutput: { content: [pic] } }])
+  expect(entries).toHaveLength(2)
+  expect(entries[1]).toMatchObject({ picture: 'data:image/png;base64,YWJj' })
+})

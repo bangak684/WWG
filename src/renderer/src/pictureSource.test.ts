@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { applyOps, toOps } from '../../shared/entries'
 import { pictureSource, writtenPictures } from './pictureSource'
 import { pictureOf, BROKEN_PICTURE } from '../../shared/pictures'
 import { groupTurns, toMarkdown } from './chatLogic'
@@ -32,4 +33,14 @@ test('도구 사이에 받은 사진은 작업 기록을 접어도 보이고 복
   expect(items).toContainEqual({ kind: 'entry', entry: photo })
   expect(toMarkdown('예시', [photo])).toContain('(이미지)')
   expect(toMarkdown('예시', [photo])).not.toContain('attachment:')
+})
+
+test('도구 실행이 끝나 접혀 있어도 이미지와 경로는 대화의 독립된 항목으로 남는다', () => {
+  const call = (id: string) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: {} }] } })
+  const reply = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'capture',
+    content: '캡처 완료\n![시안](out/demo.png)\n저장 위치: out/second.jpg' }] } }
+  const messages = [call('before'), call('capture'), reply, call('test'), call('after')]
+  const parts = groupTurns(applyOps([], messages.flatMap((m,i) => toOps(m,i))))
+  expect(parts.map(item => item.kind)).toEqual(['work', 'entry', 'entry', 'work'])
+  expect(parts.slice(1, 3)).toMatchObject([{ entry: { picture: 'out/demo.png' } }, { entry: { picture: 'out/second.jpg' } }])
 })

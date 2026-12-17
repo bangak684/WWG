@@ -8,6 +8,7 @@ import { pictureSource, type Source } from './pictureSource'
 
 export const PictureSession = createContext('')
 const messages = {
+  pixels: '해상도가 너무 높아 미리보기를 만들 수 없습니다.',
   large: IMAGE_LIMIT + '를 초과한 이미지입니다.',
   format: '미리 볼 수 없는 이미지입니다.',
   expired: '미리보기가 만료됐습니다. 기록이 있는 세션은 다시 열어 보세요.',
@@ -66,50 +67,86 @@ function Preview({ source, session, alt, result }: { source: Source; session: st
   const box = useRef<HTMLSpanElement>(null)
   const [response, setResponse] = useState<PreviewReply | null>(null)
   const [size, setSize] = useState<Size | null>(null)
-  const [open, setOpen] = useState(false)
+  const [viewer, setViewer] = useState('')
+  const [opening, setOpening] = useState(false)
+  const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
+  const [near, setNear] = useState(false)
+  const height = useRef(0)
   const remote = source.type === 'remote'
   const label = alt || (remote ? '이미지' : source.name)
   const ref = source.ref
+
+  useEffect(() => {
+    if (source.type !== 'local' || !session || attempt > 0) return
+    const target = box.current!
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting && box.current?.querySelector('.picture-card')) {
+        // 원본과 축소본은 놓되 차지한 높이는 유지해야 위로 읽던 지점이 밀리지 않는다.
+        height.current = box.current.offsetHeight || height.current
+      }
+      setNear(entry.isIntersecting)
+    }, { root: target.closest('.thread'), rootMargin: '520px 0px' })
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [ref, session, source.type, attempt])
+
+  const visible = near || !!viewer || opening || attempt > 0
   useEffect(() => {
     if (source.type !== 'local' || !session) return
+    if (!visible) { setResponse(null); setSize(null); return }
     let cancelled = false
     const load = async () => {
-      const result = await window.wwg.picture(session, ref, attempt > 0).catch(() => ({ problem: 'missing' as const }))
-      if (!cancelled) setResponse(result)
+      const mode = attempt > 0 ? true : 'thumbnail'
+      const reply = await window.wwg.picture(session, ref, mode).catch(() => ({ problem: 'missing' as const }))
+      if (!cancelled) setResponse(reply)
     }
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return
-      observer.disconnect()
-      void load()
-    }, { rootMargin: '320px' })
-    observer.observe(box.current!)
-    return () => { cancelled = true; observer.disconnect() }
-  }, [ref, source.type, session, attempt])
+    // 빠르게 지나간 기록은 디스크에서 읽기 전에 취소한다.
+    const timer = setTimeout(() => void load(), attempt ? 0 : 40)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [ref, source.type, session, attempt, visible])
+
   const src = source.type === 'inline' && !response ? ref : response && 'data' in response ? response.data : null
   const problem = response && 'problem' in response ? response.problem : null
+  const fullSize = response && 'data' in response ? response.originalSize : undefined
+  const original = fullSize ? async () => {
+    const reply = await window.wwg.picture(session, ref)
+    if ('problem' in reply) throw new Error(messages[reply.problem])
+    return reply.data
+  } : undefined
+  const show = async () => {
+    if (!src || !size || opening) return
+    setError('')
+    if (!original) { setViewer(src); return }
+    setOpening(true)
+    try { setViewer(await original()) }
+    catch { setError('원본을 불러오지 못했습니다. 파일 위치를 확인한 뒤 다시 시도하세요.') }
+    finally { setOpening(false) }
+  }
   const retry = () => {
     setSize(null)
+    setError('')
     setResponse(remote ? { data: ref } : null)
     setAttempt((n) => n + 1)
   }
   if (remote && ref.startsWith('http:')) return <a href={ref} target="_blank" rel="noreferrer">{label}</a>
-  return <span className="picture" ref={box}>
+  return <span className="picture" ref={box} style={!problem && height.current && (!src || !size) ? { minHeight: height.current } : undefined}>
     {src ? <>
-      <button className="picture-card" onClick={() => { if (size) setOpen(true) }} aria-label={label + ' 크게 보기'}>
+      <button className="picture-card" onClick={() => void show()} aria-busy={opening} aria-label={label + ' 크게 보기'}>
         <img src={src} alt={label} draggable
           title="클릭해 확대 · 대화창으로 끌어 놓아 첨부"
-          onDragStart={(e) => startPictureDrag(e.dataTransfer, src, label, result)}
-          onDragEnd={endPictureDrag} loading="lazy" decoding="async" referrerPolicy="no-referrer"
-          onLoad={({ currentTarget }) => setSize({ width: currentTarget.naturalWidth, height: currentTarget.naturalHeight })}
+          onDragStart={(e) => startPictureDrag(e.dataTransfer, src, label, result, original)}
+          onDragEnd={endPictureDrag} loading={source.type === 'local' ? 'eager' : 'lazy'} decoding="async" referrerPolicy="no-referrer"
+          onLoad={({ currentTarget }) => setSize(fullSize ?? { width: currentTarget.naturalWidth, height: currentTarget.naturalHeight })}
           onError={() => setResponse({ problem: 'format' })} />
         <span className="picture-caption"><Glyph name="photo" size={15} />
           <strong title={label}>{label}</strong>
-          {size && <span>{size.width} × {size.height}</span>}
+          {opening ? <span role="status">원본 여는 중…</span> : size && <span>{size.width} × {size.height}</span>}
           <Glyph name="expand" size={15} />
         </span>
       </button>
-      {open && size && <Viewer src={src} label={label} size={size} close={() => setOpen(false)} />}
+      {error && <span className="picture-info" role="alert">{error}</span>}
+      {viewer && size && <Viewer src={viewer} label={label} size={size} close={() => setViewer('')} />}
     </> : <span className="picture-info">
       <Glyph name="photo" />
       {remote ? <a href={ref} target="_blank" rel="noreferrer">{label}</a> : <strong title={ref}>{label}</strong>}

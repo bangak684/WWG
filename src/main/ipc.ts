@@ -123,8 +123,9 @@ export function registerIpc(deps: {
   on('revealLink', async (key, ref) => revealFileLink(manager.dirOf(str(key)), str(ref),
     (file) => deps.confirm(`프로젝트 폴더 밖의 항목입니다. Finder에서 볼까요?\n\n${file}`), deps.reveal))
   on('picture', async (key, ref, manual) => {
-    if (manual !== undefined && typeof manual !== 'boolean') bad()
+    if (manual !== undefined && typeof manual !== 'boolean' && manual !== 'thumbnail') bad()
     if (!str(ref).length || str(ref).length > 4096) bad()
+    if (manual === 'thumbnail') return manager.picture(str(key), str(ref), undefined, true)
     return manager.picture(str(key), str(ref), manual ? (file) => deps.confirm(`프로젝트 폴더 밖의 이미지를 이 대화에 표시할까요?\n\n${file}`) : undefined)
   })
   on('diff', async (key, path) => deps.readDiff(manager.dirOf(str(key)), str(path)))

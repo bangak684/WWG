@@ -10,6 +10,7 @@ import { autoGate, recordApproval, type Gate } from './approval'
 import { createQueue } from './queue'
 import type { Sdk } from './sessions'
 import { pictureOf } from '../shared/pictures'
+import { outputPictures, toolPicturePath } from '../shared/toolPictures'
 import { resourceLink } from '../shared/links'
 import { isEffort } from './validate'
 
@@ -57,7 +58,7 @@ function textOf(content: unknown): string {
   if (isObj(content)) return content.type === 'text' && typeof content.text === 'string' ? content.text : ''
   if (!Array.isArray(content)) return ''
   return content
-    .map((c) => (!isObj(c) ? '' : c.type === 'content' ? textOf(c.content) : c.type === 'diff' && typeof c.path === 'string' ? `${c.path} 변경` : ''))
+    .map((c) => (!isObj(c) ? '' : c.type === 'content' ? textOf(c.content) : c.type === 'text' ? textOf(c) : c.type === 'diff' && typeof c.path === 'string' ? `${c.path} 변경` : ''))
     .filter(Boolean)
     .join('\n')
 }
@@ -214,9 +215,24 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
           const files = attachments(call.content)
           const rawItems = isObj(raw) && Array.isArray(raw.content) ? raw.content : raw
           if (!files.length) files.push(...attachments(rawItems))
-          const output = textOf(call.content) || (typeof raw === 'string' ? raw : files.length
-            ? (Array.isArray(rawItems) ? rawItems.map(textOf).filter(Boolean).join('\n') : '')
-            : raw === undefined ? '' : (JSON.stringify(raw, null, 2) ?? ''))
+          const hasPicture = () => files.some((file) => pictureOf(file))
+          const refBlock = (ref: string) => ref.startsWith('data:')
+            ? { type: 'image', source: { type: 'url', url: ref } }
+            : { type: 'resource_link', uri: ref }
+          const hasAttachments = files.length > 0
+          if (!hasPicture() && u.status === 'completed') {
+            const paths = typeof raw === 'object' && raw !== null ? outputPictures(raw) : []
+            if (paths.length) files.push(...paths.map(refBlock))
+            else if ((call.kind === 'read' || (typeof call.title === 'string' && /^(?:view[_ -]?image|read[_ -]?image)\b/i.test(call.title))) && isObj(call.rawInput)) {
+              // 일부 이미지 읽기 도구는 성공 여부만 돌려주고 파일은 입력으로 명시한다.
+              const path = call.rawInput.path ?? call.rawInput.file_path ?? call.rawInput.filePath
+              const ref = typeof path === 'string' && toolPicturePath(path, true)
+              if (ref) files.push(refBlock(ref))
+            }
+          }
+          const output = textOf(call.content) || (typeof raw === 'string' ? raw :
+            textOf(rawItems) || (hasAttachments || raw === undefined || files.some(item => pictureOf(item)?.startsWith('data:'))
+              ? '' : (JSON.stringify(raw, null, 2) ?? '')))
           const note = notes.get(u.toolCallId)
           const result = note ? `[${note}]${output ? `\n${output}` : ''}` : output
           const content = files.length ? [{ type: 'text', text: result }, ...files] : result

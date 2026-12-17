@@ -11,7 +11,8 @@ import { contextReading, EMPTY_CONTEXT, type ContextSample } from '../shared/con
 import { compactNote, compactReason, idleLong, type CompactReason, type CompactSettings } from '../shared/compaction'
 import { applyOps, toOps, type RawMessage } from '../shared/entries'
 import { deriveState, summarize } from '../shared/summarize'
-import { createPictureStore, readPicture, stagePictures } from './pictures'
+import { createPictureStore, readPicture, signature, stagePictures } from './pictures'
+import { previewRead, thumbnail } from './thumbnail'
 import { working } from './awake'
 import { applyTaskMessage } from '../shared/tasks'
 import type { TurnTokens } from '../shared/turn-tokens'
@@ -206,9 +207,16 @@ export class SessionManager {
     return this.get(key).view.dir
   }
 
-  async picture(key: string, ref: string, confirm?: (path: string) => Promise<boolean>) {
-    const dir = this.dirOf(key)
-    return ref.startsWith('attachment:') ? this.pictures.get(key, ref) : readPicture(dir, ref, confirm)
+  async picture(key: string, ref: string, confirm?: (path: string) => Promise<boolean>, preview = false) {
+    const load = async () => {
+      const dir = this.dirOf(key)
+      if (!ref.startsWith('attachment:')) return readPicture(dir, ref, confirm, preview)
+      const result = this.pictures.get(key, ref)
+      if (!preview || !('data' in result)) return result
+      const bytes = Buffer.from(result.data.slice(result.data.indexOf(',') + 1), 'base64')
+      return signature(bytes) ? thumbnail(bytes) : { problem: 'format' as const }
+    }
+    return preview ? previewRead(load) : load()
   }
 
   needsConfirm(key: string): boolean {

@@ -245,6 +245,8 @@ test('이미지 요청은 키와 경로를 검사하고 사용자가 눌러야 �
   }
   await call('wwg:picture', 'k', 'x.png')
   expect(manager.picture).toHaveBeenLastCalledWith('k', 'x.png', undefined)
+  await call('wwg:picture', 'k', '/tmp/y.png', 'thumbnail')
+  expect(manager.picture).toHaveBeenLastCalledWith('k', '/tmp/y.png', undefined, true)
   await call('wwg:picture', 'k', '/tmp/y.png', true)
   expect(manager.picture).toHaveBeenLastCalledWith('k', '/tmp/y.png', expect.any(Function))
 })

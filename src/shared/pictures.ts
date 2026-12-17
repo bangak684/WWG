@@ -2,7 +2,7 @@ import { IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGE_BASE64, validImageBase64 } from
 
 export const PREVIEW_LIMIT = MAX_IMAGE_BYTES
 export const BROKEN_PICTURE = 'unavailable:picture'
-export type PreviewReply = { data: string } | { problem: 'outside' | 'missing' | 'large' | 'format' | 'expired' }
+export type PreviewReply = { data: string; originalSize?: { width: number; height: number } } | { problem: 'pixels' | 'outside' | 'missing' | 'large' | 'format' | 'expired' }
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 export const isPicturePath = (path: string) => /\.(?:png|jpe?g|gif|webp)$/i.test(path.split(/[?#]/, 1)[0])
 
@@ -34,6 +34,11 @@ export function pictureOf(block: unknown): string | null {
   if (s.type === 'url' && typeof s.url === 'string') {
     if (s.url.startsWith('data:')) return pictureDataUrl(s.url) ?? BROKEN_PICTURE
     return s.url
+  }
+  // 일부 도구는 image 블록에서 바이너리 대신 파일 참조만 보낸다.
+  if (s.data == null) {
+    const file = s.path ?? s.file_path ?? s.filePath ?? s.uri ?? s.url
+    if (typeof file === 'string' && isPicturePath(file)) return file
   }
   return inlinePicture(s.media_type ?? s.mimeType, s.data) ?? BROKEN_PICTURE
 }

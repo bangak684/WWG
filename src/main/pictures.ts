@@ -1,3 +1,4 @@
+import { thumbnail } from './thumbnail'
 import { randomUUID } from 'node:crypto'
 import { constants, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -77,7 +78,7 @@ function inside(dir: string, file: string) {
 }
 
 // 파일 경로는 현재 세션의 작업 폴더를 기준으로 해석한다. 외부 파일은 사용자가 선택한 후에만 확인한다.
-export async function readPicture(dir: string, input: string, confirm?: (file: string) => Promise<boolean>): Promise<PreviewReply> {
+export async function readPicture(dir: string, input: string, confirm?: (file: string) => Promise<boolean>, preview = false): Promise<PreviewReply> {
   if (!input || input.length > 4096 || /[\u0000-\u001f\u007f]/.test(input) || input.startsWith('//')) return { problem: 'format' }
   try {
     const fileUrl = /^file:\/\/\//i.test(input)
@@ -106,7 +107,8 @@ export async function readPicture(dir: string, input: string, confirm?: (file: s
         offset += bytesRead
       }
       const mime = signature(bytes)
-      return mime ? { data: 'data:' + mime + ';base64,' + bytes.toString('base64') } : { problem: 'format' }
+      if (!mime) return { problem: 'format' }
+      return preview ? thumbnail(bytes) : { data: 'data:' + mime + ';base64,' + bytes.toString('base64') }
     } finally { await file.close() }
   } catch {
     return { problem: 'missing' }

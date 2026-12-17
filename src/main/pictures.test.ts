@@ -64,3 +64,15 @@ test('이미지 원본은 세션별로만 열리고 용량 한도 또는 세션 
   store.drop('b')
   expect(store.get('b', second)).toEqual({ problem: 'expired' })
 })
+
+test('자동 표시할 그림도 원본과 같은 프로젝트 경계를 검사한다', async () => {
+  const dir = setup()
+  const outside = join(dir, '..', 'private.png')
+  writeFileSync(outside, png)
+  writeFileSync(join(dir, 'good.png'), png)
+  symlinkSync(outside, join(dir, 'symlink.png'))
+  expect(await readPicture(dir, 'good.png', undefined, true)).toEqual({ data })
+  for (const path of [outside, '../private.png', 'symlink.png']) {
+    expect(await readPicture(dir, path, undefined, true)).toEqual({ problem: 'outside' })
+  }
+})

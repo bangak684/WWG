@@ -84,3 +84,16 @@ test('GPT 이미지 대화는 한 장, Dot과 ChatGPT 앱은 여섯 개까지 �
   expect(attachmentProblem([file()], 'remote', 5)).toBeNull()
   expect(attachmentProblem([file()], 'remote', 6)).toContain('6개')
 })
+
+test('미리보기를 끌어 놓을 때만 원본을 읽고, 축소된 WebP 파일을 첨부하지 않는다', async () => {
+  let reads = 0
+  const dt = transfer()
+  const load = async () => { reads++; return src }
+  startPictureDrag(dt, 'data:image/webp;base64,YQ==', '원본.png', undefined, load)
+  const item = dropped(dt)
+  expect(reads).toBe(0)
+  expect(item?.files).toEqual([])
+  expect(await item?.loadFile?.()).toMatchObject({ name: '원본.png', type: 'image/png', size: 8 })
+  expect(reads).toBe(1)
+  expect(() => dropped(dt)).toThrow('다시')
+})

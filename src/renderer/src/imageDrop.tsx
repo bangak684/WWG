@@ -4,14 +4,14 @@ import { pictureDataUrl } from '../../shared/pictures'
 import { Glyph } from './Mark'
 
 export type ResultRef = { thread: string; job: string; file: DeskFile }
-type DragPicture = { token: string; url: string; name: string; result?: ResultRef }
+type DragPicture = { token: string; url: string; name: string; result?: ResultRef; original?: () => Promise<string> }
 const marker = 'application/x-wwg-picture'
 let picture: DragPicture | undefined
 
 // 내부 드래그에는 일회성 번호만 싣는다. 외부에서 받은 파일 경로나 작업 ID를 신뢰하지 않는다.
-export function startPictureDrag(dt: DataTransfer, src: string, name: string, result?: ResultRef) {
+export function startPictureDrag(dt: DataTransfer, src: string, name: string, result?: ResultRef, original?: () => Promise<string>) {
   if (!pictureDataUrl(src)) return
-  picture = { token: crypto.randomUUID(), url: src, name, result }
+  picture = { token: crypto.randomUUID(), url: src, name, result, original }
   dt.clearData()
   dt.setData(marker, picture.token)
   dt.effectAllowed = 'copy'
@@ -29,13 +29,15 @@ export function pictureFile(src: string, name = '이미지') {
   return new File([bytes], filename, { type })
 }
 
-export type Dropped = { files: File[]; result?: ResultRef }
+export type Dropped = { files: File[]; result?: ResultRef; loadFile?: () => Promise<File> }
 export function dropped(dt: DataTransfer, thread?: string): Dropped | null {
   if (dt.types.includes(marker)) {
     const item = picture
     endPictureDrag()
     if (!item || dt.getData(marker) !== item.token) throw new Error('이미지를 다시 끌어 놓으세요.')
     if (thread && item.result?.thread === thread) return { files: [], result: item.result }
+    const load = item.original
+    if (load) return { files: [], loadFile: async () => pictureFile(await load(), item.name) }
     return { files: [pictureFile(item.url, item.name)] }
   }
   const files = Array.from(dt.files)

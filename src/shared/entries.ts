@@ -1,4 +1,5 @@
-import { isPicturePath, pictureOf } from './pictures'
+import { pictureOf } from './pictures'
+import { toolPictures } from './toolPictures'
 import { resourceLink } from './links'
 import type { Entry, EntryOp } from './types'
 
@@ -33,8 +34,7 @@ export function toOps(raw: RawMessage, seq: number, keep?: (source: string) => s
   const content = raw.message.content
   const id = raw.uuid ?? `m${seq}`
 
-  const addAttachment = (ops: EntryOp[], block: unknown, id: string) => {
-    const source = pictureOf(block)
+  const addAttachment = (ops: EntryOp[], block: unknown, id: string, source = pictureOf(block)) => {
     if (source) ops.push({ op: 'add', entry: { kind: 'assistant', id, text: '', picture: keep?.(source) ?? source } })
     else {
       const text = resourceLink(block)
@@ -73,17 +73,22 @@ export function toOps(raw: RawMessage, seq: number, keep?: (source: string) => s
     for (const b of content) {
       if (!isBlock(b) || b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') continue
       const result = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? joinText(b.content) : ''
-      ops.push({ op: 'result', toolId: b.tool_use_id, result: clip(result), isError: b.is_error === true })
-      const beforeAttachments = ops.length
+      const { text: log, refs } = toolPictures(result)
+      ops.push({ op: 'result', toolId: b.tool_use_id, result: clip(log), isError: b.is_error === true })
+      const existing = new Set<string>()
       if (Array.isArray(b.content)) {
-        b.content.forEach((item, i) => addAttachment(ops, item, `picture:${b.tool_use_id}:${i}`))
+        b.content.forEach((item, i) => {
+          const src = pictureOf(item)
+          if (src) existing.add(src)
+          addAttachment(ops, item, `picture:${b.tool_use_id}:${i}`, src)
+        })
       }
-      // 파일 경로 한 줄만 돌려주는 도구도 있다. 일반 명령 로그는 이미지로 해석하지 않는다.
-      const path = result.trim()
-      if (b.is_error !== true && path.length <= 4096 && isPicturePath(path) && !/[\r\n]/.test(path) &&
-          /^(?:file:\/\/\/|\.{0,2}\/|https:\/\/)/i.test(path) && ops.length === beforeAttachments) {
-        addAttachment(ops, { type: 'resource_link', uri: path }, `picture:${b.tool_use_id}:file`)
-      }
+      // 도구 기록 안에 가두지 않는다. 작업을 접거나 이전 대화를 열어도 같은 위치에 남는다.
+      if (b.is_error !== true) refs.forEach((src, i) => {
+        if (existing.has(src)) return
+        ops.push({ op: 'add', entry: { kind: 'assistant', id: `picture:${b.tool_use_id}:file:${i}`,
+          text: '', picture: keep?.(src) ?? src } })
+      })
     }
     return ops
   }
