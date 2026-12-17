@@ -1,0 +1,21 @@
+afterSign: ./scripts/sign-local.cjs
+appId: app.wwg.desktop
+productName: WWG
+directories:
+  output: release
+files:
+  - out/**
+  - package.json
+  # 중지한 Claude Code 실행 파일은 배포하지 않는다. 이전 대화는 별도 JS SDK로 읽는다.
+  - '!node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/**'
+# 다시 활성화할 때 위 제외 규칙을 빼면 실행 파일을 asar 바깥에 놓는다.
+asarUnpack:
+  - node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/**
+mac:
+  icon: build/icon.icns
+  target:
+    - target: dir
+      arch: arm64
+  # 내부 실행 파일을 먼저 서명한 뒤 afterSign에서 WWG 앱에 이 Mac의 전용 인증서를 적용한다.
+  identity: "-"
+  hardenedRuntime: false

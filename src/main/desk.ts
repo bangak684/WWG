@@ -1,0 +1,455 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { z } from 'zod'
+import { DOT, DESKTOP, ended, receiver, MAX_JOBS, type Job, type Update, type Receiver, type Role } from '../shared/desk'
+import { CLAUDE, CLAUDE_PAUSED, pausedModel, PAUSED_MESSAGE, type SessionView, type WwgEvent } from '../shared/types'
+import { IMAGE, RATIOS, RATIO_NAMES, type GenerationRequest } from '../shared/image-generation'
+import { IMAGE_LIMIT, MAX_IMAGE_BYTES } from '../shared/attachments'
+import { PREVIEW_LIMIT } from '../shared/pictures'
+import { imageType, type ImageGenerator } from './codex-images'
+import { DeskFiles } from './desk-files'
+import { loadJson, saveJson } from './json-file'
+import type { SessionManager } from './sessions'
+
+const name = z.string().trim().max(180).regex(/^[^\0\r\n]*$/)
+export const jobRows = z.array(z.object({
+  role: z.string().max(64).optional(), prompt: z.string().trim().min(1).max(32000), model: name, effort: name.max(32), agent: name.min(1),
+  environment: name, files: z.array(z.string().uuid()).max(6), worktree: z.boolean(),
+})).min(1).max(MAX_JOBS)
+const roleKey = z.string().regex(/^[a-z0-9-]{1,64}$/)
+export const roleList = z.array(z.object({
+  id: roleKey, name: name.min(1).max(48), instructions: z.string().trim().min(1).max(4000),
+  agent: name.min(1), model: name, effort: name.max(32),
+})).max(32).refine((rows) => new Set(rows.map((r) => r.id)).size === rows.length &&
+  new Set(rows.map((r) => r.name.toLowerCase())).size === rows.length)
+function presetRoles(agent: string): Role[] {
+  return [
+    ['plan', '설계', '요구사항과 기존 구조를 확인하고 변경 범위, 의존성, 검증 방법을 정리하세요. 파일은 수정하지 마세요.'],
+    ['build', '구현', '맡은 범위의 코드를 구현하고 관련 테스트를 실행하세요. 다른 작업자의 변경은 보존하고 수정 파일과 결과를 보고하세요.'],
+    ['review', '코드 검토', '변경 사항을 검토해 결함과 회귀 위험을 우선순위, 파일 위치, 재현 방법과 함께 보고하세요. 파일은 수정하지 마세요.'],
+    ['qa', '테스트', '정상 동작과 경계 조건을 검증하고 통과 여부, 재현 절차, 미검증 범위를 구분해 보고하세요.'],
+  ].map(([id, name, instructions]) => ({ id, name, instructions, agent, model: '', effort: '' }))
+}
+const DAY = 86400000
+export type Sender = { owner: string; primary: string }
+type Data = { jobs: Job[]; events: { id: string; task_id: string; kind: string; text: string }[] }
+type Deps = {
+  generateImage?: ImageGenerator
+  root: string; manager: Pick<SessionManager, 'open' | 'models' | 'setModel' | 'setEffort' | 'send' | 'interrupt'>
+  agents: () => string[]; folders: () => string[]; emit: (e: WwgEvent) => void
+  notify: () => void; now?: () => number
+}
+const message = (err: unknown) => err instanceof Error ? err.message : String(err)
+
+export class Desk {
+  readonly files: DeskFiles
+  private data: Data
+  private path: string
+  private now: () => number
+  private live = new Map<string, { job: Job; view: SessionView; pending: string[]; finished: boolean }>()
+  private waiters = new Set<() => void>()
+  roles: Role[]
+  private lastSeen = { [DOT]: 0, [DESKTOP]: 0 }
+  private images = new Map<string, AbortController>()
+  private opening = Promise.resolve()
+  constructor(private deps: Deps) {
+    this.now = deps.now ?? Date.now
+    this.files = new DeskFiles(join(deps.root, 'files'))
+    const available = deps.agents()
+    this.roles = loadJson(join(deps.root, 'roles.json'), (v): v is Role[] => roleList.safeParse(v).success,
+      presetRoles(available.includes('codex') ? 'codex' : available[0] ?? 'codex'))
+    this.path = join(deps.root, 'tasks.json')
+    this.data = loadJson(this.path, (v): v is Data => {
+      const d = v as Data
+      return Array.isArray(d?.events) && Array.isArray(d?.jobs) && d.jobs.every((j) =>
+        typeof j?.id === 'string' && /^[a-f0-9-]{36}$/.test(j.id) && Array.isArray(j.files) && Array.isArray(j.artifacts) && Array.isArray(j.updates))
+    }, { jobs: [], events: [] })
+    for (const j of this.jobs) {
+      delete j.key
+      if (!receiver(j.agent) && !ended(j.status)) {
+        j.status = 'failed'
+        j.error = '앱이 종료되어 실행을 중단했습니다. 작업을 다시 준비하세요.'
+      }
+    }
+    this.sweep()
+  }
+  get jobs() { return this.data.jobs }
+  get active() { return this.jobs.filter((j) => !ended(j.status)).length }
+  saveRoles(raw: unknown) {
+    const v = roleList.safeParse(raw)
+    if (!v.success) throw new Error('역할 이름과 지침을 입력하고 중복 이름을 확인하세요.')
+    for (const role of v.data) {
+      if (CLAUDE_PAUSED && (role.agent === CLAUDE || pausedModel(role.model))) throw new Error(PAUSED_MESSAGE)
+      if (!this.deps.agents().includes(role.agent) && !this.roles.some((r) => r.id === role.id && r.agent === role.agent))
+        throw new Error('사용 가능한 CLI를 선택하세요.')
+    }
+    saveJson(join(this.deps.root, 'roles.json'), v.data)
+    this.roles = v.data
+    this.deps.notify()
+  }
+  targets() { return { agents: this.deps.agents(), folders: this.deps.folders() } }
+  get lastPoll() { return this.lastSeen[DOT] }
+  get lastDesktopPoll() { return this.lastSeen[DESKTOP] }
+  get imageCount() { return this.images.size }
+  stopImages() {
+    if (!this.images.size) return
+    for (const [id, task] of this.images) {
+      task.abort()
+      const job = this.get(id)
+      job.status = 'canceled'
+      job.updated = this.now()
+    }
+    this.images.clear()
+    try { saveJson(this.path, this.data) } catch (err) { console.error('WWG: 이미지 작업 종료 상태 저장 실패', err) }
+  }
+  get desktopRunning() { return this.jobs.some((j) => j.agent === DESKTOP && j.status === 'running') }
+  get dotRunning() { return this.jobs.some((j) => j.agent === DOT && j.status === 'running') }
+  private persist() {
+    saveJson(this.path, this.data)
+    this.deps.notify()
+    this.wake()
+  }
+  wake() { for (const done of [...this.waiters]) done() }
+  async waitForJobs(jobs: Job[], seconds: number, signal: AbortSignal) {
+    if (seconds <= 0 || jobs.every((j) => ended(j.status)) || jobs.some((j) => j.status === 'waiting')) return
+    const stamp = () => jobs.map((j) => [j.status, j.updated, j.updates.length, j.artifacts.length].join('/')).join(',')
+    const before = stamp()
+    if (!signal.aborted) await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        this.waiters.delete(check)
+        signal.removeEventListener('abort', done)
+        resolve()
+      }
+      const check = () => { if (stamp() !== before) done() }
+      const timer = setTimeout(done, Math.min(seconds, 25) * 1000)
+      this.waiters.add(check)
+      signal.addEventListener('abort', done, { once: true })
+    })
+    if (signal.aborted) throw new Error('연결 종료')
+  }
+  private log(job: Job, kind: Update['kind'], text: string) {
+    job.updated = this.now()
+    job.updates.push({ kind, text: text.slice(0, 4000), at: job.updated })
+    if (job.updates.length > 60) job.updates.shift()
+  }
+  private change(job: Job, status: Job['status'], error = '') {
+    job.updated = this.now()
+    job.status = status
+    job.error = error
+    if (ended(status) && job.key) this.live.delete(job.key)
+    this.persist()
+  }
+  get(id: string) {
+    const j = this.jobs.find((j) => j.id === id)
+    if (!j) throw new Error('작업을 찾지 못했습니다.')
+    return j
+  }
+  inbox(id: string, who: Receiver) {
+    const j = this.get(id)
+    if (j.agent !== who) throw new Error('이 연결의 작업이 아닙니다.')
+    return j
+  }
+  dot(id: string, fromAgent = false) {
+    const job = this.get(id)
+    if (job.agent !== DOT || (fromAgent && job.source !== 'agent')) throw new Error('이 연결의 작업이 아닙니다.')
+    return job
+  }
+  remove(id: string) {
+    const j = this.get(id)
+    if (!ended(j.status)) throw new Error('실행 중인 작업입니다.')
+    this.files.remove(id)
+    this.data.jobs = this.jobs.filter((job) => job.id !== id)
+    this.data.events = this.data.events.filter((e) => e.task_id !== id)
+    this.persist()
+  }
+  sweep() {
+    for (const job of this.jobs) {
+      const age = this.now() - job.updated
+      if (ended(job.status) && age > 30 * DAY) this.remove(job.id)
+      else if (receiver(job.agent) && job.status === 'running' && age > 600000) {
+        this.change(job, 'stale', '10분간 진행 소식이 없습니다.')
+      }
+    }
+  }
+  chat(agent: Receiver, thread: string | undefined, text: string, files: string[], uploads: { name: string; bytes: Uint8Array }[] = []) {
+    if (files.length + uploads.length > 6) throw new Error('첨부는 6개까지 가능합니다.')
+    if (!receiver(agent)) throw new Error('수신처를 선택하세요.')
+    const previous = thread && this.jobs.find((j) => (j.thread ?? j.id) === thread)
+    if (thread && (!previous || previous.agent !== agent || !ended(previous.status)))
+      throw new Error('대화의 수신처 또는 처리 상태가 바뀌었습니다.')
+    return this.dispatch('', [{ agent, prompt: text, files, model: '', effort: '', worktree: false, environment: '' }],
+      'app', [uploads.map((u) => ({ name: u.name, data: Buffer.isBuffer(u.bytes) ? u.bytes : Buffer.from(u.bytes) }))], thread || randomUUID())[0]
+  }
+  // 이미지 요청은 사용자 화면 전용이다. 원격 수신·위임 대기열에는 넣지 않는다.
+  generate(input: GenerationRequest) {
+    const generate = this.deps.generateImage
+    const prompt = input.prompt.trim()
+    if (!generate) throw new Error('이미지 생성 연결을 확인하세요.')
+    if (!prompt || prompt.length > 32000 || !RATIOS.includes(input.ratio)) throw new Error('이미지 설명과 비율을 확인하세요.')
+    if (this.active >= MAX_JOBS) throw new Error('진행 중인 작업이 많습니다. 다른 작업이 끝난 뒤 다시 시도하세요.')
+    const previous = input.thread && this.jobs.find((j) => j.thread === input.thread)
+    if (input.thread && (!previous || previous.agent !== IMAGE || !ended(previous.status))) throw new Error('이미지 대화가 없거나 생성 중입니다.')
+    const ref = input.reference
+    let reference: Buffer | undefined
+    if (ref && 'job' in ref) {
+      const src = this.get(ref.job)
+      const file = src.artifacts.find((f) => f.id === ref.file)
+      if (!file || !input.thread || src.agent !== IMAGE || src.thread !== input.thread || src.status !== 'done')
+        throw new Error('이 대화의 결과 이미지를 선택하세요.')
+      reference = this.files.bytes(src.id, file, PREVIEW_LIMIT)
+    } else if (ref) {
+      if (ref.bytes.byteLength > MAX_IMAGE_BYTES) throw new Error('참고 이미지는 ' + IMAGE_LIMIT + '까지 가능합니다.')
+      reference = Buffer.from(ref.bytes)
+    }
+    if (reference) imageType(reference)
+    const now = this.now()
+    const job: Job = { id: randomUUID(), group: randomUUID(), source: 'app', thread: input.thread ?? randomUUID(),
+      created: now, updated: now, status: 'starting', agent: IMAGE, prompt, model: 'GPT 이미지', environment: RATIO_NAMES[input.ratio],
+      effort: '', dir: '', worktree: false, files: [], artifacts: [], updates: [], error: '', answer: '' }
+    const controller = new AbortController()
+    try {
+      if (reference) {
+        const ext = imageType(reference).slice(6).replace('jpeg', 'jpg')
+        job.files.push(this.files.put(job.id, '참고 이미지.' + ext, reference, PREVIEW_LIMIT))
+      }
+      this.images.set(job.id, controller)
+      this.data.jobs.unshift(job)
+      this.persist()
+    } catch (err) {
+      this.images.delete(job.id)
+      this.data.jobs = this.jobs.filter((j) => j !== job)
+      this.files.remove(job.id)
+      throw err
+    }
+    void this.runImage(job, generate, controller, { prompt, ratio: input.ratio, reference })
+    return job
+  }
+  private async runImage(job: Job, generate: ImageGenerator, controller: AbortController, input: Parameters<ImageGenerator>[0]) {
+    const active = () => !controller.signal.aborted && !ended(job.status)
+    try {
+      const data = await generate(input, controller.signal, () => {
+        if (active()) this.change(job, 'running')
+      }, (usage) => {
+        if (!active()) return
+        job.imageUsage = usage
+        this.deps.notify()
+      })
+      if (!active()) return
+      const ext = imageType(data).slice(6).replace('jpeg', 'jpg')
+      const name = 'WWG-' + job.id.slice(0, 8) + '.' + ext
+      job.artifacts.push(this.files.put(job.id, name, data, PREVIEW_LIMIT))
+      job.answer = '이미지를 만들었습니다.'
+      this.images.delete(job.id)
+      this.change(job, 'done')
+    } catch (error) {
+      this.images.delete(job.id)
+      if (active()) this.fail(job, error)
+    }
+  }
+  private recent(job: Job) {
+    if (!job.thread) return {}
+    const messages: { role: string; text: string }[] = []
+    let left = 24000
+    for (const j of this.jobs) {
+      if (!left) break
+      if ((j.thread ?? j.id) !== job.thread || j.id === job.id || j.agent !== job.agent || j.status !== 'done') continue
+      const turn = [{ role: 'user', text: j.prompt }, ...j.updates.filter((u) => ['answer','extra','question'].includes(u.kind))
+        .map((u) => ({ role: u.kind === 'question' ? 'assistant' : 'user', text: u.text })), { role: 'assistant', text: j.answer }]
+      for (const m of turn.reverse()) {
+        if (!left) break
+        const text = m.text.slice(-left)
+        messages.unshift({ role: m.role, text })
+        left -= text.length
+      }
+    }
+    return { conversation_id: job.thread, recent_messages: messages }
+  }
+  dispatch(dir: string, raw: unknown, source: Job['source'] = 'app', uploads?: { name: string; data: Buffer }[][], thread?: string, sender?: Sender, names?: (string | undefined)[]) {
+    const rows = jobRows.safeParse(raw)
+    if (!rows.success) throw new Error('각 작업에 지시를 입력하세요. 한 번에 최대 6개까지 보낼 수 있습니다.')
+    if (thread && (source !== 'app' || rows.data.length !== 1 || !receiver(rows.data[0].agent))) throw new Error('대화 요청 오류')
+    if (!thread && source !== 'agent' && !(dir === '' && rows.data.every((r) => r.agent === DOT)) && !this.deps.folders().includes(dir)) throw new Error('등록된 프로젝트를 선택하세요.')
+    if (this.active + rows.data.length > MAX_JOBS) throw new Error('진행 및 대기 중인 작업을 합쳐 최대 6개입니다.')
+    const group = randomUUID()
+    const created = this.now()
+    const jobs: Job[] = []
+    try {
+      for (const [index, input] of rows.data.entries()) {
+        const role = input.role ? this.roles.find((r) => r.id === input.role) : undefined
+        const dotRole = source === 'app' && input.agent === DOT
+        if (input.role && (!role || (!dotRole && (role.agent !== input.agent || role.model !== input.model || role.effort !== input.effort))))
+          throw new Error('역할 설정이 바뀌었습니다. 역할을 다시 선택하세요.')
+        if (CLAUDE_PAUSED && (input.agent === CLAUDE || pausedModel(input.model))) throw new Error(PAUSED_MESSAGE)
+        if (source === 'agent' && input.agent !== DOT || source === 'desktop' && receiver(input.agent) ||
+          !receiver(input.agent) && !this.deps.agents().includes(input.agent)) throw new Error('사용할 수 없는 CLI입니다.')
+        if (source !== 'app' && input.files.length) throw new Error('첨부 요청 오류')
+        const job: Job = { ...input, id: randomUUID(), group, dir, source, thread, created, updated: created,
+          ...(source === 'agent' && { ...sender, roleName: names?.[index] }),
+          ...(role && { roleName: role.name, roleInstructions: role.instructions }),
+          status: receiver(input.agent) ? 'queued' : 'starting', files: [], artifacts: [], updates: [], error: '', answer: '' }
+        jobs.push(job)
+        job.files = this.files.attach(job.id, input.files)
+        for (const file of uploads?.[index] ?? []) job.files.push(this.files.put(job.id, file.name, file.data))
+      }
+      this.data.jobs.unshift(...jobs)
+      this.persist()
+    } catch (error) {
+      this.data.jobs = this.jobs.filter((j) => j.group !== group)
+      for (const j of jobs) this.files.remove(j.id)
+      throw error
+    }
+    for (const job of jobs) if (!receiver(job.agent)) {
+      // git 워크트리 생성만 직렬화하고 요청은 독립적으로 실행한다.
+      this.opening = this.opening.then(async () => {
+        if (ended(job.status)) return
+        const view = await this.deps.manager.open(dir, null, job.agent, { worktree: job.worktree, ...(job.role || source === 'desktop' ? { delegated: true } : {}) })
+        job.key = view.key
+        this.deps.emit({ type: 'opened', view })
+        if (ended(job.status)) return
+        this.live.set(view.key, { job, view, pending: [], finished: false })
+        void this.start(job, view).catch((e) => this.fail(job, e))
+      }).catch((e) => this.fail(job, e))
+    }
+    return jobs
+  }
+  private fail(job: Job, err: unknown) {
+    if (!ended(job.status)) this.change(job, 'failed', message(err))
+  }
+  private async start(job: Job, view: SessionView) {
+    const m = this.deps.manager
+    if (job.agent !== CLAUDE || job.effort) await m.models(view.key)
+    if (ended(job.status)) return
+    if (job.model) await m.setModel(view.key, job.model)
+    if (ended(job.status)) return
+    if (job.effort) await m.setEffort(view.key, job.effort)
+    if (ended(job.status)) return
+    const role = job.roleName ? ['담당 역할 · ' + job.roleName, job.roleInstructions, '맡은 작업'] : []
+    const prompt = [...role, job.prompt, ...job.files.map((f) => '첨부 파일 ' + this.files.path(job.id, f)),
+      '전달할 결과 파일이 있으면 이 폴더에도 복사하세요. ' + this.files.output(job.id)].join('\n\n')
+    this.change(job, 'running')
+    await m.send(view.key, prompt)
+  }
+  result(key: string, error?: string) {
+    const current = this.live.get(key)
+    if (!current) return
+    if (error) return this.fail(current.job, error)
+    current.finished = true
+    this.localState(key)
+  }
+  observe(event: WwgEvent) {
+    if (!('key' in event) || !this.live.has(event.key)) return
+    const { job } = this.live.get(event.key)!
+    if (event.type === 'gone') this.fail(job, '세션이 닫혔습니다.')
+    if (event.type === 'patch' && (event.patch.state || event.patch.tasks || event.patch.sessionId || event.patch.model)) this.localState(event.key)
+    if (event.type === 'ops') for (const op of event.ops) {
+      if (op.op !== 'add') continue
+      if (op.entry.kind === 'tool') this.log(job, 'progress', op.entry.name + ' 실행')
+      if (op.entry.kind === 'assistant' && op.entry.text) this.log(job, 'progress', op.entry.text.slice(0, 240))
+    }
+  }
+  private localState(key: string) {
+    const current = this.live.get(key)
+    if (!current) return
+    const { job, view } = current
+    if (view.sessionId) job.sessionId = view.sessionId
+    if (view.model) job.usedModel = view.model
+    if (view.effort) job.usedEffort = view.effort
+    if (view.state === 'error') return this.fail(job, view.entries.findLast((e) => e.kind === 'error')?.text ?? '세션 오류')
+    if (job.status === 'starting') return
+    if (view.state === 'requires_action') {
+      if (job.status !== 'waiting') this.change(job, 'waiting')
+      return
+    }
+    if (job.status === 'waiting') this.change(job, 'running')
+    if (view.state !== 'idle' || !current.finished || view.tasks.some((t) => t.status === 'running')) return
+    const more = current.pending.splice(0)
+    if (more.length) {
+      current.finished = false
+      void this.deps.manager.send(key, more.join('\n\n')).catch((e) => this.fail(job, e))
+      return
+    }
+    const last = view.entries.findLastIndex((e) => e.kind === 'user' || e.kind === 'tool')
+    const replies = view.entries.slice(last + 1).flatMap((e) => e.kind === 'assistant' && e.text ? [e.text] : [])
+    job.answer = replies.join('\n\n').slice(0, 120000) || '세션에서 전체 결과를 확인하세요.'
+    try { job.artifacts = this.files.collect(job.id) } catch { this.log(job, 'progress', '파일은 세션에서 확인하세요.') }
+    this.change(job, 'done')
+  }
+  async control(id: string, kind: 'answer' | 'extra' | 'cancel', text = '') {
+    const job = this.get(id)
+    if (ended(job.status)) throw new Error('이미 끝난 작업입니다.')
+    if (job.agent === IMAGE) {
+      if (kind !== 'cancel') throw new Error('이미지 생성이 끝난 뒤 새 요청을 보내세요.')
+      this.images.get(job.id)?.abort()
+      this.images.delete(job.id)
+      this.change(job, 'canceled')
+      return
+    }
+    if (kind !== 'cancel' && (!text.trim() || text.length > 4000)) throw new Error('1~4000자로 입력하세요.')
+    if (kind === 'answer' && (job.status !== 'waiting' || !receiver(job.agent))) throw new Error('답변할 질문이 없습니다.')
+    if (receiver(job.agent)) {
+      if (job.status === 'queued' && kind === 'extra' && !job.thread) job.prompt += '\n\n' + text
+      else if (job.status !== 'queued') this.data.events.push({ id: randomUUID(), task_id: id, kind, text })
+      if (kind === 'answer') job.status = 'running'
+    } else if (kind === 'extra') {
+      const run = job.key && this.live.get(job.key)
+      if (!run) throw new Error('세션을 준비하고 있습니다.')
+      run.pending.push(text)
+    }
+    this.log(job, kind, text)
+    if (kind !== 'cancel') return this.persist()
+    this.change(job, 'canceled')
+    if (job.key) await this.deps.manager.interrupt(job.key)
+  }
+  async poll(seconds: number, ack: string[], signal?: AbortSignal, who: Receiver = DOT) {
+    this.lastSeen[who] = this.now()
+    const owns = (e: Data['events'][number]) => this.jobs.some((j) => j.id === e.task_id && j.agent === who)
+    if (ack.length) {
+      this.data.events = this.data.events.filter((e) => !owns(e) || !ack.includes(e.id))
+      this.persist()
+    }
+    const ready = () => this.jobs.some((j) => j.status === 'queued' && j.agent === who) || this.data.events.some(owns)
+    if (!ready() && seconds > 0 && !signal?.aborted) await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        this.waiters.delete(done)
+        signal?.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, Math.min(25, seconds) * 1000)
+      this.waiters.add(done)
+      signal?.addEventListener('abort', done, { once: true })
+    })
+    if (signal?.aborted) throw new Error('연결 종료')
+    const jobs = this.jobs.filter((j) => j.agent === who && j.status === 'queued')
+    for (const job of jobs) {
+      job.status = 'running'
+      job.updated = this.now()
+    }
+    if (jobs.length) this.persist()
+    return { new_tasks: jobs.map((j) => ({ task_id: j.id, batch_id: j.group, role: j.roleName, role_instructions: j.roleInstructions, ...this.recent(j), prompt: j.thread ? [j.prompt, ...j.updates.filter((u) => u.kind === 'extra').map((u) => u.text)].join('\n\n') : j.prompt, model: j.model || 'auto', reasoning_effort: j.effort || 'auto',
+      environment: j.environment || 'auto', attached_files: j.files })), control_events: this.data.events.filter(owns) }
+  }
+  report(id: string, kind: 'progress' | 'question' | 'reply' | 'error', text: string, model?: string, effort?: string, who: Receiver = DOT) {
+    const job = this.inbox(id, who)
+    if (job.status !== 'running') throw new Error('진행 중인 작업에서만 보고할 수 있습니다.')
+    if (model) job.usedModel = model
+    if (effort) job.usedEffort = effort
+    if (kind === 'reply') {
+      job.answer = text
+      this.change(job, 'done')
+    } else if (kind === 'error') this.change(job, 'failed', text)
+    else {
+      this.log(job, kind, text)
+      this.change(job, kind === 'question' ? 'waiting' : 'running')
+    }
+  }
+  upload(id: string, name: string, data: Buffer, who: Receiver = DOT) {
+    const job = this.inbox(id, who)
+    if (job.status !== 'running' || job.artifacts.length >= 6) throw new Error('진행 중인 작업에 파일을 6개까지 올릴 수 있습니다.')
+    const file = this.files.put(job.id, name, data)
+    job.artifacts.push(file)
+    this.change(job, 'running')
+    return file
+  }
+}

@@ -1,0 +1,269 @@
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
+import { expect, test } from 'vitest'
+import { applyOps, toOps } from '../shared/entries'
+import { summarize } from '../shared/summarize'
+import { acpEnv, createTranslator, effortOption, modelOption, pickOption, withLibrary, withoutLibrary } from './acp'
+
+test('추론 강도는 thought_level의 식별자와 현재 값, 묶음 안의 이름을 읽는다', () => {
+  const model = { id: 'model', category: 'model', type: 'select', options: [] }
+  expect(effortOption({ configOptions: [model] })).toBeNull()
+  const effort = { id: 'reasoning_effort', category: 'thought_level', type: 'select', currentValue: 'deep',
+    options: [{ options: [{ value: 'deep', name: 'Deep' }, { value: 'bad\nline' }, { value: 'a'.repeat(33) }] }] }
+  expect(effortOption({ configOptions: [model, effort] })).toEqual({
+    id: 'reasoning_effort', current: 'deep', choices: [{ value: 'deep', displayName: 'Deep', description: '' }],
+  })
+})
+
+// ACP 알림을 넣고, 세션 관리가 하는 것처럼 대화 항목으로 바꿔 본다
+function run(updates: unknown[], live = true) {
+  const messages: SDKMessage[] = []
+  const tr = createTranslator((m) => messages.push(m), () => live)
+  for (const u of updates) tr.update(u)
+  tr.flush()
+  const entries = applyOps([], messages.flatMap((m, i) => toOps(m as never, i)))
+  return { messages, entries }
+}
+
+const chunk = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+
+test('ACP 결과는 모델별로 캐시 읽기와 쓰기를 누적하고 USD 비용은 마지막 값만 쓴다', () => {
+  const messages: SDKMessage[] = []
+  const tr = createTranslator((m) => messages.push(m), () => true)
+  const usage = { inputTokens: 10, outputTokens: 4, cachedReadTokens: 3, cachedWriteTokens: 2, totalTokens: 19 }
+  tr.update({ sessionUpdate: 'usage_update', cost: { currency: 'USD', amount: 0 } })
+  tr.result({ usage }, 'a')
+  tr.update({ sessionUpdate: 'usage_update', cost: { currency: 'USD', amount: 0.1 } })
+  tr.update({ sessionUpdate: 'usage_update', cost: { currency: 'USD', amount: 0.3 } })
+  tr.result({ usage }, 'a')
+  tr.result({ usage: { outputTokens: 1 } }, 'b')
+  expect(messages[0]).toMatchObject({ type: 'result', total_cost_usd: 0, modelUsage: { a: { inputTokens: 10, outputTokens: 4, cacheReadInputTokens: 3, cacheCreationInputTokens: 2 } } })
+  expect(messages[1]).toMatchObject({ total_cost_usd: 0.3 })
+  expect(messages[2]).toMatchObject({ modelUsage: {
+    a: { inputTokens: 20, outputTokens: 8, cacheReadInputTokens: 6, cacheCreationInputTokens: 4 },
+    b: { inputTokens: 0, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+  } })
+})
+
+test('USD가 아닌 비용과 잘못된 사용량은 무시하고 컨텍스트는 따로 읽는다', async () => {
+  const messages: SDKMessage[] = []
+  const tr = createTranslator((m) => messages.push(m), () => true)
+  tr.update({ sessionUpdate: 'usage_update', used: 1, size: 0, cost: { currency: 'USD', amount: NaN } })
+  await expect(tr.getContextUsage()).rejects.toThrow()
+  tr.update({ sessionUpdate: 'usage_update', used: 50, size: 200, cost: { currency: 'EUR', amount: 1 } })
+  tr.result({ usage: { inputTokens: -5, outputTokens: '3' } }, 'a')
+  expect(messages[0]).not.toHaveProperty('total_cost_usd')
+  expect(messages[0]).not.toHaveProperty('modelUsage')
+  await expect(tr.getContextUsage()).resolves.toMatchObject({ percentage: 25, totalTokens: 50, maxTokens: 200 })
+})
+
+test('ACP 알림이 글·도구·결과 항목이 된다', () => {
+  const { messages, entries } = run([
+    chunk('파일을 '),
+    chunk('읽겠습니다.'),
+    { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read a.txt', kind: 'read', status: 'pending', rawInput: { path: 'a.txt' } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: '내용' } }] },
+    { sessionUpdate: 'tool_call', toolCallId: 't2', title: 'rm -rf build', kind: 'execute' },
+    { sessionUpdate: 'tool_call_update', toolCallId: 't2', status: 'failed', rawOutput: { code: 1 } },
+    chunk('끝났습니다.'),
+  ])
+  expect(entries.map((e) => (e.kind === 'tool' ? `${e.name}(${JSON.stringify(e.input)}) => ${e.result}${e.isError ? ' [오류]' : ''}` : `${e.kind}: ${e.text}`))).toEqual([
+    'assistant: 파일을 읽겠습니다.',
+    'Read({"path":"a.txt"}) => 내용',
+    'Bash({"description":"rm -rf build"}) => {\n  "code": 1\n} [오류]',
+    'assistant: 끝났습니다.',
+  ])
+  // 글자 단위 조각은 실시간 표시용으로 따로 나간다
+  expect(messages.filter((m) => m.type === 'stream_event')).toHaveLength(3)
+})
+
+test('지난 기록을 다시 받을 때는 사용자 글도 항목이 되고 글자 단위 조각은 내보내지 않는다', () => {
+  const { messages, entries } = run([{ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '안녕' } }, chunk('안녕하세요'), { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '고마워' } }], false)
+  expect(entries.map((e) => (e.kind === 'tool' ? e.name : `${e.kind}: ${e.text}`))).toEqual(['user: 안녕', 'assistant: 안녕하세요', 'user: 고마워'])
+  expect(messages.some((m) => m.type === 'stream_event')).toBe(false)
+})
+
+test('계획은 오른쪽 할 일로 읽힌다', () => {
+  const { entries } = run([{ sessionUpdate: 'plan', entries: [{ content: '읽기', status: 'completed' }, { content: '고치기', status: 'in_progress' }, { content: '확인', status: 'pending' }] }])
+  expect(summarize(entries)).toMatchObject({ todoDone: 1, todoTotal: 3 })
+})
+
+test('승인은 이번 한 번만 고르고, 없으면 항상 허용으로 넓히지 않는다', () => {
+  const options = [{ optionId: 'always', kind: 'allow_always' }, { optionId: 'once', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }]
+  expect(pickOption(options, true)).toBe('once')
+  expect(pickOption(options, false)).toBe('no')
+  expect(pickOption([{ optionId: 'always', kind: 'allow_always' }], true)).toBeUndefined()
+  expect(pickOption('틀린 모양', true)).toBeUndefined()
+})
+
+test('라이브러리 요약은 첫 글 앞에 붙고, 지난 기록을 다시 받을 때는 떼고 보여 준다', () => {
+  const sent = withLibrary('# WWG library\n- pdf (skill): PDF를 읽는다', '보고서 PDF 정리해줘')
+  expect(sent).toContain('<wwg-library>')
+  expect(withLibrary('', '안녕')).toBe('안녕')
+  expect(withoutLibrary(sent)).toBe('보고서 PDF 정리해줘')
+  const { entries } = run([{ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: sent } }, chunk('정리했습니다.')], false)
+  expect(entries.map((e) => (e.kind === 'user' || e.kind === 'assistant' ? `${e.kind}: ${e.text}` : e.kind))).toEqual(['user: 보고서 PDF 정리해줘', 'assistant: 정리했습니다.'])
+})
+
+test('세션 설정에서 모델 고르기를 읽고, 묶음으로 온 선택지는 편다', () => {
+  const flat = { sessionId: 's', configOptions: [
+    { id: 'mode', category: 'mode', type: 'select', currentValue: 'build', options: [{ value: 'build', name: 'Build' }] },
+    { id: 'model', category: 'model', type: 'select', currentValue: 'opencode-go/kimi', options: [{ value: 'opencode-go/kimi', name: 'opencode-go/Kimi', description: '설명' }, { value: 'openai/gpt', name: 'openai/GPT' }, { name: '값 없음' }] },
+  ] }
+  expect(modelOption(flat)).toEqual({ id: 'model', current: 'opencode-go/kimi', choices: [{ value: 'opencode-go/kimi', displayName: 'opencode-go/Kimi', description: '설명' }, { value: 'openai/gpt', displayName: 'openai/GPT', description: '' }] })
+  const grouped = { configOptions: [{ id: 'm', category: 'model', type: 'select', currentValue: 'b', options: [{ group: 'g1', name: '묶음', options: [{ value: 'a', name: 'A' }, { value: 'b', name: 'B' }] }] }] }
+  expect(modelOption(grouped)?.choices.map((c) => c.value)).toEqual(['a', 'b'])
+})
+
+test('dsh에서 같은 모델을 선택해도 공급자 표시와 실제 ACP 값은 각각 유지된다', () => {
+  const group = (id: string) => ({ group: id, options: [{ value: JSON.stringify([id, 'deepseek-v4-pro']), name: 'DeepSeek V4 Pro' }] })
+  const options = [group('deepseek-official'), group('opencode-go'), group('other')]
+  const currentValue = options[1].options[0].value
+  const select = { id: 'model', category: 'model', type: 'select', currentValue, options }
+  const result = modelOption({ configOptions: [select] })
+  expect(result?.current).toBe(currentValue)
+  expect(result?.choices.map(c => c.value)).toEqual(options.map(g => g.options[0].value))
+  expect(result?.choices.map(c => c.displayName)).toEqual(['DeepSeek 공식 · DeepSeek V4 Pro', 'OpenCode Go · DeepSeek V4 Pro', 'DeepSeek V4 Pro'])
+  const effort = { ...select, category: 'thought_level', options: [{ group: 'opencode-go', options: [{ name: 'High', value: 'high' }] }] }
+  expect(effortOption({ configOptions: [effort] })?.choices[0].displayName).toBe('High')
+})
+
+test('모델 고르기가 없으면 null이다', () => {
+  expect(modelOption(null)).toBeNull()
+  expect(modelOption({ sessionId: 's' })).toBeNull()
+  expect(modelOption({ configOptions: [{ id: 'mode', category: 'mode', type: 'select', options: [] }] })).toBeNull()
+})
+
+test('ACP 사진과 앞뒤 텍스트를 실시간과 지난 기록에서 같은 순서로 읽는다', () => {
+  const image = { type: 'image', mimeType: 'image/jpeg', data: 'YQ==' }
+  for (const live of [true, false]) {
+    const { entries } = run([chunk('앞'), { sessionUpdate: 'agent_message_chunk', content: image }, chunk('뒤')], live)
+    expect(entries).toMatchObject([{ text: '앞' }, { picture: 'data:image/jpeg;base64,YQ==' }, { text: '뒤' }])
+  }
+})
+
+test('ACP 도구 content와 rawOutput의 이미지가 텍스트로 중복 노출되지 않는다', () => {
+  const image = { type: 'image', mimeType: 'image/gif', data: 'YQ==' }
+  const text = { type: 'text', text: '스크린샷' }
+  for (const content of [undefined, [text, image].map((part) => ({ type: 'content', content: part }))]) {
+    const { entries } = run([
+      { sessionUpdate: 'tool_call', toolCallId: 'pic', kind: 'read', status: 'in_progress' },
+      { sessionUpdate: 'tool_call_update', toolCallId: 'pic', status: 'completed', content, rawOutput: { content: [text, image] } },
+    ])
+    expect(entries).toMatchObject([{ kind: 'tool', result: '스크린샷' }, { picture: 'data:image/gif;base64,YQ==' }])
+  }
+})
+
+test('Codex ACP 400k 설정은 해당 프로세스에만 전달하고 기존 옵션을 유지한다', () => {
+  const def = { id: 'codex', name: 'Codex', command: 'npx', args: ['-y', '@agentclientprotocol/codex-acp@2.15.0'] }
+  const env = { CODEX_CONFIG: '{"other":true}' }
+  expect(JSON.parse(acpEnv(def, env, 400000).CODEX_CONFIG!)).toEqual({ other: true, model_auto_compact_token_limit: 400000 })
+  expect(acpEnv(def, env, null)).toBe(env)
+  expect(acpEnv({ ...def, id: 'other' }, env, 400000)).toBe(env)
+  expect(env.CODEX_CONFIG).toBe('{"other":true}')
+})
+
+test('다시 연 대화에 사용자의 이미지와 설명을 한 메시지로 복원하며 되울림은 무시한다', () => {
+  const image = { sessionUpdate: 'user_message_chunk', content: { type: 'image', mimeType: 'image/png', data: 'aGk=' } }
+  const text = { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '비교' } }
+  const { entries } = run([image, text, image, chunk('확인'), image], false)
+  expect(entries).toMatchObject([
+    { kind: 'user', images: 2, text: '비교' },
+    { kind: 'assistant', text: '확인' },
+    { kind: 'user', images: 1, text: '' },
+  ])
+  expect(run([image, text]).entries).toEqual([])
+})
+
+test('실시간과 지난 대화에서 별도로 보낸 웹·파일 링크와 도구 결과를 보존한다', () => {
+  const web = { type: 'resource_link', uri: 'https://example.org/item?q=1&b=2', name: '웹 문서' }
+  const file = { type: 'resource_link', uri: 'file:///tmp/내 문서.txt', name: '기록' }
+  const block = (content: unknown) => ({ sessionUpdate: 'agent_message_chunk', content })
+  for (const live of [true, false]) {
+    const { entries } = run([chunk('결과'), block(web), block(file), block({ type: 'resource_link', uri: 'javascript:bad' }), chunk('끝')], live)
+    expect(entries.map(e => e.kind === 'assistant' && e.text)).toEqual([
+      '결과', '[웹 문서](<https://example.org/item?q=1&amp;b=2>)', '[기록](<file:///tmp/내 문서.txt>)', '끝',
+    ])
+    const tool = run([{ sessionUpdate: 'tool_call', toolCallId: 't', title: '링크', status: 'completed', content: [{ type: 'content', content: file }] }], live)
+    expect(tool.entries.at(-1)).toMatchObject({ kind: 'assistant', text: '[기록](<file:///tmp/내 문서.txt>)' })
+  }
+})
+
+const replayText = (text: string) => ({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text } })
+
+test('Codex가 링크로 되돌려 준 이미지를 글과 목표에서 빼고 미리보기로 복원한다', () => {
+  const png = 'data:image/png;base64,' + 'YQAA'.repeat(32768)
+  const jpg = 'data:image/jpeg;base64,YQ=='
+  const parts = [replayText('두 장 비교'), replayText('[@image](' + png + ')'), replayText('[@image](' + jpg + ')')]
+  const { messages } = run([...parts, chunk('확인')], false)
+  const saved: string[] = []
+  const keep = (data: string) => 'ref:' + saved.push(data)
+  const entries = applyOps([], messages.flatMap((m, i) => toOps(m as never, i, keep)))
+  expect(saved).toEqual([png, jpg])
+  expect(entries).toMatchObject([
+    { kind: 'user', text: '두 장 비교', images: 2, previews: ['ref:1', 'ref:2'] },
+    { kind: 'assistant', text: '확인' },
+  ])
+  expect(summarize(entries).goal).toBe('두 장 비교')
+  expect(JSON.stringify(entries)).not.toContain('base64,')
+  expect(run(parts).entries).toEqual([])
+})
+
+test('이미지 링크가 나뉘어도 설명과 일반 링크는 보존하고 손상된 이미지 본문은 노출하지 않는다', () => {
+  const web = '[@image](https://example.org/a.png)'
+  const { messages } = run([
+    replayText('앞[@im'), replayText('age](data:image/webp;base64,YQ==)뒤 ' + web), chunk('네'),
+    replayText('[@image](data:image/png;base64,@@@)'), chunk('네'),
+    replayText('[@image](data:image/gif;base64,YQ==)'),
+  ], false)
+  const entries = applyOps([], messages.flatMap((m, i) => toOps(m as never, i, () => 'stored')))
+  expect(entries.filter(e => e.kind === 'user')).toEqual([
+    expect.objectContaining({ text: '앞뒤 ' + web, images: 1, previews: ['stored'] }),
+    { kind: 'user', id: expect.any(String), text: '', images: 1 },
+    expect.objectContaining({ text: '', images: 1, previews: ['stored'] }),
+  ])
+})
+
+test('도구가 끝나면 승인용 임시 기록을 버리고 결과와 승인 이유를 대화에 남긴다', () => {
+  for (const status of ['completed', 'failed']) {
+    const messages: SDKMessage[] = []
+    const tr = createTranslator(m => messages.push(m), () => true)
+    tr.update({ sessionUpdate: 'tool_call', toolCallId: 't', kind: 'read', status: 'pending', rawInput: { path: 'a' } })
+    expect(tr.call('t').rawInput).toEqual({ path: 'a' })
+    tr.note('t', '승인됨')
+    tr.update({ sessionUpdate: 'tool_call_update', toolCallId: 't', status, rawOutput: '결과' })
+    expect(tr.call('t')).toEqual({})
+    tr.update({ sessionUpdate: 'tool_call', toolCallId: 't', kind: 'read', status, rawOutput: '다음' })
+    const results = messages.flatMap((m, i) => toOps(m as never, i)).filter(o => o.op === 'result')
+    expect(results.map(r => r.result)).toEqual(['[승인됨]\n결과', '다음'])
+  }
+})
+
+test('한글 설명에 링크 이미지와 일반 첨부가 섞여도 미리보기 순서를 유지한다', () => {
+  const link = (data: string) => '[@image](data:image/png;base64,' + data + ')'
+  const { messages } = run([
+    replayText('사진 비교\n'), replayText(link('YQ==')), replayText('두 번째' + link('Yg==')),
+    { sessionUpdate: 'user_message_chunk', content: { type: 'image', mimeType: 'image/jpeg', data: 'Yw==' } },
+    replayText(link('ZA==')), replayText(' 마지막'),
+  ], false)
+  const refs: string[] = []
+  const entries = applyOps([], messages.flatMap((m, i) => toOps(m as never, i, data => 'ref:' + refs.push(data))))
+  expect(entries).toMatchObject([{ kind: 'user', text: '사진 비교\n두 번째 마지막', images: 4 }])
+  expect(refs).toEqual(['data:image/png;base64,YQ==', 'data:image/png;base64,Yg==', 'data:image/jpeg;base64,Yw==', 'data:image/png;base64,ZA=='])
+})
+
+test('복원된 Codex 명령 뒤의 추가 알림이 도구 이름·입력·결과를 지우거나 임시 저장소를 다시 만들지 않는다', () => {
+  const messages: SDKMessage[] = []
+  const tr = createTranslator(m => messages.push(m), () => false)
+  const toolCallId = 'restored'
+  const input = { command: 'echo test' }
+  tr.update({ sessionUpdate: 'tool_call', toolCallId, kind: 'execute', status: 'completed', rawInput: input, rawOutput: 'test' })
+  // codex-acp는 완료 알림 다음에 같은 ID로 메타데이터만 한 번 더 보낼 수 있다.
+  tr.update({ sessionUpdate: 'tool_call_update', toolCallId, _meta: { done: true } })
+  expect(tr.call(toolCallId)).toEqual({})
+  const entries = () => applyOps([], messages.flatMap((m, i) => toOps(m as never, i)))
+  expect(entries()).toMatchObject([{ kind: 'tool', name: 'Bash', input, result: 'test' }])
+  tr.update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', rawOutput: 'test 2' })
+  tr.update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' })
+  expect(entries()).toMatchObject([{ kind: 'tool', name: 'Bash', input, result: 'test 2' }])
+  expect(tr.call(toolCallId)).toEqual({})
+})

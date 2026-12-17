@@ -1,0 +1,26 @@
+const actions = [
+  ['inbox', '작업함', '승인 · 질문 · 세션 초안'],
+  ['subagents', '하위 에이전트', '역할과 지침 편집'],
+  ['desk', '대화에서 작업 나누기', '역할 조합 · 새 작업 · 병렬 작업'],
+  ['results', '작업 기록', '진행 · 결과 · 파일'],
+  ['dot', 'Dot 연결', '설정 · 터널 · 수신 안내문'],
+  ['desktop', 'ChatGPT 앱 연결', '설정 · 로컬 MCP'],
+  ['chat', 'ChatGPT Dot 새 세션', 'Dot 대화 · 첨부'],
+  ['appChat', 'ChatGPT 앱 새 세션', '대화 · 첨부'],
+  ['main', '메인 세션만 보기 전환', '하위 세션 필터'],
+  ['providers', '사용 CLI', '에이전트 연결 설정'],
+  ['models', '모델', '표시할 모델 선택'],
+  ['compact', '자동 압축', '컨텍스트 · 400k'],
+  ['multi', '여러 세션', '잠자기 · 알림 · 자동 보관'],
+  ['diagnostics', '오류 기록', '문제 확인'],
+  ['archive', '보관함', '세션 복원'],
+  ['usage', '사용량', '토큰 · 구독 한도'],
+  ['look', '모양', '테마 · 밝기'],
+  ['keys', '단축키', '키보드'],
+  ['home', '작업 공간', '프로젝트'],
+] as const
+export type QuickAction = typeof actions[number][0]
+export function quickActions(query: string) {
+  const terms = query.toLowerCase().normalize('NFC').trim().split(/\s+/)
+  return actions.filter((a) => terms.every((word) => a.join(' ').toLowerCase().includes(word)))
+}

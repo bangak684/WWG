@@ -1,0 +1,53 @@
+import { expect, test, vi } from 'vitest'
+import { createWakeGuard, working } from './awake'
+import type { SessionState } from '../shared/types'
+
+function setup() {
+  const ids = new Set<number>()
+  let i = 0
+  const start = vi.fn(() => { ids.add(i); return i++ })
+  const stop = vi.fn((id: number) => ids.delete(id))
+  const changed = vi.fn()
+  const guard = createWakeGuard({ start, stop, isStarted: (id) => ids.has(id) }, changed)
+  const states = (...list: SessionState[]) => guard.update(list.some((state) => working({ state, tasks: [] })))
+  return { guard, states, ids, start, stop, changed }
+}
+
+test('승인만 기다리면 잠자기를 허용하고 다른 세션이 실행 중이면 하나의 잠금만 유지한다', () => {
+  const { guard, states, start, stop, changed } = setup()
+  states('requires_action', 'idle')
+  expect(start).not.toHaveBeenCalled()
+  states('running', 'running')
+  states('requires_action', 'running')
+  states('running', 'error')
+  expect(start).toHaveBeenCalledExactlyOnceWith('prevent-app-suspension')
+  expect(stop).not.toHaveBeenCalled()
+  states('requires_action', 'requires_action')
+  expect(stop).toHaveBeenCalledWith(0)
+  expect(guard.mode()).toBe('off')
+  states('running')
+  states('idle')
+  expect(changed.mock.calls.flat()).toEqual(['system', 'off', 'system', 'off'])
+})
+
+test('진행 중인 하위 작업은 유지하고 실패·종료된 작업은 제외한다', () => {
+  const task = { id: 'x', description: '검사', kind: 'agent', status: 'running' as const }
+  expect(working({ state: 'requires_action', tasks: [task] })).toBe(true)
+  expect(working({ state: 'idle', tasks: [task] })).toBe(true)
+  expect(working({ state: 'error', tasks: [task] })).toBe(false)
+  expect(working({ state: 'requires_action', tasks: [{ ...task, status: 'failed' }] })).toBe(false)
+})
+
+test('화면 포함·끄기·앱 종료 시 이전 잠금을 남기지 않는다', () => {
+  const { guard, ids, start } = setup()
+  guard.update(true)
+  guard.update(true, 'display')
+  expect(start).toHaveBeenLastCalledWith('prevent-display-sleep')
+  expect(ids.size).toBe(1)
+  guard.update(true, 'off')
+  expect(ids.size).toBe(0)
+  guard.update(true)
+  guard.update(false)
+  guard.update(false)
+  expect(ids.size).toBe(0)
+})
