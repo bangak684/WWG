@@ -330,3 +330,18 @@ test('최종 수치가 빠지면 마지막 요청 보고만 사용하고 컨텍�
   tr.result({},'a')
   for (const msg of out) expect(msg).toMatchObject({modelUsage:{a:{inputTokens:4,outputTokens:8}}})
 })
+
+test('모델 옵션에서 category를 생략한 경우와 이전 모델 목록이 함께 온 경우를 구별한다',()=>{
+  const old = {currentModelId:'z',availableModels:[{modelId:'z'},{name:'not an id'},null]}
+  expect(modelOption({models:old})?.choices.map(c=>c.value)).toEqual(['z'])
+  const config = {id:'model',type:'select',currentValue:'a',options:[{value:'a'}]}
+  expect(modelOption({models:old,configOptions:[config]})?.current).toBe('a')
+  expect(modelOption({configOptions:[{...config,category:'mode'}]})).toBeNull()
+})
+test('카탈로그 호환 환경은 해당 명령에만 적용한다',()=>{
+  const def={id:'vtcode',name:'VT Code',command:'/opt/homebrew/bin/vtcode',args:['acp']}
+  const env = {PATH:'/bin'}
+  expect(acpEnv(def,env)).toMatchObject({VT_ACP_ENABLED:'1',VT_ACP_ZED_ENABLED:'1'})
+  expect(acpEnv({...def,args:['other']},env)).toEqual({PATH:'/bin'})
+  expect(acpEnv({...def,command:'gjc'},env)).toMatchObject({GJC_ACP_PERMISSION_MODE:'prompt'})
+})

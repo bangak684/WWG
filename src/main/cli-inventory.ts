@@ -2,8 +2,9 @@ import { constants } from 'node:fs'
 import { access, lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
-import { pausedModel } from '../shared/types'
-import type { CliCandidate, CliInstallation } from '../shared/cli'
+import { agentCatalog, catalogMatch } from '../shared/agent-catalog'
+import { CLAUDE_PAUSED, pausedModel } from '../shared/types'
+import type { CliCandidate, CliInstallation, ProviderCandidate } from '../shared/cli'
 import type { AgentDef } from './agents'
 
 export type ScanRoots = { home: string; prefixes: string[] }
@@ -12,13 +13,12 @@ export type Installer = { kind: 'npm' | 'brew' | 'codex' | 'agy' | 'hermes' | 'm
 export type Examined = { info: CliInstallation; installer?: Installer; actual?: string }
 type Executable = { path: string; actual: string; fingerprint: string }
 const catalog: [string, string, ...string[]][] = [
-  ['gemini', 'Gemini CLI', '--acp'], ['copilot', 'GitHub Copilot', '--acp', '--stdio'],
-  ['kimi', 'Kimi Code', 'acp'], ['kiro-cli', 'Kiro CLI', 'acp'], ['goose', 'Goose', 'acp'],
+  ...agentCatalog.filter(p => !p.preset).map((p): [string,string,...string[]] => [p.command, p.name, ...p.args]),
   ['codex-acp', 'Codex ACP'], ['hermes-acp', 'Hermes ACP'],
 ]
 const npmOwners: Record<string,string[]> = {
   codex: ['@openai/codex'], dsh: ['@deepseek-ai/dsh'], opencode: ['opencode-ai'],
-  gemini: ['@google/gemini-cli'], copilot: ['@github/copilot'], omp: ['@oh-my-pi/pi-coding-agent'],
+  gemini: ['@google/gemini-cli'], copilot: ['@github/copilot'], 'pi-acp': ['pi-acp'], omp: ['@oh-my-pi/pi-coding-agent'],
   'codex-acp': ['@agentclientprotocol/codex-acp', '@zed-industries/codex-acp'],
 }
 const formulas: Record<string,string[]> = {
@@ -102,6 +102,9 @@ export class CliScanner {
         update: true, uninstall: managed, ...(!managed && {trash: installer.kind === 'codex' ? 'link' as const : 'file' as const}), note: bridge ? 'Codex 본체만 관리합니다. WWG의 ACP 어댑터는 유지됩니다.' : undefined } }
     }
     const name = basename(file.path)
+    if (catalogMatch(def)?.runner?.command === name) {
+      return { info:{ ...base, note:name + '로 버전을 지정해 실행합니다. 공용 실행기는 업데이트하거나 삭제하지 않습니다.' } }
+    }
     const prefix = dirname(dirname(file.path))
     const { home, prefixes } = this.roots
     if (safeName(name) && dirname(file.path) === bin(prefix)) {
@@ -153,6 +156,32 @@ export class CliScanner {
       }
     }
     return { actual: file.actual, info: { ...base, note: '설치 출처를 확인할 수 없어 자동 업데이트와 Mac에서 제거를 지원하지 않습니다.' } }
+  }
+
+  // 프로바이더 탭은 미설치 항목도 표시한다. 같은 npx를 쓰더라도 패키지 인자로 구분한다.
+  async providers(defs: AgentDef[], hidden: Set<string>): Promise<ProviderCandidate[]> {
+    return Promise.all(agentCatalog.map(async spec => {
+      const base = { catalogId:spec.id, name:spec.name, command:spec.command, args:spec.args }
+      if (spec.id === 'claude' && CLAUDE_PAUSED) return { ...base, path:null, paused:true }
+      const saved = defs.find(d => d.id === spec.id) ?? defs.find(d => catalogMatch(d)?.id === spec.id)
+      const command = saved?.command ?? spec.command
+      const active = await this.find(command)
+      const local = active ?? await this.find(command,true)
+      const safe = (file?: Executable) => file && file.path.length <= 200 && !pausedModel(file.actual) ? file.path : null
+      const path = saved && this.bridge(saved) && !await this.find('codex',true) ? null : safe(local)
+      if (saved) {
+        const restore = hidden.has(saved.id)
+        return { ...base, command:path ?? command, args:saved.args, path, registered:saved.id, hidden:restore,
+          ...(restore && {presetId:saved.id}), ...(!active && path && !restore && {connectPath:true}),
+          ...(spec.runner && basename(command) === spec.runner.command && {runner:spec.runner.command}) }
+      }
+      if (path) return { ...base, command:path, path }
+      if (spec.runner) {
+        const launcher = safe(await this.find(spec.runner.command,true))
+        if (launcher) return { ...base, path:launcher, command:launcher, args:spec.runner.args, runner:spec.runner.command }
+      }
+      return { ...base, path:null }
+    }))
   }
 
   // 디렉터리의 이름만 읽는다. --help나 --version도 탐색 중에는 절대 실행하지 않는다.

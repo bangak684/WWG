@@ -459,3 +459,12 @@ test('보류 중인 후속 메시지는 수정·취소할 수 있고 재개하�
   expect(v.effort).toBe('deep')
   expect(v.entries.filter(e=>e.kind==='user').map(e=>e.text)).toEqual(['실시간','보존해 둘 글'])
 })
+
+test('이전 ACP 모델 목록을 쓰는 CLI도 세션 내에서 모델을 바꾼다', async () => {
+  const { dir, manager } = setup({ args:[FAKE,'','legacy-models'] })
+  const view = await manager.open(dir,null,'fake')
+  await vi.waitFor(() => expect(view.model).toBe('a/one'))
+  expect((await manager.models(view.key)).map(m=>m.value)).toEqual(['a/one','b/two'])
+  await manager.setModel(view.key,'b/two')
+  expect(view.model).toBe('b/two')
+})

@@ -278,3 +278,48 @@ test('Finder에서 설치 경로가 빠져도 기본 CLI와 하위 역할을 중
   expect(refreshed.enabled[0]).toMatchObject({id:'antigravity',command:file,args:['acp'],approval:'auto',subagent:true})
   expect((await refreshed.maintenance.inventory(f.manager)).candidates.find(c=>c.registered==='antigravity')?.connectPath).toBeUndefined()
 })
+
+test('프로바이더 목록은 미설치 항목도 표시하고 Claude를 실행하지 않으며 Pi와 OMP를 구분한다', async () => {
+  const f = fixture()
+  for (const bin of ['pi','omp','copilot','claude','npx','uvx']) f.file(f.cli(bin))
+  const read = async () => (await f.ctl.inventory(f.manager)).providers
+  const catalog = await read()
+  expect(new Set(catalog.map(c=>c.catalogId)).size).toBe(48)
+  expect(catalog.find(c=>c.catalogId==='claude')).toMatchObject({paused:true,path:null})
+  expect(catalog.find(c=>c.catalogId==='pi')).toMatchObject({command:'pi-acp',path:null,registered:'pi'})
+  expect(catalog.find(c=>c.catalogId==='omp')).toMatchObject({args:['--mode','acp'],path:f.cli('omp')})
+  expect(catalog.find(c=>c.catalogId==='copilot')).toMatchObject({args:['--acp','--stdio'],path:f.cli('copilot')})
+  expect(catalog.find(c=>c.catalogId==='fast-agent')).toMatchObject({runner:'uvx',args:['--from','fast-agent-acp==0.10.47','fast-agent-acp','-x']})
+  expect(catalog.filter(c=>c.runner==='npx').length).toBeGreaterThan(10)
+  expect(f.agents.settings().find(c=>c.id==='pi')?.enabled).toBe(false)
+  f.file(f.cli('pi-acp'))
+  expect(f.agents.settings().find(c=>c.id==='pi')).toMatchObject({installed:true,enabled:true})
+  expect(f.agents.choices.map(c=>c.id)).toEqual(expect.arrayContaining(['pi','omp','copilot']))
+  expect(f.agents.choices.some(c=>['claude','gemini','goose'].includes(c.id))).toBe(false)
+  expect(f.run).not.toHaveBeenCalled()
+})
+
+test('직접 설치한 CLI를 먼저 사용하고 실행기 항목은 추가를 확인한 뒤에만 등록한다', async () => {
+  const f = fixture()
+  for (const bin of ['npx','gemini','cursor-agent']) f.file(f.cli(bin))
+  const providers = (await f.ctl.inventory(f.manager)).providers
+  expect(providers.find(c=>c.catalogId==='gemini')).toMatchObject({command:f.cli('gemini'),args:['--acp']})
+  expect(providers.find(c=>c.catalogId==='cursor')).toMatchObject({command:f.cli('cursor-agent'),args:['acp']})
+  const item = providers.find(c=>c.catalogId==='cline')!
+  expect(item).toMatchObject({command:f.cli('npx'),args:['-y','cline@3.0.73','--acp']})
+  f.ask.mockResolvedValueOnce(false)
+  expect(await f.agents.save(item, f.ask, f.manager)).toBe(false)
+  expect(f.ask.mock.calls[0][0]).toContain('내려받아')
+  expect(f.agents.choices.some(c=>c.id==='cline')).toBe(false)
+  expect(await f.agents.save(item,f.ask,f.manager)).toBe(true)
+  expect(f.store().choices.find(c=>c.id==='cline')).toBeDefined()
+  const added = (await f.ctl.inventory(f.manager)).providers
+  expect(added.find(c=>c.catalogId==='cline')?.registered).toBe('cline')
+  expect(added.find(c=>c.catalogId==='auggie')?.registered).toBeUndefined()
+  const row = (await f.ctl.inventory(f.manager)).installed.find(c=>c.id==='cline')
+  expect(row).toMatchObject({uninstall:false,update:false})
+  expect(row?.note).toContain('공용 실행기')
+  expect((await f.manage('hide','cline')).results[0].state).toBe('removed')
+  expect(existsSync(f.cli('npx'))).toBe(true)
+  expect(f.run).not.toHaveBeenCalled()
+})

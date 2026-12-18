@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants, statSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { catalogMatch } from '../shared/agent-catalog'
 import { commandText, type AgentInput, type AgentSettings } from '../shared/agents'
 import { CLAUDE, CLAUDE_PAUSED, pausedModel, type AgentChoice } from '../shared/types'
 import { acpSdk } from './acp'
@@ -25,6 +26,9 @@ export const AGENT_PRESETS: AgentDef[] = [
   // OpenCode는 ACP를 직접 말한다. OpenCode Go·Zen 같은 구독은 터미널에서 `opencode auth login`으로 한 번 연결해 두면 모델 목록에 나온다
   { id: 'opencode', name: 'OpenCode', command: 'opencode', args: ['acp'], login: 'opencode auth login' },
   { id: 'deepseek', name: 'DeepSeek Harness', command: 'dsh', args: ['acp'] },
+  { id: 'copilot', name: 'GitHub Copilot', command: 'copilot', args: ['--acp', '--stdio'], login: 'copilot login' },
+  // Pi의 RPC 모드는 ACP가 아니다. pi-acp는 자체 Pi를 포함하며 Pi 계정 설정을 공유한다.
+  { id: 'pi', name: 'Pi', command: 'pi-acp', args: [], login: 'pi' },
 ]
 
 function isDef(v: unknown): v is AgentDef {
@@ -196,11 +200,17 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
       ensureIdle()
       const input = parseInput(value)
       const old = input.id === undefined ? undefined : editable(input.id, manager)
-      if (!await ask(`${input.name}을(를) 저장할까요?\n이 CLI를 쓸 때 다음 명령이 실행됩니다.\n\n${commandText(input)}`, '저장')) return false
+      const spec = catalogMatch(input)
+      const viaRunner = spec?.runner && input.command.split('/').at(-1) === spec.runner.command
+      const notice = viaRunner ? '\n\n연결 확인이나 모델 조회 때 이 버전의 패키지를 내려받아 실행할 수 있습니다.' : ''
+      if (!await ask(`${input.name}을(를) 저장할까요?\n이 CLI를 쓸 때 다음 명령이 실행됩니다.\n\n${commandText(input)}${notice}`, '저장')) return false
       // 확인 창이 떠 있는 동안 세션이 시작되거나 같은 항목이 바뀔 수 있다.
       ensureIdle()
       if (old && editable(old.id, manager) !== old) bad()
       let id = old?.id
+      if (!id && spec && !spec.preset && !all.some(a => a.id === spec.id)) {
+        id = spec.id
+      }
       if (!id) {
         do { id = randomUUID().replaceAll('-', '') } while (all.some((a) => a.id === id) || id === CLAUDE)
       }

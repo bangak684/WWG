@@ -80,3 +80,13 @@
 @container (max-width: 410px) {
   .cli-code .copy-btn span { position: absolute; height: 1px; width: 1px; overflow: hidden; clip-path: inset(50%); }
 }
+
+.cli-manager .cli-discovery-head { flex-wrap: wrap; gap: 4px; }
+.cli-manager .cli-discovery-head .quiet { width: auto; padding: 6px 9px; font-size: var(--text-s); }
+.cli-manager .cli-discovery-head .quiet[aria-pressed=true] { color: var(--accent); background: var(--accent-tint); font-weight: 600; }
+.cli-discovery-head > button:last-child { margin-left: auto; }
+.cli-provider-filter { display:flex; align-items:center; gap: 8px; margin-top: 10px; font-size: var(--text-s); color: var(--muted); }
+.cli-manager .cli-directory { max-height: min(46vh, 410px); }
+.cli-directory small { display:block; font-size: var(--text-xs); line-height: 1.6; color: var(--muted); }
+.cli-manager a { color: var(--accent); font-size: var(--text-s); text-underline-offset: 3px; }
+.cli-directory .cli-option > a { flex: none; padding: 5px 8px; }

@@ -31,7 +31,7 @@ test('파일의 에이전트를 더하고, 같은 id는 파일이 이기고, 틀
     { id: 'noargs', name: 'x', command: 'x' },
   ] }))
   const agents = loadAgents(file)
-  expect(agents.map((a) => a.id)).toEqual(['codex', 'muse', 'hermes', 'antigravity', 'opencode', 'deepseek', 'goose', 'omp'])
+  expect(agents.map((a) => a.id)).toEqual(['codex', 'muse', 'hermes', 'antigravity', 'opencode', 'deepseek', 'copilot', 'pi', 'goose', 'omp'])
   expect(agents.find((a) => a.id === 'omp')?.command).toBe('/opt/omp')
 })
 

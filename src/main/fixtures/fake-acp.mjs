@@ -41,6 +41,9 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       if (process.argv[3] === 'both') return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } } })
       return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
     case 'session/new':
+      if (process.argv[3] === 'legacy-models') return send({ id:msg.id,result:{sessionId:'fake-1',models:{
+        currentModelId:'a/one',availableModels:model.options.map(o=>({ modelId:o.value, name:o.name })),
+      }}})
       if (process.argv[3] === 'permission') {
         const answer = await ask('session/request_permission', {
           toolCall: { toolCallId: 'probe', kind: 'read', title: 'Read a.txt', rawInput: { path: 'a.txt' } },
@@ -51,6 +54,9 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       if (process.argv[3] === 'empty') return send({ id: msg.id, result: { sessionId: 'fake-1' } })
       if (process.argv[3] === 'login') return send({ id: msg.id, error: { code: -32000, message: 'Authentication required' } })
       return send({ id: msg.id, result: { sessionId: 'fake-1', configOptions: configOptions() } })
+    case 'session/set_model':
+      if (process.argv[3] !== 'legacy-models' || p.modelId !== 'b/two') return send({id:msg.id,error:{code:-32602,message:'모델 오류'}})
+      return send({id:msg.id,result:{}})
     case 'session/set_config_option':
       const option = configOptions().find((o) => o.id === p.configId)
       if (!option?.options.some((o) => o.value === p.value)) return send({ id: msg.id, error: { code: -32602, message: '모르는 모델' } })

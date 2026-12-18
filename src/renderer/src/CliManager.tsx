@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { agentCatalog } from '../../shared/agent-catalog'
 import { commandText, type AgentInput, type AgentSettings } from '../../shared/agents'
-import type { CliAction, CliActivity, CliCandidate, CliInstallation, CliInventory, CliResult } from '../../shared/cli'
+import type { CliAction, CliActivity, CliCandidate, CliInstallation, CliInventory, CliResult, ProviderCandidate } from '../../shared/cli'
 import type { AgentChoice } from '../../shared/types'
 import { CliForm } from './CliForm'
 import { Copy } from './Copy'
@@ -41,10 +42,55 @@ function Activity({ status, dismiss }: { status: CliActivity; dismiss: () => voi
   )
 }
 
-function Discovery({ rows, candidates, pending, query, onQuery, onPick, manual }: {
-  rows: AgentSettings[]; candidates: CliCandidate[]; pending: boolean; query: string; onQuery: (s: string)=>void
+function Catalog({ providers, rows, query, pending, onPick }: {
+  providers: ProviderCandidate[]; rows: AgentSettings[]; query: string; pending: boolean; onPick: (item: CliCandidate) => void
+}) {
+  const [scope,setScope] = useState('all')
+  const search = query.trim().toLowerCase()
+  const entries = providers.map(item => {
+    const spec = agentCatalog.find(p => p.id === item.catalogId)!
+    const row = rows.find(c => c.id === item.registered)
+    const used = row?.enabled && item.path && !item.connectPath
+    const kind = item.paused ? 'paused' : !item.path ? 'missing' : item.runner ? 'runner' : 'local'
+    const status = item.paused ? '사용 중지' : item.hidden ? '숨김' : !item.path ? '설치 필요'
+      : item.runner ? item.runner + ' 실행' : used ? '사용 중' : '설치됨'
+    const rank = item.paused ? 5 : used ? 4 : item.path && !item.runner ? 0 : item.runner ? 1 : 2
+    return { item, spec, used, kind, status, rank }
+  }).filter(({item,spec,kind}) => (scope === 'all' || scope === kind) &&
+    [item.name,spec.command,spec.id,...item.args].some(s => s.toLowerCase().includes(search)))
+    .sort((a,b) => a.rank - b.rank || a.item.name.localeCompare(b.item.name))
+  return <>
+    <div className="cli-provider-filter">
+      <select aria-label="프로바이더 상태" className="settings-select" value={scope} onChange={e=>setScope(e.target.value)}>
+        <option value="all">전체</option><option value="local">설치됨</option>
+        <option value="runner">npx · uvx</option><option value="missing">설치 필요</option>
+      </select>
+      <span>{entries.length}개 · 사용 중인 항목은 아래에 표시됩니다</span>
+    </div>
+    <p>설치된 CLI를 우선합니다. npx·uvx 항목은 추가한 뒤 처음 연결하거나 모델을 조회할 때 패키지를 받을 수 있습니다.</p>
+    <ul className="cli-options cli-directory">
+      {entries.map(({item:c, spec, used, status}) => <li key={spec.id} className="cli-option">
+        <div>
+          <strong>{c.name}</strong><span>{status}</span>
+          {!c.paused && <code title={commandText(c)}>{c.path ? commandText(c) : spec.install ?? commandText(spec)}</code>}
+          {spec.id === 'pi' && <small>Oh My Pi와 별개입니다. Pi 계정 설정을 공유하는 pi-acp가 필요합니다.</small>}
+          {spec.id === 'agoragentic-acp' && <small>외부 유료 서비스를 제공하는 에이전트입니다.</small>}
+        </div>
+        {!c.paused && (!c.path && !c.hidden ? <a href={spec.docs} target="_blank" rel="noreferrer">설치 안내</a> :
+          <button type="button" className="button button-small" disabled={pending || !!used} onClick={()=>onPick(c)}>
+            {c.hidden ? '다시 추가' : c.connectPath ? '경로 연결' : used ? '사용 중' : c.registered ? '사용하기' : '추가'}
+          </button>)}
+      </li>)}
+    </ul>
+    {!entries.length && <p className="cli-empty">일치하는 프로바이더가 없습니다. 다른 조건으로 검색하거나 직접 입력하세요.</p>}
+  </>
+}
+
+function Discovery({ rows, candidates, providers, pending, query, onQuery, onPick, manual }: {
+  rows: AgentSettings[]; candidates: CliCandidate[]; providers: ProviderCandidate[]; pending: boolean; query: string; onQuery: (s: string)=>void
   onPick: (row: CliCandidate) => void; manual: () => void
 }) {
+  const [catalog,setCatalog] = useState(true)
   const find = query.trim().toLowerCase()
   const list = candidates.filter(c=> !find || [c.name,c.command,c.path].some(x=>x?.toLowerCase().includes(find)))
   const render = (c: CliCandidate) => {
@@ -66,15 +112,18 @@ function Discovery({ rows, candidates, pending, query, onQuery, onPick, manual }
   const available = list.filter(c => c.hidden || c.connectPath || !c.registered || !rows.find(r=>r.id===c.registered)?.enabled)
   const registered = list.filter(c => !available.includes(c))
   return <div className="cli-discovery">
-    <div className="cli-discovery-head"><h2>이 Mac에서 찾기</h2>
+    <div className="cli-discovery-head">
+      <button type="button" className="quiet" aria-pressed={catalog} onClick={()=>setCatalog(true)}>프로바이더 {providers.length}</button>
+      <button type="button" className="quiet" aria-pressed={!catalog} onClick={()=>setCatalog(false)}>이 Mac에서 찾기</button>
       <button type="button" className="quiet" disabled={pending} onClick={manual}>직접 입력</button>
     </div>
     <label className="cli-discovery-search">
       <Glyph name="search" size={15} />
-      <input type="text" autoFocus aria-label="설치된 CLI 찾기" placeholder="이름으로 찾기 또는 명령 이름 입력" autoComplete="off" maxLength={80} spellCheck={false}
+      <input type="text" autoFocus aria-label={catalog ? '프로바이더 검색' : '설치된 CLI 찾기'} placeholder="이름 또는 명령어로 검색" autoComplete="off" maxLength={80} spellCheck={false}
         value={query} onChange={e => onQuery(e.target.value)} />
       {query && <button type="button" className="icon-button" aria-label="검색어 지우기" onClick={()=>onQuery('')}><Glyph name="close" size={13}/></button>}
     </label>
+    {catalog ? <Catalog providers={providers} rows={rows} query={query} pending={pending} onPick={onPick} /> : <>
     <p>실행 경로에서 ACP 호환 후보를 찾습니다. 검색하는 동안 프로그램은 실행하지 않습니다.</p>
     <ul className="cli-options">
       {available.map(render)}
@@ -85,6 +134,7 @@ function Discovery({ rows, candidates, pending, query, onQuery, onPick, manual }
       <summary>이미 사용 중인 CLI {registered.length}개</summary>
       <ul className="cli-options">{registered.map(render)}</ul>
     </details>}
+    </>}
   </div>
 }
 
@@ -105,6 +155,7 @@ function CliRow({ cli, info, pending, manage, onEdit, onToggle, current }: {
   const reveal = () => window.wwg.revealCli(cli.id).catch(err=>setResult({text:errorText(err),failed:true}))
   const busy = pending || checking
   const here = current === cli.name
+  const spec = agentCatalog.find(p => p.id === cli.id)
   const restriction = info?.busy ? '작업이 끝나면 새로고침하세요.' : !info?.update ? info?.note : undefined
   return <li className="cli-entry" data-enabled={cli.enabled} data-id={cli.id} aria-label={cli.name}>
     <div className="cli-entry-main">
@@ -121,7 +172,7 @@ function CliRow({ cli, info, pending, manage, onEdit, onToggle, current }: {
           {here ? '처리 중…' : '업데이트'}
         </button>
         <button type="button" className="cli-switch" role="switch" title={cli.enabled ? '새 대화에서 숨기기' : '새 대화에서 사용하기'} aria-label={cli.name + ' 쓰기'}
-          aria-checked={cli.enabled} disabled={busy} onClick={()=>onToggle(!cli.enabled)}><span /></button>
+          aria-checked={cli.enabled} disabled={busy || (!cli.enabled && !cli.installed)} onClick={()=>onToggle(!cli.enabled)}><span /></button>
         <button type="button" className="icon-button" aria-label={cli.name + ' 관리'} aria-expanded={open} onClick={()=>setOpen(!open)}>
           <Glyph name={open ? 'chevronDown' : 'more'} size={16}/>
         </button>
@@ -131,6 +182,9 @@ function CliRow({ cli, info, pending, manage, onEdit, onToggle, current }: {
       <div className="cli-code"><span>실행 명령</span><code>{commandText(cli)}</code><Copy icon text={()=>commandText(cli)} label="실행 명령 복사"/></div>
       {info?.path && <div className="cli-code"><span>설치 위치</span><code>{info.path}</code><button type="button" className="icon-button" title="Finder에서 보기" aria-label="Finder에서 보기" onClick={reveal}><Glyph name="folder" size={14}/></button><Copy icon text={()=>info.path!} label="경로 복사"/></div>}
       {info?.note && <p>{info.note}</p>}
+      {!cli.installed && spec?.install && <div className="cli-code"><span>설치 명령</span><code>{spec.install}</code><Copy icon text={()=>spec.install!} label="설치 명령 복사"/></div>}
+      {!cli.installed && spec && <p><a href={spec.docs} target="_blank" rel="noreferrer">설치 안내</a> · 설치를 마치면 위의 새로고침을 누르세요.</p>}
+      {cli.id === 'pi' && <p>Pi의 ACP 어댑터를 사용합니다. 계정을 설정하려면 Pi CLI에서 /login을 실행하세요.</p>}
       <p>연결을 확인하면 CLI에 빈 세션이 남을 수 있습니다.</p>
       <div className="cli-item-actions">
         <button type="button" className="button button-small" disabled={busy || !cli.installed || info?.busy} onClick={()=>void check()}>{checking ? '확인 중…' : '연결 확인'}</button>
@@ -255,7 +309,7 @@ export function CliManager({ onAgents, onRemoved, run }: Props) {
     </div>
     <Activity status={activity} dismiss={()=>setActivity({total:0,results:[]})}/>
     {feedback && <div className="cli-activity" role="status">{feedback}</div>}
-    {page==='discover' && <Discovery rows={rows} query={query} onQuery={setQuery} candidates={inventory?.candidates ?? []}
+    {page==='discover' && <Discovery rows={rows} providers={inventory?.providers ?? []} query={query} onQuery={setQuery} candidates={inventory?.candidates ?? []}
       pending={active} onPick={pick} manual={()=>show({previous:'discover'})}/>}
     {editable && <div className="cli-discovery">
       <h2>{page.input?.id?'CLI 편집':'직접 입력'}</h2>
@@ -269,6 +323,6 @@ export function CliManager({ onAgents, onRemoved, run }: Props) {
       })}
     </ul>}
     {!editable && !!inventory && !rows.length && <p className="cli-empty">등록한 CLI가 없습니다. ‘CLI 추가’에서 내 Mac의 CLI를 선택하세요.</p>}
-    <p className="cli-help">스위치로 새 대화에서 사용할 CLI를 고릅니다. 이름을 누르면 설치 위치와 연결 확인, 제거 메뉴가 열립니다.</p>
+    <p className="cli-help">CLI 추가에서 전체 프로바이더 목록을 검색할 수 있습니다. 스위치로 새 대화에 표시할 CLI를 고릅니다. 이름을 누르면 설치 위치와 연결 확인, 제거 메뉴가 열립니다.</p>
   </section>
 }

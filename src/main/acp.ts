@@ -1,6 +1,7 @@
 import type { CoralLaunch } from './coral'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { catalogMatch } from '../shared/agent-catalog'
 import { WWG_VERSION } from '../shared/version'
 import { promptTokens, type TurnTokens } from '../shared/turn-tokens'
 import { compactReason } from '../shared/compaction'
@@ -30,6 +31,13 @@ export const withoutLibrary = (text: string): string => text.replace(new RegExp(
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
 // Codex ACP는 프로세스별 설정을 받는다. 사용자 전역 설정과 다른 CLI 환경은 수정하지 않는다.
 export function acpEnv(def: AgentDef, env: NodeJS.ProcessEnv, threshold?: number | null): NodeJS.ProcessEnv {
+  // 선택한 에이전트의 자식 프로세스에만 호환 설정을 적용한다.
+  switch (catalogMatch(def)?.id) {
+    case 'auggie': return { ...env, AUGMENT_DISABLE_AUTO_UPDATE:'1' }
+    case 'factory-droid': return { ...env, DROID_DISABLE_AUTO_UPDATE:'true', FACTORY_DROID_AUTO_UPDATE_ENABLED:'false' }
+    case 'gjc': return { ...env, GJC_ACP_PERMISSION_MODE:'prompt' }
+    case 'vtcode': return { ...env, VT_ACP_ENABLED:'1', VT_ACP_ZED_ENABLED:'1' }
+  }
   if (def.id !== 'codex' || !threshold || !def.args.some((a) => a.startsWith('@agentclientprotocol/codex-acp@'))) return env
   try {
     const current: unknown = JSON.parse(env.CODEX_CONFIG || '{}')
@@ -272,11 +280,13 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
   }
 }
 
-export type ModelOption = { id: string; current: string | null; choices: { value: string; displayName: string; description: string }[] }
+export type ModelOption = { legacy?: true; id: string; current: string | null; choices: { value: string; displayName: string; description: string }[] }
 
 function selectOption(result: unknown, category: 'model' | 'thought_level'): ModelOption | null {
   const list = isObj(result) && Array.isArray(result.configOptions) ? result.configOptions.filter(isObj) : []
-  const opt = list.find((o) => o.category === category && o.type === 'select' && typeof o.id === 'string')
+  const aliases = category === 'model' ? ['model','model_id'] : ['thought_level','reasoning_effort','thinking_level']
+  const selects = list.filter(o => o.type === 'select' && typeof o.id === 'string')
+  const opt = selects.find(o => o.category === category) ?? selects.find(o => o.category == null && aliases.includes(String(o.id)))
   if (!opt) return null
   // dsh는 같은 모델을 여러 공급자에서 제공한다. ACP 선택 값은 그대로 두고 표시 이름만 구분한다.
   const choices: ModelOption['choices'] = []
@@ -299,7 +309,17 @@ function selectOption(result: unknown, category: 'model' | 'thought_level'): Mod
   }
 }
 
-export const modelOption = (result: unknown) => selectOption(result, 'model')
+export function modelOption(result: unknown): ModelOption | null {
+  const modern = selectOption(result,'model')
+  if (modern?.choices.length) return modern
+  // 일부 이전 ACP 구현은 models만 제공한다. 이때만 구형 모델 전환 방식을 사용한다.
+  const legacy = isObj(result) && isObj(result.models) ? result.models : null
+  if (!legacy || !Array.isArray(legacy.availableModels)) return modern
+  const choices = legacy.availableModels.filter(isObj).flatMap(m =>
+    typeof m.modelId === 'string' && m.modelId ? [{ value:m.modelId, displayName:String(m.name ?? m.modelId), description:String(m.description ?? '') }] : [])
+  if (!choices.length) return modern
+  return { id:'model', legacy:true, current:typeof legacy.currentModelId === 'string' ? legacy.currentModelId : null, choices }
+}
 
 export function effortOption(result: unknown): ModelOption | null {
   const option = selectOption(result, 'thought_level')
@@ -442,6 +462,9 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
         if (msg.method === 'session/update') {
           if (sessionId && typeof params.sessionId === 'string' && params.sessionId !== sessionId) return
           try {
+            if (isObj(params.update) && params.update.sessionUpdate === 'config_option_update' && Array.isArray(params.update.configOptions)) {
+              readConfig(params.update, model)
+            }
             tr.update(params.update)
           } catch (err) {
             console.error('WWG: ACP 알림 처리 실패', err)
@@ -556,7 +579,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
       void run()
         .catch((err) => {
           // 프로세스가 죽어서 난 오류면 die가 이미 알렸다
-          if (!dead) fail(new Error(hideLink(`${err instanceof Error ? err.message : String(err)}\n터미널에서 \`${def.command}\`를 실행해 로그인과 설정을 확인하세요.`)))
+          if (!dead) fail(new Error(hideLink(`${err instanceof Error ? err.message : String(err)}\n터미널에서 \`${def.login ?? def.command}\`를 실행해 로그인과 설정을 확인하세요.`)))
         })
         .finally(() => {
           finished = true
@@ -580,7 +603,9 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
           if (pauseClaude && pausedModel(value)) throw new Error(PAUSED_MESSAGE)
           const before = tr.currentContext()
           const changing = model.current !== value
-          const result = await request('session/set_config_option', { sessionId, configId: model.id, value })
+          const result = model.legacy
+            ? await request('session/set_model', { sessionId, modelId:value })
+            : await request('session/set_config_option', { sessionId, configId: model.id, value })
           if (changing && before === tr.currentContext()) tr.clearContext()
           readConfig(result, { ...model, current: value })
         },

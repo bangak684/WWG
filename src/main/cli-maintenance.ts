@@ -52,9 +52,9 @@ export class CliMaintenance {
     const defs = this.ctx.defs()
     const hidden = new Set(defs.filter(d => this.ctx.hidden(d.id)).map(d => d.id))
     const scanner = this.scanner()
-    const [rows, candidates] = await Promise.all([this.read(scanner,defs), scanner.candidates(defs, hidden, search)])
+    const [rows, candidates, providers] = await Promise.all([this.read(scanner,defs), scanner.candidates(defs, hidden, search), scanner.providers(defs, hidden)])
     const installed = rows.filter(row => !hidden.has(row.def.id)).map(({ info }) => ({ ...info, busy: this.inUse(info.id, manager) || this.holds(info.id) }))
-    return { installed, candidates, activity: this.activity() }
+    return { installed, candidates, providers, activity: this.activity() }
   }
   private result(row: Row, state: CliResult['state'], message: string) {
     this.status.results.push({ id: row.def.id, name: row.def.name, state, message })

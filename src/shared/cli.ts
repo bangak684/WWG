@@ -21,6 +21,7 @@ export type CliCandidate = AgentInput & {
   manual?: boolean
   connectPath?: boolean
 }
+export type ProviderCandidate = CliCandidate & { catalogId: string; runner?: 'npx' | 'uvx'; paused?: boolean }
 export type CliAction = 'connect' | 'update' | 'updateAll' | 'uninstall' | 'trash' | 'hide' | 'restore'
 export type CliResult = {
   id: string
@@ -37,5 +38,6 @@ export type CliActivity = {
 export type CliInventory = {
   installed: CliInstallation[]
   candidates: CliCandidate[]
+  providers: ProviderCandidate[]
   activity: CliActivity
 }

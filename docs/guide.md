@@ -13,12 +13,23 @@ WWG는 Mac에 설치된 명령줄 에이전트와 ACP(Agent Client Protocol)로 
 | DeepSeek Harness | `dsh acp` | `dsh`에서 사용할 공급자의 인증을 마친다. |
 | Antigravity | `agy acp` | `agy acp --login`으로 로그인하고 아래 [권한 설정](#권한과-저장-위치)을 확인한다. |
 | Muse Code | `muse acp` | Muse Code에서 로그인을 마친다. |
+| GitHub Copilot | `copilot --acp --stdio` | GitHub Copilot CLI를 설치하고 `copilot login`을 실행한다. |
+| Pi | `pi-acp` | `npm install -g pi-acp`로 ACP 어댑터를 설치한다. Pi에서 사용할 모델 계정을 설정한다. Oh My Pi와 독립된 항목이다. |
 | Oh My Pi | `omp --mode acp` | Oh My Pi에서 모델과 공급자를 설정한다. |
 | Hermes | `hermes acp` | Hermes에서 사용할 계정을 설정한다. |
 
 DeepSeek 공식 계정과 OpenCode Go의 모델을 구분하려면 **입력창 아래 → DeepSeek Harness**에서 공급자와 모델 이름을 함께 확인한다. WWG가 읽는 목록은 해당 CLI의 설정을 따른다. `session/resume`으로 다시 연결한 CLI가 예전 메시지를 보내지 않으면 대화에 안내가 표시된다.
 
 Claude Code는 중지 상태다. 기존 기록은 열람할 수 있고 Claude 예약은 중지된다. WWG가 Claude 모델을 호출해 승인 요청을 검토하거나 구독 한도를 조회하지 않는다. 저장한 기본 CLI가 없으면 Codex를 우선하고 사용 가능한 다른 CLI도 직접 고를 수 있다. 외부 CLI의 자체 계정과 내부 라우팅은 해당 CLI에서 관리한다.
+
+### 프로바이더 목록
+
+**설정 → 사용 CLI → CLI 추가 → 프로바이더**에서 Paseo 0.21.2의 기본 8개와 선택형 40개를 검색한다. Claude Code는 사용 중지 상태로만 표시한다. WWG의 기존 DeepSeek Harness도 계속 사용할 수 있다.
+
+- **설치됨**을 고르면 이 Mac에서 찾은 실행 파일을 보여 준다. 실행 경로를 확인한 뒤 등록하면 대화 입력창에서 선택할 수 있다.
+- **설치 필요**는 설치 안내를 열어 필요한 CLI를 준비하고 새로고침한다. Pi는 `pi-acp`가 필요하다.
+- **npx · uvx**는 실행기만 있는 항목이다. 등록 확인 창에 패키지 버전과 명령을 표시한다. 처음 연결하거나 모델 목록을 읽을 때 패키지를 내려받을 수 있다. 목록 조회와 검색은 CLI를 실행하지 않는다.
+- **이 Mac에서 찾기**와 **직접 입력**에서는 카탈로그에 없는 표준 입출력 ACP 에이전트도 추가할 수 있다. 제공되는 모델과 세션 복원, 추론 강도 등의 기능은 각 에이전트가 지원하는 범위를 따른다.
 
 ### 설치된 CLI 관리
 
