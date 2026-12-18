@@ -175,10 +175,12 @@ export function App() {
       if (event.type === 'patch' && event.patch.usage) refreshUsage() // 차례가 끝나 누적 사용량이 바뀌었다
     })
     // 다른 곳(터미널 등)에서 만든 세션을 창으로 돌아올 때 반영한다
-    const onFocus = () => latest.current.workspaces.forEach(refreshList)
+    const usageTimer = window.setInterval(refreshUsage, 60_000)
+    const onFocus = () => { latest.current.workspaces.forEach(refreshList); refreshUsage() }
     window.addEventListener('focus', onFocus)
     return () => {
       current = false
+      window.clearInterval(usageTimer)
       unsubscribeAwake()
       unsubscribe()
       window.removeEventListener('focus', onFocus)

@@ -1,0 +1,179 @@
+import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { existsSync, readFileSync, unlinkSync } from 'node:fs'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { saveJson } from './json-file'
+import type { Vault } from './providers'
+import type { AgentDef } from './agents'
+
+const base = 'https://inference.coralbricks.ai/v1'
+const route = 'wwg-coralbricks'
+const label = 'CoralBricks'
+const credential = 'WWG_CORAL_LOCAL'
+export const subscriptionModels = new Map([
+  ['deepseek-v4.1-flash-value', 'DeepSeek V4.1 Flash'],
+  ['amazon-ergo-1.0-value', 'Amazon Ergo 1.0'],
+  ['qwen4-35b-a3b-value', 'Qwen4 35B A3B'],
+  ['deepseek-v4.1-flash-abliterated-value', 'DeepSeek V4.1 Flash Abliterated'],
+  ['qwen4-35b-a3b-abliterated-value', 'Qwen4 35B A3B Abliterated'],
+])
+export type CoralLaunch = (def: AgentDef, env: NodeJS.ProcessEnv) => { args: string[]; env: NodeJS.ProcessEnv }
+
+export function ompCoralKey(): Promise<string> {
+  const bin = ['/opt/homebrew/bin/omp','/usr/local/bin/omp'].find(existsSync)
+  if (!bin) throw Error('Homebrew에 설치된 OMP를 찾지 못했습니다.')
+  return new Promise((resolve,reject) => {
+    execFile(bin, ['token','coralbricks-subscription'], { cwd: '/', timeout: 10_000, maxBuffer: 8192 }, (err,out) => {
+      if (err || !/^[a-zA-Z0-9_.-]{12,512}$/.test(out.trim())) return reject(Error('OMP에서 CoralBricks 구독 키를 읽지 못했습니다.'))
+      resolve(out.trim())
+    })
+  })
+}
+
+export function coralBridge(dir: string, vault: Vault, request = fetch, fromOmp = ompCoralKey) {
+  const file = join(dir, 'coral-key.json')
+  const patch = join(dir, 'coral-acp.patch.yml')
+  let omp = false
+  let key = ''
+  let token = ''
+  let ids: string[] = []
+  let url = ''
+  let tail = Promise.resolve()
+  let queued = 0
+  let error = ''
+  let active: AbortController | undefined
+  const state = () => ({ connected: !!key, omp, saved: existsSync(file), models: ids.map(id => subscriptionModels.get(id)!), error })
+  // The private key never enters a model's environment, project settings or subprocess arguments.
+  async function forward(req: IncomingMessage, res: ServerResponse, ticket: string) {
+    if (res.destroyed || !key || ticket !== token) { res.writeHead(403).end(); return }
+    const controller = new AbortController()
+    active = controller
+    const cancel = () => controller.abort()
+    res.once('close', cancel)
+    try {
+      const parts: Buffer[] = []
+      let length = 0
+      for await (const chunk of req) {
+        length += chunk.length
+        if (length > 160 * 1024 * 1024) { res.writeHead(413).end(); return }
+        parts.push(chunk)
+      }
+      const body = Buffer.concat(parts)
+      const model = JSON.parse(body.toString())?.model
+      if (!ids.includes(model) || ticket !== token) { res.writeHead(403).end(); return }
+      const r = await request(base + '/chat/completions', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+        body, redirect: 'error', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_000)]),
+      })
+      if (!r.ok || !r.body) {
+        await r.body?.cancel()
+        res.writeHead(r.status || 502, { 'Content-Type':'application/json' }).end(JSON.stringify({ error: { message: 'CoralBricks HTTP ' + r.status + ' · 구독 키와 모델을 확인하세요.' } }))
+        return
+      }
+      res.writeHead(200, { 'Content-Type': r.headers.get('content-type')?.startsWith('text/event-stream') ? 'text/event-stream' : 'application/json' })
+      await pipeline(Readable.fromWeb(r.body as never), res)
+    } catch {
+      if (!res.headersSent) res.writeHead(502).end()
+      else res.destroy()
+    } finally { active = undefined; res.off('close',cancel) }
+  }
+  const server = createServer((req, res) => {
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions' || req.headers.origin || !token || req.headers.authorization !== 'Bearer ' + token) {
+      res.writeHead(403).end()
+      return
+    }
+    if (queued >= 12) { res.writeHead(429).end(); return }
+    queued++
+    const ticket = token
+    tail = tail.then(() => forward(req, res, ticket)).catch(() => res.destroy()).then(() => { queued-- })
+  })
+  async function activate(secret: string, models: string[], save: boolean, linked = false) {
+    if (!server.listening) await new Promise<void>((resolve, reject) => {
+      const fail = () => reject(Error('CoralBricks 로컬 연결을 열지 못했습니다.'))
+      server.once('error', fail)
+      server.listen(0, '127.0.0.1', () => { server.off('error', fail); resolve() })
+    })
+    const addr = server.address()
+    if (!addr || typeof addr === 'string' || !models.length) throw Error('연결을 준비할 수 없습니다.')
+    const baseURL = 'http://127.0.0.1:' + addr.port + '/v1'
+    const list = models.map(id => ({ id, name: subscriptionModels.get(id), contextWindow: 1048576,
+      maxTokens: 131072,
+      ...(id === 'deepseek-v4.1-flash-value' && { reasoningEfforts: { off:'none',low:'low',high:'high',max:'max' } }),
+      input: id.startsWith('amazon') ? ['text'] : ['text','image'] }))
+    saveJson(patch, [{ id: 'llm-pi-ai', config: { providers: { [route]: {
+      displayName: label, api: 'openai-completions', apiKeyEnv: credential, baseURL, models: list,
+    } } } }])
+    if (save) saveJson(file, linked ? {source:'omp', models} : { encrypted: (await vault.encrypt(JSON.stringify({ secret, models }))).toString('base64') })
+    active?.abort()
+    omp = linked
+    key = secret
+    ids = models
+    token = randomBytes(32).toString('hex')
+    url = baseURL
+    error = ''
+  }
+  function close() {
+    active?.abort()
+    omp = false
+    key = token = url = error = ''
+    ids = []
+    server.closeAllConnections()
+    if (server.listening) server.close()
+  }
+  const launch: CoralLaunch = (def, env) => {
+    const args = def.args
+    const same = (id:string, name:string) => def.id === id && def.command === name && args.length === 1 && args[0] === 'acp'
+    if (!key) return { args, env }
+    if (same('deepseek','dsh')) return { args: [...args, '--patch', patch], env: { ...env, [credential]: token } }
+    if (!same('opencode','opencode')) return { args, env }
+    let config
+    try { config = JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}') }
+    catch { throw Error('OpenCode의 기존 인라인 설정을 읽을 수 없습니다.') }
+    const models = Object.fromEntries(ids.map(id => [id, { name: label + ' · ' + subscriptionModels.get(id), modelID: id,
+      limit: { context: 1048576, output: 131072 },
+      capabilities: { tools: true, input: id.startsWith('amazon') ? ['text'] : ['text','image'], output: ['text'] },
+    }]))
+    config.providers = { ...config.providers, [route]: { env: [credential], name: label, package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: url }, models } }
+    return { args, env: { ...env, [credential]: token, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) } }
+  }
+  return {
+    state, launch, close,
+    async restore() {
+      if (!existsSync(file)) return
+      try {
+        const { encrypted, source, models } = JSON.parse(readFileSync(file, 'utf8'))
+        if (source === 'omp') {
+          omp = true
+          await activate(await fromOmp(), [...subscriptionModels.keys()].filter(id => models.includes(id)), false, true)
+          return
+        }
+        const data = JSON.parse(await vault.decrypt(Buffer.from(encrypted,'base64')))
+        await activate(data.secret, data.models.filter((id:string) => subscriptionModels.has(id)), false)
+      } catch { error = omp ? 'OMP의 CoralBricks 구독 키를 확인하고 다시 연결하세요.' : '키체인 접근을 확인하고 다시 연결하세요.' }
+    },
+    async connect(input: unknown) {
+      if (queued) throw Error('진행 중인 CoralBricks 요청이 끝나면 변경하세요.')
+      if (input === null) {
+        if (existsSync(file)) unlinkSync(file)
+        close()
+        return state()
+      }
+      const linked = !!input && typeof input === 'object' && 'source' in input && input.source === 'omp'
+      if (linked) input = await fromOmp()
+      if (typeof input !== 'string' || !/^[a-zA-Z0-9_.-]{12,512}$/.test(input.trim())) throw Error('구독 전용 키를 확인하세요.')
+      const secret = input.trim()
+      if (!linked && !await vault.available(true)) throw Error('키체인 접근이 필요합니다.')
+      const response = await request(base + '/models', { headers: { Authorization: 'Bearer ' + secret }, redirect: 'error', signal: AbortSignal.timeout(12000) })
+        .catch(() => { throw Error('CoralBricks에 연결하지 못했습니다. 네트워크를 확인하세요.') })
+      if (!response.ok) throw Error('모델 조회 실패 (HTTP ' + response.status + '). 구독 키를 확인하세요.')
+      const records = (await response.json().catch(() => null) as {data?:unknown} | null)?.data
+      const models = [...subscriptionModels.keys()].filter(id => Array.isArray(records) && records.some(m => m?.id === id))
+      if (!models.length) throw Error('이 키에 구독용 Value 모델이 없습니다.')
+      await activate(secret, models, true, linked)
+      return state()
+    },
+  }
+}

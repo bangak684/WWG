@@ -151,6 +151,7 @@ type Deps = {
   worktrees?: { list: (workspace: string) => WorktreeRecord[]; create: (workspace: string) => Promise<WorktreeRecord> }
   // Claude 세션에 붙이는 하위 에이전트 도구. ask는 이 세션의 권한 카드로 묻는다
   subagents?: (ctx: { dir: string; env: Record<string, string>; ask: PendingRequests['ask'] }) => Pick<LibraryOptions, 'append' | 'mcpServers'>
+  dshMeter?: (id: string) => Promise<{total: Usage | null; last?: Usage}>
   usage?: Pick<UsageStore, 'record' | 'of'> // 없으면 세션 요약에만 보이고 합계는 쌓지 않는다
   compact?: () => CompactSettings // 자동 압축 설정. 없으면 압축하지 않는다
   archive?: ArchiveStore // 보관한 세션. 없으면 보관할 수 없다
@@ -717,6 +718,8 @@ export class SessionManager {
     return models
   }
 
+  invalidateModels(id: string) { this.modelLists.delete(id) }
+
   cliModels(cli: string, force: boolean, dir?: string): Promise<ModelChoice[]> {
     const saved = this.modelLists.get(cli)
     if (saved && !force) return saved
@@ -1069,6 +1072,7 @@ export class SessionManager {
       view.origin = branch.origin
     }
     this.sessions.set(key, s)
+    if (sessionId && agent === 'deepseek') void this.readDsh(s, false)
     // ACP 에이전트는 열 때 띄운다. 기록을 파일로 읽을 수 없어 띄워야 지난 대화를 다시 보내 주고, 새 세션도 첫 글 전에 모델을 고를 수 있다
     if (agent !== CLAUDE) this.start(s)
     return s
@@ -1192,7 +1196,8 @@ export class SessionManager {
             await this.saveTurn(s)
             if (s.run !== run) continue
           }
-          this.handle(s, run, msg)
+          const metered = msg.type === 'result' && s.view.agent === 'deepseek' && await this.readDsh(s, true)
+          if (s.run === run) this.handle(s, run, msg, metered)
         } catch (err) {
           console.error('WWG: 메시지 처리 실패', err) // 모양이 틀린 메시지 하나가 세션을 죽이지 않게 한다
         }
@@ -1224,7 +1229,7 @@ export class SessionManager {
     }
   }
 
-  private handle(s: Session, run: Run, msg: SDKMessage): void {
+  private handle(s: Session, run: Run, msg: SDKMessage, metered: boolean): void {
     switch (msg.type) {
       case 'system':
         if (msg.subtype === 'init') {
@@ -1318,7 +1323,7 @@ export class SessionManager {
           )
         }
         s.sawContext = false
-        this.recordUsage(s, run, msg)
+        if (!metered) this.recordUsage(s, run, msg)
         if (msg.is_error) {
           const reason = msg.subtype === 'success' ? msg.result : msg.errors.join('\n') || msg.subtype
           if (s.outbox.interrupting && reason === '작업을 중단했습니다.') this.note(s, '다음 메시지 전송을 위해 응답을 중단했습니다.')
@@ -1337,6 +1342,21 @@ export class SessionManager {
   }
 
   // 누적 비용과 토큰. 세션 요약에 보이고, 늘어난 만큼이 폴더·프로바이더별 합계에 쌓인다
+  private async readDsh(s: Session, finished: boolean): Promise<boolean> {
+    const { sessionId, key, turnId, usage } = s.view
+    if (!sessionId || !this.deps.dshMeter) return false
+    try {
+      const { total, last } = await this.deps.dshMeter(sessionId)
+      if (!total) return false
+      if (this.sessions.get(key) !== s || sessionId !== s.view.sessionId || turnId !== s.view.turnId) return true
+      const changed = !usage || total.inputTokens !== usage.inputTokens || total.outputTokens !== usage.outputTokens
+      if (changed) this.patch(s, { usage: total, ...(finished && last && last.inputTokens + last.outputTokens > 0 && {
+        turnUsageInterim: false, turnUsage: { inputTokens: last.inputTokens, outputTokens: last.outputTokens, totalTokens: last.inputTokens + last.outputTokens },
+      }) })
+      return true
+    } catch { return false }
+  }
+
   private recordUsage(s: Session, run: Run, msg: { total_cost_usd?: unknown; modelUsage?: unknown }): void {
     const total = usageOfResult(msg)
     if (!total) return
@@ -1355,7 +1375,7 @@ export class SessionManager {
     if (!s.view.sessionId) return
     try {
       const fresh = !run.fresh && s.view.agent !== CLAUDE ? 'tokens' : run.fresh
-      this.deps.usage?.record({ sessionId: s.view.sessionId, workspace: s.view.workspace ?? s.view.dir, provider: s.view.provider ?? s.view.agent, total, fresh, now: (this.deps.now ?? Date.now)() })
+      this.deps.usage?.record({ sessionId: s.view.sessionId, workspace: s.view.workspace ?? s.view.dir, provider: s.view.agent === 'opencode' && s.view.model?.startsWith('wwg-coralbricks/') ? 'opencode/coral' : s.view.provider ?? s.view.agent, total, fresh, now: (this.deps.now ?? Date.now)() })
     } catch (err) {
       console.error('WWG: 사용량 저장 실패', err) // 합계에 빠질 뿐 대화는 계속한다
     }

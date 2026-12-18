@@ -320,3 +320,13 @@ test('이미지 읽기 도구가 실제 그림을 글로 반환하면 입력 파
     }
   }
 })
+
+test('최종 수치가 빠지면 마지막 요청 보고만 사용하고 컨텍스트와 이전 차례는 제외한다', () => {
+  const out: SDKMessage[] = []
+  const tr = createTranslator(msg => out.push(msg), () => true)
+  for (const outputTokens of [3,8]) tr.update({sessionUpdate:'usage_update',used:9999,turnUsage:{inputTokens:4,outputTokens}})
+  tr.result({},'a')
+  tr.update({sessionUpdate:'usage_update',used:6000,size:9000})
+  tr.result({},'a')
+  for (const msg of out) expect(msg).toMatchObject({modelUsage:{a:{inputTokens:4,outputTokens:8}}})
+})

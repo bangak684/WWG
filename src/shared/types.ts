@@ -133,6 +133,7 @@ export type StoredDraft = {
   id: string; kind: 'session' | 'chat' | 'batch' | 'queued'; effort?: string | null; images?: number; text: string; title: string
   at: number; dir: string; agent: string; session: string | null
 }
+export type CoralState = { omp: boolean; connected: boolean; saved: boolean; models: string[]; error: string }
 export interface WwgApi {
   savedDrafts(): Promise<{items: StoredDraft[]; failed: boolean}>
   writeDraft(input: StoredDraft, retry?: boolean): Promise<void>
@@ -210,6 +211,9 @@ export interface WwgApi {
   library(): Promise<LibraryItem[]>
   installLibrary(): Promise<LibraryItem[] | null> // 폴더 선택 창. 취소하면 null
   removeLibrary(name: string): Promise<LibraryItem[]>
+  coralState(): Promise<CoralState>
+  coralConnect(key: string | null | { source: 'omp' }): Promise<CoralState>
+  quotaEnabled(id: string, enabled: boolean): Promise<void>
   limits(force?: boolean): Promise<CliLimits[]> // CLI별 구독 한도가 얼마나 남았는지. force면 새로 읽는다
   usage(): Promise<UsageReport> // 폴더별, 프로바이더별 오늘과 이번 달 합계
   diff(key: string, path: string): Promise<FileDiff> // 세션 폴더에서 변경된 파일 하나의 diff

@@ -1,6 +1,6 @@
 // CLI별 구독 한도. 각 CLI가 자기 로그인으로 조회해 알려 주는 값을 한 모양으로 맞춘다(WWG는 로그인 정보를 읽지 않는다)
 export type LimitWindow = { label: string; leftPercent: number; resetsAt: number | null } // 남은 퍼센트와 다시 차는 때
-export type Parsed = { plan: string | null; windows: LimitWindow[]; note: string | null } // note: 한도를 보일 수 없는 까닭
+export type Parsed = { balances?: { currency: string; amount: string }[]; enabled?: boolean; plan: string | null; windows: LimitWindow[]; note: string | null } // note: 한도를 보일 수 없는 까닭
 export type CliLimits = { id: string; name: string } & Parsed
 
 export const UNREADABLE = '한도 정보를 읽지 못했습니다.'
@@ -42,13 +42,48 @@ const windowLabel = (mins: unknown): string => (mins === 300 ? '5시간' : mins 
 
 // Codex: app-server의 account/rateLimits/read 응답. usedPercent는 쓴 퍼센트, resetsAt은 초 단위다
 export function codexLimits(raw: unknown): Parsed {
-  const snap = obj(obj(raw)?.rateLimits)
-  if (!snap) return none(UNREADABLE)
-  const windows = [snap.primary, snap.secondary].flatMap((v): LimitWindow[] => {
-    const w = obj(v)
-    return w && typeof w.usedPercent === 'number' ? [{ label: windowLabel(w.windowDurationMins), leftPercent: left(w.usedPercent), resetsAt: typeof w.resetsAt === 'number' ? w.resetsAt * 1000 : null }] : []
+  const root = obj(raw)
+  const groups = obj(root?.rateLimitsByLimitId)
+  const main = obj(groups?.codex) ?? obj(root?.rateLimits)
+  if (!main && !groups) return none(UNREADABLE)
+  const windows: LimitWindow[] = []
+  function read(snapshot: Obj, prefix: string) {
+    for (const item of [snapshot.primary, snapshot.secondary]) {
+      const w = obj(item)
+      if (typeof w?.usedPercent !== 'number' || !Number.isFinite(w.usedPercent)) continue
+      windows.push({ label: prefix + windowLabel(w.windowDurationMins), leftPercent: left(w.usedPercent),
+        resetsAt: typeof w.resetsAt === 'number' ? w.resetsAt * 1000 : null })
+    }
+  }
+  if (main) read(main, '')
+  for (const [id, value] of Object.entries(groups ?? {})) {
+    const snap = obj(value)
+    if (snap && id !== (main?.limitId ?? 'codex')) read(snap, (str(snap.limitName) ?? id) + ' · ')
+  }
+  return { plan: str(main?.planType), windows, note: windows.length ? null : '한도 정보가 없습니다.' }
+}
+
+export function goLimits(raw: unknown): Parsed {
+  const usage = obj(obj(raw)?.usage)
+  const windows: LimitWindow[] = []
+  for (const [key, label] of [['rolling','5시간'],['weekly','주간'],['monthly','월간']]) {
+    const w = obj(usage?.[key])
+    if (typeof w?.percent === 'number' && Number.isFinite(w.percent)) windows.push({
+      label, leftPercent: w.status === 'rate-limited' ? 0 : left(w.percent), resetsAt: time(w.resetsAt),
+    })
+  }
+  return windows.length ? { plan: null, windows, note: null } : none(UNREADABLE)
+}
+
+export function deepseekBalance(raw: unknown): Parsed {
+  const infos = obj(raw)?.balance_infos
+  const balances = (Array.isArray(infos) ? infos : []).flatMap(item => {
+    const row = obj(item)
+    const currency = str(row?.currency)
+    const amount = str(row?.total_balance)
+    return currency && /^(USD|CNY)$/.test(currency) && amount && /^-?[0-9]+([.][0-9]+)?$/.test(amount) ? [{ currency, amount }] : []
   })
-  return { plan: str(snap.planType), windows, note: windows.length ? null : '한도 정보가 없습니다.' }
+  return balances.length ? { plan: 'API 잔액', windows: [], balances, note: obj(raw)?.is_available === false ? '현재 결제할 수 없는 계정입니다.' : null } : none(UNREADABLE)
 }
 
 // Antigravity: `agy usage --json`. remaining_fraction은 남은 비율(0~1)이다

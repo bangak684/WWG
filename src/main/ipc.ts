@@ -34,7 +34,7 @@ export function registerIpc(deps: {
   pickLibraryFolder: () => Promise<string | null>
   reveal: (path: string) => void
   readDiff: (dir: string, path: string) => Promise<FileDiff> // 경로가 변경 목록에 있는지는 readDiff가 확인한다
-  usage: () => UsageReport
+  usage: () => UsageReport | Promise<UsageReport>
 }): void {
   const { manager, uploads = new ImageUploads() } = deps
   const on = (name: string, fn: (...args: unknown[]) => Promise<unknown>) => deps.handle(`wwg:${name}`, fn)

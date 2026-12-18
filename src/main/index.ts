@@ -31,6 +31,9 @@ import { TurnStore } from './turns'
 import { subagentOptions } from './subagent'
 import { loginShellEnv } from './shell-env'
 import { Scheduler } from './schedules'
+import { coralBridge } from './coral'
+import { balances } from './balances'
+import { dshUsage } from './dsh-usage'
 import { createUsageStore } from './usage'
 import { DEFAULT_COMPACT, isCompactSettings, upgradeCompact } from '../shared/compaction'
 import { DEFAULT_MODELS, isModelSettings } from '../shared/models'
@@ -180,6 +183,7 @@ async function startApp() {
   }
   const library = createLibrary(join(app.getPath('userData'), 'library'))
   const usage = createUsageStore(join(app.getPath('userData'), 'usage.json'))
+  const meter = dshUsage(join(app.getPath('home'), '.dsh/sessions'), usage, agentSessions.registered)
   const compactFile = join(app.getPath('userData'), 'compact.json')
   const originalCompact = loadJson(compactFile, isCompactSettings, DEFAULT_COMPACT)
   let compact = upgradeCompact(originalCompact)
@@ -201,15 +205,19 @@ async function startApp() {
     level: () => multi.notify,
   })
   const shellEnv = await loginShellEnv()
+  const accounts = balances(join(app.getPath('userData'),'usage-accounts.json'), join(app.getPath('home'), '.dsh/.credentials.yaml'))
+  const coral = coralBridge(app.getPath('userData'), vault)
+  await coral.restore()
   let checkingImage = 0
   const agents = createAgentStore(join(app.getPath('userData'), 'agents.json'), shellEnv.PATH ?? '', agentSessions, {
+    launch: coral.launch,
     trash: file => shell.trashItem(file), reveal: file => shell.showItemInFolder(file),
     externalBusy: id => id === 'codex' && (!!desk?.imageCount || checkingImage > 0),
     deactivate: id => scheduler.pauseAgent(id),
   })
   const claudeExecutable = app.isPackaged && !CLAUDE_PAUSED ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}
   // 각 CLI가 자기 로그인으로 조회한 구독 한도. 설정의 사용량에서 본다
-  const limits = createLimits({ sources: cliSources({ query: query as never, env: shellEnv, cwd: app.getPath('userData'), ...claudeExecutable }).filter((source) => !CLAUDE_PAUSED || source.id !== CLAUDE) })
+  const limits = createLimits({ sources: cliSources({ query: query as never, env: shellEnv, cwd: app.getPath('userData'), ...claudeExecutable }).filter((source) => !CLAUDE_PAUSED || source.id !== CLAUDE).concat(accounts.sources) })
   const drafts = new DraftStore(join(app.getPath('userData'), 'drafts'), vault)
   const manager = new SessionManager({
     backupFollowup: (row,retry) => drafts.write(row,retry),
@@ -234,6 +242,7 @@ async function startApp() {
     readGit,
     providers,
     usage,
+    dshMeter: meter.session,
     compact: () => compact,
     worktrees: {
       list: (workspace) => worktrees.list(workspace),
@@ -306,6 +315,18 @@ async function startApp() {
         throw err
       }
     })
+  handle('wwg:quotaEnabled', (id, enabled) => accounts.set(id,enabled))
+  handle('wwg:coralState', () => coral.state())
+  let connecting = false
+  handle('wwg:coralConnect', async input => {
+    if (connecting) throw Error('연결을 처리 중입니다.')
+    connecting = true
+    try {
+      const result = await coral.connect(input)
+      for (const id of ['opencode','deepseek']) manager.invalidateModels(id)
+      return result
+    } finally { connecting = false }
+  })
   handle('wwg:savedDrafts', async () => {
     const saved = await drafts.read()
     const pending = manager.pendingMessages().ids
@@ -346,7 +367,7 @@ async function startApp() {
     },
     reveal: path => shell.showItemInFolder(path),
     readDiff,
-    usage: () => usage.report(Date.now()),
+    usage: () => meter.report(Date.now()),
   })
   registerLaterIpc({ handle, manager, worktrees, scheduler, agents, getWorkspaces: () => workspaces, openPath: (dir) => shell.openPath(dir), setBadge: (count) => { app.setBadgeCount(count) }, limits: (force) => limits.read(force), git, confirm: (message) => ask(message, '지우기'), ask, compact: { get: () => compact, set: (next) => { saveJson(compactFile, next); compact = next } }, multi: { get: () => multi, set: (next) => { saveJson(multiFile, next); multi = next; updateAwake() } },
     hasProvider: providers.has,
@@ -360,7 +381,7 @@ async function startApp() {
     },
   })
 
-  app.on('will-quit', () => { clearInterval(timer); desk?.stopImages(); desktop?.close(); awake.update(false) })
+  app.on('will-quit', () => { coral.close(); clearInterval(timer); desk?.stopImages(); desktop?.close(); awake.update(false) })
   let draining = false
   app.on('before-quit', (event) => {
     if (drafts.busy || draining) {

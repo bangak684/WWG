@@ -1,3 +1,4 @@
+import type { CoralLaunch } from './coral'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { WWG_VERSION } from '../shared/version'
@@ -88,6 +89,7 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
   let userImages: Json[] = []
   let plans = 0
   let supportsCompact = false
+  let interim: Json | undefined
   let costUsd: number | undefined
   let context: { totalTokens: number; maxTokens: number; percentage: number } | undefined
   const models = new Map<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number }>()
@@ -110,6 +112,7 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
 
   return {
     flush,
+    resetUsage: () => { interim = undefined },
     canCompact: () => supportsCompact,
     currentContext: () => context,
     clearContext: () => { context = undefined },
@@ -120,10 +123,12 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
     result(response: unknown, model: string) {
       flush()
       // session/prompt는 차례별 토큰을 주지만 usage_update의 비용은 이미 누적값이다
-      const usage = isObj(response) && isObj(response.usage) ? response.usage : {}
+      const final = isObj(response) && isObj(response.usage) ? response.usage : undefined
+      const usage = (final && promptTokens(final) ? final : interim) ?? {}
+      interim = undefined
       const { inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens } = usage
       const reported = promptTokens(usage)
-      if (reported) onUsage?.(reported)
+      if (reported && usage === final) onUsage?.(reported)
       if ([inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens].some(isCount)) {
         const prev = models.get(model)
         models.set(model, {
@@ -151,7 +156,11 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
         case 'usage_update': {
           const { used, size, cost } = u
           const sample = live() && promptTokens(u.turnUsage ?? u.usage)
-          if (sample) onUsage?.(sample, true)
+          if (sample) {
+            const counters = u.turnUsage ?? u.usage
+            if (isObj(counters)) interim = counters
+            onUsage?.(sample, true)
+          }
           if (isCount(used) && isCount(size) && size > 0) {
             context = { totalTokens: used, maxTokens: size, percentage: Math.min(100, used / size * 100) }
             onContext?.(context)
@@ -274,7 +283,7 @@ function selectOption(result: unknown, category: 'model' | 'thought_level'): Mod
   for (const group of (Array.isArray(opt.options) ? opt.options : []).filter(isObj)) {
     const provider = category !== 'model' || !Array.isArray(group.options) ? ''
       : group.group === 'deepseek-official' ? 'DeepSeek 공식'
-        : group.group === 'opencode-go' ? 'OpenCode Go' : ''
+        : group.group === 'opencode-go' ? 'OpenCode Go' : group.group === 'wwg-coralbricks' ? 'CoralBricks' : ''
     const entries = Array.isArray(group.options) ? group.options.filter(isObj) : [group]
     for (const entry of entries) {
       if (typeof entry.value !== 'string') continue
@@ -305,7 +314,7 @@ const state = (value: 'idle' | 'running'): SDKMessage => ({ type: 'system', subt
 
 // gate가 있으면 권한 요청을 먼저 gate에 묻는다. 'ask'일 때만 사용자 카드(canUseTool)로 넘긴다.
 // approval이 'auto'인 에이전트는 따로 주지 않아도 autoGate를 쓴다
-export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefined = def.approval === 'auto' ? autoGate : undefined, delegated = false): Sdk {
+export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefined = def.approval === 'auto' ? autoGate : undefined, delegated = false, launch?: CoralLaunch): Sdk {
   return {
     listSessions: async ({ dir }) => index.list(def.id, dir).map((s) => ({ sessionId: s.sessionId, summary: s.title, lastModified: s.lastModified, ...(s.subagent === true ? { subagent: true } : {}) })),
     renameSession: async (sessionId, title) => index.rename(def.id, sessionId, title),
@@ -334,7 +343,8 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
       const tr = createTranslator((m) => out.push(m), () => live, onContext, onUsage)
 
       const env = acpEnv(def, options.env as NodeJS.ProcessEnv, compact?.().maxTokens)
-      const proc = spawn(def.command, def.args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] })
+      const prepared = launch?.(def, env)
+      const proc = spawn(def.command, prepared?.args ?? def.args, { cwd, env: prepared?.env ?? env, stdio: ['pipe', 'pipe', 'pipe'] })
       proc.stdin.on('error', () => {}) // 죽은 프로세스에 쓰다 난 오류는 exit에서 다룬다
       proc.stderr.on('data', (d) => {
         stderr = (stderr + String(d)).slice(-2000)
@@ -528,6 +538,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
             const sent = withLibrary(intro, text)
             intro = '' // 한 번만 붙인다. 실패해도 에이전트가 이미 받았을 수 있다
             const payload = [...(sent ? [{ type: 'text', text: sent }] : []), ...pictures]
+            tr.resetUsage()
             const response = await request('session/prompt', { sessionId, prompt: payload })
             lastTurn = Date.now()
             if (isObj(response) && response.stopReason === 'cancelled') {

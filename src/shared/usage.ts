@@ -2,7 +2,16 @@
 export type Usage = { costUsd: number | null; inputTokens: number; outputTokens: number }
 export type UsageRow = { id: string; today: Usage; month: Usage }
 // 폴더별, 프로바이더별 합계. 이번 달에 많이 쓴 순서다
-export type UsageReport = { folders: UsageRow[]; providers: UsageRow[] }
+export type UsageReport = { folders: UsageRow[]; providers: UsageRow[]
+  days?: { id: string; total: Usage; byProvider: Record<string, Usage> }[]
+  sessions?: { id: string; title: string; agent: string; total: Usage | null }[]
+  incomplete?: number
+}
+export type Price = { input: number; output: number }
+export function estimate(u: Usage, price?: Price): number | null {
+  if (!price || ![price.input, price.output].every(v => Number.isFinite(v) && v >= 0)) return null
+  return (u.inputTokens * price.input + u.outputTokens * price.output) / 1_000_000
+}
 
 export const NO_USAGE: Usage = { costUsd: null, inputTokens: 0, outputTokens: 0 }
 const valid = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0

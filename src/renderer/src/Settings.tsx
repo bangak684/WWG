@@ -19,7 +19,7 @@ import { ConnectionSettings } from './TaskDesk'
 import type { DeskSnapshot } from '../../shared/desk'
 import { RoleSettings } from './RoleSettings'
 import { KEYS } from './shortcuts'
-import { UsageReportView } from './Usage'
+import { CoralSettings, UsageReportView } from './Usage'
 
 const SECTIONS = [['look', '모양'], ['providers', '사용 CLI'], ['desktop', 'ChatGPT 앱 연결'], ['models', '모델'], ['folders', '폴더'], ['multi', '여러 세션'], ['subagents', '하위 에이전트'], ['library', '스킬·플러그인'], ['archive', '보관함'], ['compact', '자동 압축'], ['usage', '사용량'], ['diagnostics', '오류 기록'], ['keys', '단축키']] as const
 export type Section = (typeof SECTIONS)[number][0]
@@ -111,6 +111,7 @@ export function Settings({ desk, onDeskData, look, onLook, agents, onAgents, pro
           {section === 'providers' && (
             <>
               {!CLAUDE_PAUSED && <ProviderSettings state={providers} onChange={onProviders} />}
+              <CoralSettings />
               <CliManager onAgents={onAgents} onRemoved={onSessionsChanged} run={run} />
             </>
           )}

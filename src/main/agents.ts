@@ -94,13 +94,13 @@ function parseInput(value: unknown): AgentInput {
 const preset = (id: string) => AGENT_PRESETS.find((a) => a.id === id)
 type AgentSessions = Pick<SessionManager, 'busyAgent' | 'agentChanged'>
 
-export function createAgentStore(file: string, path: string, index: SessionIndex, options?: CliOptions) {
+export function createAgentStore(file: string, path: string, index: SessionIndex, options?: CliOptions & { launch?: import('./coral').CoralLaunch }) {
   let data = readAgents(file)
   let all = mergeAgents(data)
   const paused = (def: AgentDef) => CLAUDE_PAUSED && (pausedModel(def.id) || pausedModel(def.command.split('/').at(-1) ?? '') ||
     def.args.some((arg) => arg.includes('@anthropic-ai/claude-code') || arg.includes('claude-code-acp')))
   const hidden = (id: string) => Array.isArray(data.hidden) && !!preset(id) && data.hidden.includes(id)
-  const build = () => Object.fromEntries(all.filter((a) => !paused(a) && !hidden(a.id)).map((def) => [def.id, acpSdk(def, index)]))
+  const build = () => Object.fromEntries(all.filter((a) => !paused(a) && !hidden(a.id)).map((def) => [def.id, acpSdk(def, index, undefined, false, options?.launch)]))
   let sdks = build()
   const scan = () => new Set(all.filter((a) => installed(a.command, path)).map((a) => a.id))
   let found = scan()
@@ -237,7 +237,7 @@ const INDEX_LIMIT = 500
 
 // WWG에서 시작한 ACP 세션의 목록. 파일 내용: {"sessions": [...]}
 // shortcut: 에이전트의 자기 화면에서 만든 세션은 여기에 없다, 그것까지 보이려면 ACP의 session/list로 읽는다
-export function createSessionIndex(file: string): SessionIndex {
+export function createSessionIndex(file: string): SessionIndex & { registered(): AgentSession[] } {
   let sessions: AgentSession[] | null = null
   const all = (): AgentSession[] => {
     if (sessions) return sessions
@@ -257,6 +257,7 @@ export function createSessionIndex(file: string): SessionIndex {
   }
   const find = (agent: string, sessionId: string) => all().find((s) => s.agent === agent && s.sessionId === sessionId)
   return {
+    registered: () => all().slice(),
     list: (agent, dir) => all().filter((s) => s.agent === agent && s.dir === dir),
     touch(session) {
       const old = find(session.agent, session.sessionId)

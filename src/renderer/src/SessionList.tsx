@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { WWG_VERSION } from '../../shared/version'
 import type { MultiSettings, SleepMode } from '../../shared/multi'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
-import { formatTotalCost, formatTokens, type Usage } from '../../shared/usage'
+import { formatTokens, type Usage } from '../../shared/usage'
 import { CLAUDE, type AgentChoice, type OpenOptions, type Schedule, type SessionState } from '../../shared/types'
 import { FolderSchedules } from './Schedules'
 import { Glyph, Mark, type GlyphName } from './Mark'
@@ -307,7 +307,7 @@ export function SessionList({ awake, state, rows, agents, providers, pins, close
           <button className="quiet" title={usage ? `오늘 ${formatTokens(usage.today.inputTokens + usage.today.outputTokens)} 토큰 · 이번 달 ${formatTokens(usage.month.inputTokens + usage.month.outputTokens)} 토큰\nCLI가 알려 준 API 기준 예상 금액만 합산합니다. 실제 구독 청구액과 다를 수 있습니다.` : '폴더별, 사용 CLI별 토큰과 API 기준 예상 금액'} onClick={handlers.onShowUsage}>
             <Glyph name="bars" size={13} />
             <span>사용량</span>
-            {usage && <span className="foot-usage">오늘 {formatTotalCost(usage.today)} · 이번 달 {formatTotalCost(usage.month)}</span>}
+            {usage && <span className="foot-usage">오늘 {formatTokens(usage.today.inputTokens + usage.today.outputTokens)} · 이달 {formatTokens(usage.month.inputTokens + usage.month.outputTokens)} 토큰</span>}
           </button>
           <button className="quiet" onClick={handlers.onShowSettings}>
             <Gear />
