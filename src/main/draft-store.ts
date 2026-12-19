@@ -1,6 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { redactCredentials } from './redact'
+import { RecordFiles } from './record-files'
 import { z } from 'zod'
 import type { StoredDraft } from '../shared/types'
 import type { Vault } from './providers'
@@ -13,26 +13,33 @@ const record = z.object({
 })
 const filename = (id: string) => createHash('sha256').update(id).digest('hex') + '.draft'
 
-// 초안 본문과 폴더 이름을 한꺼번에 암호화한다. 첨부 파일 본문은 저장하지 않는다.
+function parseDraft(text: string, name: string) {
+  const row = record.parse(JSON.parse(text))
+  if (filename(row.id) !== name) throw Error('초안 식별자가 다릅니다.')
+  return row
+}
+
+// 초안 본문과 폴더 이름을 함께 보관한다. 첨부 파일 본문은 저장하지 않는다.
 export class DraftStore {
   private pending = new Map<string, Promise<void>>()
   private changed = new Map<string, symbol>()
   private failed = new Set<string>()
-  constructor(private dir: string, private vault: Vault) {}
+  readonly files: RecordFiles
+  constructor(dir: string, vault: Vault, legacy?: string) {
+    this.files = new RecordFiles(dir, vault, 'draft', parseDraft, legacy)
+  }
+  expire() { return this.files.trim(Infinity, Date.now() - 7 * 86400_000) }
   get busy() { return this.pending.size > 0 }
   get unsavedCount() { return this.failed.size }
   async drain() { while (this.busy) await Promise.allSettled([...this.pending.values()]) }
   async read() {
     const items: StoredDraft[] = []
     let failed = false
-    if (!existsSync(this.dir)) return { items, failed }
-    for (const name of readdirSync(this.dir)) {
-      if (!/^[0-9a-f]{64}\.draft$/.test(name)) continue
+    await this.expire()
+    for (const name of await this.files.names()) {
       try {
-        const data = await this.vault.decrypt(readFileSync(join(this.dir, name)))
-        const row = record.parse(JSON.parse(data))
-        if (filename(row.id) !== name) throw new Error()
-        items.push(row)
+        const data = await this.files.read(name)
+        if (data !== undefined) items.push(parseDraft(data, name))
       } catch { failed = true }
     }
     return { items, failed }
@@ -45,18 +52,9 @@ export class DraftStore {
     this.changed.set(row.id, version)
     const apply = async () => {
       if (this.changed.get(row.id) !== version) return
-      const path = join(this.dir, filename(row.id))
-      if (!row.text) {
-        if (existsSync(path)) unlinkSync(path)
-        return
-      }
-      if (!await this.vault.available(retry)) throw new Error('키체인을 사용할 수 없습니다.')
-      const bytes = await this.vault.encrypt(JSON.stringify(row))
-      if (this.changed.get(row.id) !== version) return
-      mkdirSync(this.dir, { recursive: true, mode: 0o700 })
-      const tmp = path + '.' + randomUUID()
-      writeFileSync(tmp, bytes, { mode: 0o600, flag: 'wx' })
-      renameSync(tmp, path)
+      const name = filename(row.id)
+      if (!row.text) return this.files.remove(name)
+      await this.files.write(name, JSON.stringify({ ...row, title: redactCredentials(row.title), text: redactCredentials(row.text) }), retry, () => this.changed.get(row.id) === version)
     }
     const result = (this.pending.get(row.id) ?? Promise.resolve()).then(apply, apply).then(() => {
       if (this.changed.get(row.id) === version) this.failed.delete(row.id)

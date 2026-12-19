@@ -22,13 +22,14 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
 })
 
-function setup(def: Partial<AgentDef> = {}) {
+function setup(def: Partial<AgentDef> = {}, confirmAccess?: (message:string, button:string) => Promise<boolean>) {
   const dir = mkdtempSync(join(tmpdir(), 'wwg-acp-'))
   dirs.push(dir)
   const index = createSessionIndex(join(dir, 'agent-sessions.json'))
   const usage = createUsageStore(join(dir, 'usage.json'))
   const events: WwgEvent[] = []
   const manager = new SessionManager({
+    confirmAccess,
     sdk: {} as Sdk,
     compact: () => DEFAULT_COMPACT,
     usage,
@@ -467,4 +468,118 @@ test('이전 ACP 모델 목록을 쓰는 CLI도 세션 내에서 모델을 바�
   expect((await manager.models(view.key)).map(m=>m.value)).toEqual(['a/one','b/two'])
   await manager.setModel(view.key,'b/two')
   expect(view.model).toBe('b/two')
+})
+
+test('ACP 세션 모드가 있는 에이전트는 계획 모드로 바꾸고, 없는 에이전트는 모드를 바꿀 수 없다', async () => {
+  const { dir, manager } = setup({ args: [FAKE, '', 'modes'] })
+  const view = await manager.open(dir, null, 'fake')
+  await vi.waitFor(() => expect(view.sessionId).toBe('fake-1'))
+  expect(view.permissionMode).toBe('default')
+  expect(view.planMode).toBe(true)
+  await manager.setPermissionMode(view.key, 'plan')
+  expect(view.permissionMode).toBe('plan')
+  await manager.setPermissionMode(view.key, 'default')
+  expect(view.permissionMode).toBe('default')
+  const plain = setup()
+  const other = await plain.manager.open(plain.dir, null, 'fake')
+  await vi.waitFor(() => expect(other.sessionId).toBe('fake-1'))
+  expect(other.planMode).toBe(false)
+  await expect(plain.manager.setPermissionMode(other.key, 'plan')).rejects.toThrow('권한 모드는 그 에이전트의 설정에서 바꿉니다')
+})
+
+test('한 번 묻고 버리는 임시 질의는 ACP 세션 목록에 남기지 않는다', async () => {
+  const { dir, manager, index } = setup()
+  const answer = await manager.ask('팀을 구성해줘', { dir, agent: 'fake' })
+  expect(answer).toContain('고치겠습니다.')
+  expect(index.list('fake', dir)).toEqual([])
+})
+
+test('자동 허용 ACP를 검토자로 실행해도 편집 요청을 거절한다', async () => {
+  const { dir, manager } = setup({ approval: 'auto' })
+  const view = await manager.open(dir, null, 'fake', { delegated: true, reviewOnly: true })
+  manager.holdForTeam(view.key, 'team')
+  await manager.send(view.key, '검토', [], false, { id: 'team', stage: 'review', instructions: '읽기 전용' })
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(lines(view).at(-1)).toBe('Edit: 거절됨')
+  expect(view.pending).toHaveLength(0)
+  await manager.releaseTeam('team')
+})
+
+test('실제 ACP 자식 프로세스로 리드 → 독립 구현 2건 → 작업 전후 검토와 테스트 → 리드 보고를 완료한다', async () => {
+  const { Desk } = await import('./desk')
+  const root = mkdtempSync(join(tmpdir(), 'wwg-team-cli-'))
+  dirs.push(root)
+  const index = createSessionIndex(join(root, 'index.json'))
+  const fake = acpSdk({ id: 'fake', name: '팀 테스트', command: process.execPath, args: [FAKE, '', 'team'] }, index)
+  let desk: InstanceType<typeof Desk>
+  const manager = new SessionManager({
+    sdk: {} as Sdk, agents: { fake }, env: { PATH: process.env.PATH ?? '' }, readGit: async () => NO_GIT,
+    emit: e => desk?.observe(e), turnEnded: (key, error) => desk.result(key, error),
+  })
+  managers.push(manager)
+  desk = new Desk({ root, manager, agents: () => ['fake'], folders: () => [root], notify: vi.fn(), emit: vi.fn() })
+  const leader = await manager.open(root, null, 'fake')
+  const role = { ...desk.roles[1], model: 'b/two' }
+  const team = desk.collaborate({ type: 'team', key: leader.key, prompt: '요약 붙이기', limit: 0,
+    build: 'build', review: 'review', test: 'qa', routing: { parallel: 2, heavy: role, front: role, writer: role } })
+  await vi.waitFor(() => expect(['done', 'failed']).toContain(team.status), { timeout: 8000 })
+  expect(team).toMatchObject({ status: 'done', team: { outcome: 'pass' }, answer: '팀 결과 정리 완료' })
+  expect(desk.jobs.filter(j => j.step).map(j => j.step?.stage)).toEqual(['plan', 'build', 'build', 'review', 'test', 'report'])
+  expect(desk.jobs.find(j => j.step?.taskId === 2)?.usedModel).toBe('b/two')
+  expect(new Set(desk.jobs.filter(j => j.step).map(j => j.sessionId)).size).toBe(5)
+  expect(readFileSync(join(root, 'ui.txt'), 'utf8')).toBe('real ui change')
+  expect(leader.teamId).toBeUndefined()
+  expect(desk.active).toBe(0)
+})
+
+test('Codex가 제공하는 권한만 표시하고 확인 후 mode 설정을 보낸 뒤 재연결 시에도 첫 글보다 먼저 적용한다',async()=>{
+  const traceDir = mkdtempSync(join(tmpdir(),'wwg-mode-'))
+  dirs.push(traceDir)
+  const file = join(traceDir,'calls.jsonl')
+  const logs = () => readFileSync(file,'utf8').trim().split('\n').map(s=>JSON.parse(s))
+  const confirm = vi.fn(async()=>true).mockResolvedValueOnce(false)
+  const {manager,dir}=setup({id:'codex',args:[FAKE,file,'codex-modes']},confirm)
+  const view=await manager.open(dir,null,'fake')
+  await vi.waitFor(()=>expect(view.permissionMode).toBe('autoApprove'))
+  expect(view.permissionChoices).toEqual(['readOnly','default','autoApprove','fullAccess'])
+  await manager.setPermissionMode(view.key,'fullAccess')
+  expect(view.permissionMode).toBe('autoApprove')
+  expect(logs().some(c=>c.configId==='mode')).toBe(false)
+  await manager.setPermissionMode(view.key,'fullAccess')
+  expect(view.permissionMode).toBe('fullAccess')
+  expect(logs().at(-1)).toMatchObject({method:'session/set_config_option',configId:'mode',value:'agent-full-access'})
+  manager.agentChanged('fake',false,true)
+  await manager.send(view.key,'사용량')
+  await vi.waitFor(()=>expect(view.state).toBe('idle'))
+  expect(logs().slice(-3).map(c=>c.method)).toEqual(['session/load','session/set_config_option','session/prompt'])
+  expect(logs().at(-2).value).toBe('agent-full-access')
+  for (const mode of ['default','readOnly','autoApprove'] as const) await manager.setPermissionMode(view.key,mode)
+  expect(logs().slice(-3).map(c=>c.value)).toEqual(['workspace-write','read-only','agent'])
+  await expect(manager.setPermissionMode(view.key,'allowAll')).rejects.toThrow()
+  expect(confirm).toHaveBeenCalledTimes(2)
+})
+
+test('일반 ACP의 자동 승인과 모두 승인은 이번 한 번만 허용하고 수동으로 되돌리면 다시 묻는다',async()=>{
+  const confirm = vi.fn(async()=>true)
+  const {manager,dir}=setup({},confirm)
+  const view=await manager.open(dir,null,'fake')
+  await vi.waitFor(()=>expect(view.permissionChoices).toEqual(['default','autoApprove','allowAll']))
+  await expect(manager.setPermissionMode(view.key,'fullAccess')).rejects.toThrow()
+  for(const mode of ['autoApprove','allowAll'] as const) {
+    await manager.setPermissionMode(view.key,mode)
+    await manager.send(view.key,'수정')
+    await vi.waitFor(()=>expect(view.state).toBe('idle'))
+    const tool = lines(view).find(line => line.startsWith('Edit:'))
+    expect(tool).toContain('고름: once')
+    expect(tool).toContain(mode === 'allowAll' ? '모두 승인' : '자동 허용')
+    expect(view.allowRules).toEqual([])
+  }
+  expect(confirm).toHaveBeenCalledOnce()
+  await manager.setPermissionMode(view.key,'default')
+  await manager.send(view.key,'다시 수정')
+  await vi.waitFor(()=>expect(view.pending).toHaveLength(1))
+  await expect(manager.setPermissionMode(view.key,'allowAll')).rejects.toThrow('실행 중')
+  expect(view.permissionMode).toBe('default')
+  manager.answer(view.key,view.pending[0].id,{kind:'deny'})
+  await vi.waitFor(()=>expect(view.state).toBe('idle'))
 })

@@ -209,7 +209,7 @@ test('대화만 바뀌면 목록 계산 기준을 유지하고 행 정보가 바
   s = reducer(s, { type: 'event', event: { type: 'ops', key: 'k1', ops: [{ op: 'add', entry: { kind: 'assistant', id: 'a', text: '답' } }] } })
   s = reducer(s, { type: 'event', event: { type: 'patch', key: 'k1', patch: { streamingText: '', model: 'm', state: 'idle' } } })
   expect(s.rowVersion).toBe(version)
-  for (const patch of [{ title: '변경' }, { agent: 'codex' }, { state: 'running' as const }, { sessionId: 's' },
+  for (const patch of [{ title: '변경' }, { agent: 'codex' }, { state: 'running' as const }, { sessionId: 's' }, { subagent: true },
     { pending: [{ id: 'q', kind: 'question' as const, questions: [] }] }, { worktree: { branch: 'b', path: '/b' } }, { workspace: '/b' }, { dir: '/c' }]) {
     const before = s.rowVersion
     s = reducer(s, { type: 'event', event: { type: 'patch', key: 'k1', patch } })
@@ -468,7 +468,7 @@ test('검색에서 고른 폴더만 열고 고정 세션이나 이미 열린 폴
   expect(revealFolder(closed, [], { dir: '/c', row })).toBe(closed)
 })
 
-test('중지된 Claude의 기록에서 현재 모델의 별칭은 남고 자동 판단 변경은 숨긴다', ({ onTestFinished }) => {
+test('Claude 세션 기록에서 현재 모델의 별칭은 남기고 지원하는 권한 모드를 보여 준다', ({ onTestFinished }) => {
   vi.stubGlobal('localStorage', { getItem: () => null })
   onTestFinished(() => { vi.unstubAllGlobals() })
   const models = [{ value: 'opus[1m]', displayName: 'Opus', supportsAutoMode: true }, { value: 'other', displayName: '다른 모델', supportsAutoMode: false }]
@@ -478,7 +478,7 @@ test('중지된 Claude의 기록에서 현재 모델의 별칭은 남고 자동 
   }))
   expect(html).toContain('value="opus[1m]" selected="">Opus')
   expect(html).not.toContain('다른 모델')
-  expect(html).not.toContain('자동 판단')
+  expect(html).toContain('자동 판단')
 })
 
 test('메인만 보기는 열려 있거나 고정된 하위 세션까지 숨기고 실제 상태와 활동은 유지한다', () => {
@@ -524,14 +524,14 @@ test('원격 대화는 코드와 일반 링크를 표시하면서 외부 이미�
   expect(html).not.toContain('file:///')
 })
 
-test('Claude 중지 시 과거 대화에서는 입력 폼을 비활성화한다', () => {
+test('Claude 세션은 과거 대화에서도 입력 폼을 표시한다', () => {
   const html = renderToStaticMarkup(createElement(Chat, {
     view: view({ agent: 'claude', sessionId: 'old' }), cli: 'Claude', model: '기본 모델', title: '대화', notice: null,
     picker: { clis: [], settings: { hidden: {} }, models: [], onPick: async () => {} }, opening: {},
     findAt: 0, list: true, rail: true, onCloseFind: vi.fn(), onToggleList: vi.fn(), onToggleRail: vi.fn(), onRewind: vi.fn(), onFork: vi.fn(),
   }))
-  expect(html).toContain('읽기 전용')
-  expect(html).not.toContain('class="composer"')
+  expect(html).not.toContain('읽기 전용')
+  expect(html).toContain('class="composer"')
 })
 
 test('새 ACP의 임시 세션 번호가 있어도 첫 전송 전 초안은 새 세션으로 복구할 수 있다', async ({ onTestFinished }) => {

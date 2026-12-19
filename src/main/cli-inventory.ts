@@ -3,13 +3,13 @@ import { access, lstat, readdir, readFile, realpath, stat } from 'node:fs/promis
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { agentCatalog, catalogMatch } from '../shared/agent-catalog'
-import { CLAUDE_PAUSED, pausedModel } from '../shared/types'
 import type { CliCandidate, CliInstallation, ProviderCandidate } from '../shared/cli'
 import type { AgentDef } from './agents'
+import { updateCommandText } from './cli-installer'
 
 export type ScanRoots = { home: string; prefixes: string[] }
 export const defaultRoots = (): ScanRoots => ({ home: homedir(), prefixes: ['/opt/homebrew', '/usr/local'] })
-export type Installer = { kind: 'npm' | 'brew' | 'codex' | 'agy' | 'hermes' | 'muse'; file: string; target: string; prefix: string; fingerprint: string }
+export type Installer = { kind: 'npm' | 'brew' | 'cask' | 'claude' | 'codex' | 'agy' | 'hermes' | 'muse' | 'opencode'; file: string; target: string; prefix: string; fingerprint: string }
 export type Examined = { info: CliInstallation; installer?: Installer; actual?: string }
 type Executable = { path: string; actual: string; fingerprint: string }
 const catalog: [string, string, ...string[]][] = [
@@ -17,7 +17,8 @@ const catalog: [string, string, ...string[]][] = [
   ['codex-acp', 'Codex ACP'], ['hermes-acp', 'Hermes ACP'],
 ]
 const npmOwners: Record<string,string[]> = {
-  codex: ['@openai/codex'], dsh: ['@deepseek-ai/dsh'], opencode: ['opencode-ai'],
+  claude: ['@anthropic-ai/claude-code'],
+  codex: ['@openai/codex'], dsh: ['@deepseek-ai/dsh'], opencode: ['opencode-ai', '@opencode/cli'],
   gemini: ['@google/gemini-cli'], copilot: ['@github/copilot'], 'pi-acp': ['pi-acp'], omp: ['@oh-my-pi/pi-coding-agent'],
   'codex-acp': ['@agentclientprotocol/codex-acp', '@zed-industries/codex-acp'],
 }
@@ -26,7 +27,9 @@ const formulas: Record<string,string[]> = {
   copilot: ['copilot', 'copilot-cli'], goose: ['goose'], kimi: ['kimi-cli'], 'kiro-cli': ['kiro-cli'],
   'codex-acp': ['codex-acp'], hermes: ['hermes-agent'], codex: ['codex'],
 }
-const safeName = (s: string) => /^[a-zA-Z0-9][a-zA-Z0-9+_.-]{0,79}$/.test(s) && !pausedModel(s)
+const casks: Record<string,string[]> = { claude: ['claude-code', 'claude-code@latest'], codex: ['codex'], copilot: ['copilot-cli'] }
+const taps: Record<string,string> = { 'opencode-v2': 'anomalyco/tap', opencode: 'anomalyco/tap', omp: 'can1357/tap' }
+const safeName = (s: string) => /^[a-zA-Z0-9][a-zA-Z0-9+_.-]{0,79}$/.test(s)
 const safePath = (s: string) => isAbsolute(s) && !/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(s)
 
 async function executable(path: string): Promise<Executable | undefined> {
@@ -56,14 +59,21 @@ const beneath = (file: string, root: string) => file.startsWith(root + sep)
 const unique = <T>(list: T[]) => [...new Set(list)]
 const bin = (prefix: string) => join(prefix, 'bin')
 
+export function cliDirectories(path: string, roots: ScanRoots = defaultRoots()) {
+  const dirs = unique(path.split(delimiter).filter(safePath).map(normalize))
+  const searchDirs = unique([...dirs, ...roots.prefixes.map(bin),
+    ...['.local','.npm-global','.bun','.opencode'].map(dir => bin(join(roots.home, dir)))])
+  return { dirs, searchDirs }
+}
+
 export class CliScanner {
   private readonly dirs: string[]
   private readonly searchDirs: string[]
   private readonly cache = new Map<string, Promise<Executable | undefined>>()
   constructor(path: string, private roots: ScanRoots = defaultRoots()) {
-    this.dirs = unique(path.split(delimiter).filter(safePath).map(normalize))
-    this.searchDirs = unique([...this.dirs, ...roots.prefixes.map(bin),
-      ...['.local','.npm-global','.bun','.opencode'].map(dir => bin(join(roots.home, dir)))])
+    const { dirs, searchDirs } = cliDirectories(path, roots)
+    this.dirs = dirs
+    this.searchDirs = searchDirs
   }
   private find(command: string, extra = false) {
     const key = (extra ? '+' : '') + command
@@ -73,7 +83,7 @@ export class CliScanner {
   private async lookup(command: string, extra: boolean) {
     if (isAbsolute(command)) return executable(command)
     if (!safeName(command)) return
-    for (const dir of (extra ? this.searchDirs : this.dirs)) {
+    for (const dir of (extra || command === 'claude' ? this.searchDirs : this.dirs)) {
       const found = await executable(join(dir, command))
       if (found) return found
     }
@@ -82,7 +92,7 @@ export class CliScanner {
   async alternative(def: AgentDef) {
     if (isAbsolute(def.command) || await this.find(def.command)) return
     const file = await this.find(def.command,true)
-    return file && file.path.length <= 200 && !pausedModel(file.actual) ? file : undefined
+    return file && file.path.length <= 200 ? file : undefined
   }
 
   // WWG의 Codex 프리셋은 별도 버전의 ACP 어댑터를 쓴다. npx 자체를 관리 대상으로 삼지 않는다.
@@ -96,10 +106,15 @@ export class CliScanner {
     const base: CliInstallation = { id: def.id, path: file?.path ?? null, source: '직접 관리', busy: false, update: false, uninstall: false }
     if (!file) return { info: { ...base, note: bridge ? 'Codex 본체를 찾지 못했습니다. npx 어댑터는 별도로 관리합니다.' : '실행 파일을 찾지 못했습니다.' } }
     const info = (installer: Installer, version?: string): Examined => {
-      const managed = installer.kind === 'npm' || installer.kind === 'brew'
-      const source = installer.kind === 'npm' ? 'npm' : installer.kind === 'brew' ? 'Homebrew' : '자체 업데이트'
-      return { installer, actual: file.actual, info: { ...base, source, version, package: managed ? installer.target : undefined,
-        update: true, uninstall: managed, ...(!managed && {trash: installer.kind === 'codex' ? 'link' as const : 'file' as const}), note: bridge ? 'Codex 본체만 관리합니다. WWG의 ACP 어댑터는 유지됩니다.' : undefined } }
+      const { kind, target } = installer
+      const source = kind === 'npm' ? 'npm' : kind === 'brew' || kind === 'cask' ? 'Homebrew' : '자체 업데이트'
+      const managed = source !== '자체 업데이트'
+      const trash = kind === 'codex' ? 'link' : ['agy','hermes','muse'].includes(kind) ? 'file' : undefined
+      return { installer, actual: file.actual, info: { ...base, source, version, package: managed ? target : undefined,
+        update: true, updateCommand: updateCommandText(installer), uninstall: managed, trash,
+        note: bridge ? 'Codex 본체만 관리합니다. WWG의 ACP 어댑터는 유지됩니다.'
+          : kind === 'hermes' ? 'Hermes는 업데이트 전에 백업하고 설정 마이그레이션과 로컬 변경 복구를 자동 승인합니다. 게이트웨이는 재시작하지 않습니다.'
+          : kind === 'npm' ? '최신 버전을 먼저 조회한 뒤 새 버전이 있을 때만 해당 버전을 지정해 설치합니다.' : undefined } }
     }
     const name = basename(file.path)
     if (catalogMatch(def)?.runner?.command === name) {
@@ -108,12 +123,23 @@ export class CliScanner {
     const prefix = dirname(dirname(file.path))
     const { home, prefixes } = this.roots
     if (safeName(name) && dirname(file.path) === bin(prefix)) {
-      const brewDir = join(prefix, 'Cellar')
-      if (prefixes.includes(prefix) && beneath(file.actual, brewDir)) {
-        const [formula, version] = file.actual.slice(brewDir.length + 1).split(sep)
+      const cask = beneath(file.actual, join(prefix, 'Caskroom'))
+      const brewDir = join(prefix, cask ? 'Caskroom' : 'Cellar')
+      const packages = cask ? casks : formulas
+      if (prefixes.includes(prefix) && beneath(file.actual, brewDir) && Object.hasOwn(packages, name)) {
+        const [pkg, version] = file.actual.slice(brewDir.length + 1).split(sep)
         const brew = await this.find(join(bin(prefix), 'brew'))
-        if (brew && beneath(brew.actual, prefix) && Object.hasOwn(formulas, name) && formulas[name].includes(formula) && cleanVersion(version)) {
-          return info({ kind: 'brew', file: brew.path, target: formula, prefix, fingerprint: file.fingerprint + brew.fingerprint }, version)
+        if (brew && beneath(brew.actual, prefix) && packages[name].includes(pkg) && cleanVersion(version)) {
+          let target = pkg
+          if (!cask && Object.hasOwn(taps, pkg)) {
+            const receipt = await metadata(join(brewDir, pkg, version, 'INSTALL_RECEIPT.json'))
+            const tap = receipt?.source?.tap
+            if (tap === taps[pkg]) target = taps[pkg] + '/' + pkg
+            else if (tap && tap !== 'homebrew/core') {
+              return { actual: file.actual, info: { ...base, version, note: '다른 Homebrew 저장소에서 설치한 패키지입니다. 설치한 저장소에서 직접 관리하세요.' } }
+            }
+          }
+          return info({ kind: cask ? 'cask' : 'brew', file: brew.path, target, prefix, fingerprint: file.fingerprint + brew.fingerprint }, version)
         }
       }
       // 전역 링크, 패키지 이름, bin 항목과 실제 파일이 모두 일치하는 경우만 허용한다.
@@ -135,9 +161,13 @@ export class CliScanner {
           }
         }
       }
+      const self = (kind: 'claude' | 'codex' | 'agy' | 'muse' | 'hermes' | 'opencode', version?: string, extra = '') =>
+        info({ kind, file: file.path, target: name, prefix, fingerprint: file.fingerprint + extra }, version)
+      if (prefix === join(home, '.opencode') && name === 'opencode' && file.path === file.actual) return self('opencode')
       if (prefix === join(home, '.local')) {
-        const self = (kind: 'codex' | 'agy' | 'muse' | 'hermes', version?: string) =>
-          info({ kind, file: file.path, target: name, prefix, fingerprint: file.fingerprint }, version)
+        if (name === 'claude' && dirname(file.actual) === join(home, '.local/share/claude/versions') && cleanVersion(basename(file.actual))) {
+          return self('claude', basename(file.actual))
+        }
         if (name === 'codex' && beneath(file.actual, join(home, '.codex/packages/standalone/releases')) &&
             (await lstat(file.path).catch(()=>null))?.isSymbolicLink() && (await realpath(dirname(file.path)).catch(()=>'')) === dirname(file.path)) {
           const root = dirname(dirname(file.actual))
@@ -150,7 +180,11 @@ export class CliScanner {
           if (name === 'hermes' && (await smallFile(file.path)).includes('exec "' + join(home,'.hermes/hermes-agent/venv/bin/python') + '" "' + join(home,'.hermes/hermes-agent/hermes') + '" "$@"')) return self('hermes')
           if (name === 'muse') {
             const body = await smallFile(file.path)
-            if (body.includes('MUSE_LAUNCHER_INSTALL:-0') && body.includes('update_binary "$dir"') && body.includes('muse-stable')) return self('muse')
+            if (body.includes('MUSE_LAUNCHER_INSTALL:-0') && body.includes('update_binary "$dir"') && body.includes('muse-stable')) {
+              const version = (await smallFile(join(bin(prefix), '.muse-version'))).trim()
+              const binary = cleanVersion(version) && await executable(join(bin(prefix), 'muse-bin-' + version))
+              return binary ? self('muse', version, binary.fingerprint) : self('muse')
+            }
           }
         }
       }
@@ -162,12 +196,11 @@ export class CliScanner {
   async providers(defs: AgentDef[], hidden: Set<string>): Promise<ProviderCandidate[]> {
     return Promise.all(agentCatalog.map(async spec => {
       const base = { catalogId:spec.id, name:spec.name, command:spec.command, args:spec.args }
-      if (spec.id === 'claude' && CLAUDE_PAUSED) return { ...base, path:null, paused:true }
       const saved = defs.find(d => d.id === spec.id) ?? defs.find(d => catalogMatch(d)?.id === spec.id)
       const command = saved?.command ?? spec.command
       const active = await this.find(command)
       const local = active ?? await this.find(command,true)
-      const safe = (file?: Executable) => file && file.path.length <= 200 && !pausedModel(file.actual) ? file.path : null
+      const safe = (file?: Executable) => file && file.path.length <= 200 ? file.path : null
       const path = saved && this.bridge(saved) && !await this.find('codex',true) ? null : safe(local)
       if (saved) {
         const restore = hidden.has(saved.id)
@@ -221,7 +254,7 @@ export class CliScanner {
     for (const name of extra) if (!names.has(name)) names.set(name,{ name, args: [] })
     await Promise.all(Array.from(names, async ([command, item]) => {
       const file = await this.find(command, true)
-      if (!file || file.path.length > 200 || pausedModel(file.actual)) return
+      if (!file || file.path.length > 200) return
       if (command === 'hermes-acp' && list.some(c => c.registered === 'hermes' && c.path)) return
       add({ ...item, command: file.path, path: file.path, manual: extra.has(command) && !catalog.some(c => c[0] === command) }, file.actual)
     }))

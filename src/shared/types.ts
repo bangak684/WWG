@@ -12,7 +12,7 @@ import type { SubagentSettings } from './subagents'
 import type { Usage, UsageReport } from './usage'
 
 export type SessionState = 'running' | 'requires_action' | 'idle' | 'error'
-export type PermissionModeChoice = 'default' | 'acceptEdits' | 'plan' | 'auto'
+export type PermissionModeChoice = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'autoApprove' | 'readOnly' | 'fullAccess' | 'allowAll'
 
 export type Entry =
   | { kind: 'user'; id: string; text: string; images?: number; previews?: string[] } // images: 함께 보낸 이미지 장수
@@ -49,15 +49,13 @@ export type RequestAnswer =
 export type AllowRule = { id: string; agent: string; dir: string; toolName: string; ruleContent: string | null; createdAt: number }
 
 export const CLAUDE = 'claude'
-// 구독을 다시 쓸 때까지 기록은 보존하고 새 실행만 중지한다.
-export const CLAUDE_PAUSED = true
-export const pausedModel = (name: string) => /(?:^|[^a-z])(?:claude|anthropic)(?:[^a-z]|$)/i.test(name)
-export const PAUSED_MESSAGE = 'Claude 사용을 중지했습니다. 기존 대화는 읽기 전용입니다.'
 export type AgentChoice = { id: string; name: string; subagent?: boolean }
 // dir은 세션이 도는 폴더다. 워크트리 세션은 워크트리 안의 폴더이고, 목록에서는 원래 작업공간 아래에 묶인다
 export type WorktreeRef = { path: string; branch: string }
-export type SessionMeta = { subagent?: boolean; sessionId: string; dir: string; title: string; lastModified: number; agent: string; worktree?: WorktreeRef }
+export type SessionMeta = { subagent?: boolean; parent?: string; sessionId: string; dir: string; title: string; lastModified: number; agent: string; worktree?: WorktreeRef }
 export type OpenOptions = { worktree?: boolean; worktreeOf?: string } // 새 워크트리를 만들거나 지정한 세션의 워크트리를 이어 쓴다
+// 하위 에이전트 세션을 부모 세션의 작업으로 새로 연다. 부모가 돌고 있지 않으면 그 대화가 이어지지 않는다
+export type SubagentOpen = { parent: string; title: string; agent: string; task: string }
 
 // 예약 실행. 시각은 이 Mac의 지역 시간으로 계산한다
 export type Repeat = { kind: 'once'; at: number } | { kind: 'daily'; time: string } | { kind: 'interval'; minutes: number }
@@ -75,7 +73,9 @@ export type LibraryItem = {
   source: string // 설치할 때 고른 폴더
 }
 export type EffortChoice = { value: string; displayName: string }
-export type ModelChoice = { value: string; displayName: string; supportsAutoMode: boolean; resolvedModel?: string; effortChoices?: EffortChoice[] }
+export type ModelChoice = { value: string; displayName: string; supportsAutoMode: boolean; resolvedModel?: string; effortChoices?: EffortChoice[]; supportsFastMode?: boolean }
+// 하위 에이전트 세션 하나. 부모 세션의 작업으로 실행 중이거나 이미 끝났다
+export type SubagentRun = { key: string; sessionId: string | null; title: string; agent: string; state: SessionState; startedAt: number; endedAt?: number }
 
 export type FollowupAction = 'retry' | 'pause' | 'resume' | 'now' | 'remove' | 'edit'
 export type QueuedMessage = { backup?: 'saving' | 'saved' | 'failed'; id: string; preview: string; images: number; effort: string | null }
@@ -89,6 +89,8 @@ export type SessionView = {
   teamResult?: { status: 'done' | 'failed' | 'canceled'; text: string }
   imageInput?: boolean // ACP 초기화 전에는 미정. false면 메시지에 임시 파일 경로를 붙인다.
   subagent?: boolean
+  parentKey?: string // 하위 에이전트 세션을 띄운 부모 세션
+  subagents?: SubagentRun[] // 이 세션이 띄운 하위 에이전트 세션. 실행 중이면 state가 running·requires_action이다
   key: string // 이 앱 실행 동안의 식별자. 지난 세션은 sessionId, 새 세션은 `new:<uuid>`
   sessionId: string | null
   agent: string // CLAUDE 또는 ACP 에이전트의 id
@@ -108,6 +110,9 @@ export type SessionView = {
   effort: string | null
   effortChoices: EffortChoice[]
   permissionMode: string | null // null이면 설정의 기본 모드
+  permissionChoices?: PermissionModeChoice[] // 현재 연결에서 선택할 수 있는 권한
+  planMode?: boolean // ACP 에이전트가 계획 모드를 지원하는지
+  fastMode?: boolean // Claude Code 패스트 모드. 모델이 지원할 때만 쓴다
   contextPercent: number | null
   contextTokens?: { used: number; limit: number | null } | null // 누적 사용량이나 자동 압축 기준과 구분
   contextReport?: { turn?: string; at: number } | null
@@ -133,16 +138,27 @@ export type StoredDraft = {
   id: string; kind: 'session' | 'chat' | 'batch' | 'queued'; effort?: string | null; images?: number; text: string; title: string
   at: number; dir: string; agent: string; session: string | null
 }
-export type CoralState = { omp: boolean; connected: boolean; saved: boolean; models: string[]; error: string }
+export type CoralInput = string | null | { source: 'omp' | 'dsh' | 'legacy' }
+export type CoralState = { legacy: boolean; omp: boolean; connected: boolean; saved: boolean; models: string[]; error: string }
 export interface WwgApi {
+  appUpdate(): Promise<import('./app-update').AppUpdate>
+  checkAppUpdate(): Promise<void>
+  downloadAppUpdate(): Promise<void>
+  restartForUpdate(): Promise<void>
+  onAppUpdate(cb: (state: import('./app-update').AppUpdate) => void): () => void
+  storageState(): Promise<import('./storage').StorageState>
+  changeStorage(group: import('./storage').RecordGroup, action: import('./storage').StorageAction): Promise<import('./storage').Transfer | undefined>
+  migrateProviderKey(id: string): Promise<ProviderState>
   savedDrafts(): Promise<{items: StoredDraft[]; failed: boolean}>
   writeDraft(input: StoredDraft, retry?: boolean): Promise<void>
   imageConnection(): Promise<import('./image-generation').ImageStatus>
   desk(action: import('./desk').DeskAction): Promise<import('./desk').DeskSnapshot>
+  teamPlan(input: import('./desk').TeamPlanInput): Promise<import('./desk').TeamPlan>
   deskPicture(jobId: string, fileId: string): Promise<string>
   deskFiles(): Promise<import('./desk').DeskFile[]>
   onDesk(cb: (active: number) => void): () => void
   revealLink(key: string, ref: string): Promise<import('./links').RevealResult>
+  importPicture(input: string | Uint8Array, mode: 'view' | 'attach' | 'file'): Promise<import('./image-import').ImageImport>
   picture(key: string, ref: string, manual?: boolean | 'thumbnail'): Promise<import('./pictures').PreviewReply>
   awakeMode(): Promise<import('./multi').SleepMode>
   onAwake(cb: (mode: import('./multi').SleepMode) => void): () => void
@@ -163,6 +179,7 @@ export interface WwgApi {
   removeAgent(id: string): Promise<void>
   agents(): Promise<AgentChoice[]> // 첫 항목이 Claude
   open(dir: string, sessionId: string | null, agent?: string, options?: OpenOptions): Promise<SessionView> // agent와 options는 새 세션에만 쓴다
+  openSubagent(input: SubagentOpen): Promise<SessionView>
   stageImage(bytes: Uint8Array): Promise<string>
   discardImages(ids: string[]): Promise<void>
   followup(key: string, id: string, action: FollowupAction): Promise<{ text: string; effort: string | null } | null>
@@ -175,8 +192,9 @@ export interface WwgApi {
   setModel(key: string, model: string): Promise<void>
   setEffort(key: string, effort: string | null): Promise<void>
   setPermissionMode(key: string, mode: PermissionModeChoice): Promise<void>
+  setFastMode(key: string, enabled: boolean): Promise<void>
   providers(): Promise<ProviderState>
-  saveProvider(input: ProviderInput): Promise<ProviderState> // 키는 메인 프로세스가 암호화해 두고 다시 내주지 않는다
+  saveProvider(input: ProviderInput): Promise<ProviderState> // 키는 연결한 하네스에 저장하고 다시 내주지 않는다
   removeProvider(id: string): Promise<ProviderState>
   setFolderProvider(dir: string, id: string): Promise<ProviderState> // 그 폴더에서 새로 여는 Claude 세션의 기본값
   setProvider(key: string, id: string): Promise<void> // 쉬고 있는 Claude 세션의 프로바이더를 바꾼다
@@ -212,7 +230,7 @@ export interface WwgApi {
   installLibrary(): Promise<LibraryItem[] | null> // 폴더 선택 창. 취소하면 null
   removeLibrary(name: string): Promise<LibraryItem[]>
   coralState(): Promise<CoralState>
-  coralConnect(key: string | null | { source: 'omp' }): Promise<CoralState>
+  coralConnect(key: CoralInput): Promise<CoralState>
   quotaEnabled(id: string, enabled: boolean): Promise<void>
   limits(force?: boolean): Promise<CliLimits[]> // CLI별 구독 한도가 얼마나 남았는지. force면 새로 읽는다
   usage(): Promise<UsageReport> // 폴더별, 프로바이더별 오늘과 이번 달 합계

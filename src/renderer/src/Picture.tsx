@@ -1,10 +1,12 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { IMAGE_LIMIT } from '../../shared/attachments'
+import { imageMessage } from '../../shared/image-import'
 import type { PreviewReply } from '../../shared/pictures'
 import { startPictureDrag, endPictureDrag, type ResultRef } from './imageDrop'
 import { Glyph } from './Mark'
 import { pictureSource, type Source } from './pictureSource'
+import { useBackdropClose } from './useBackdropClose'
 
 export const PictureSession = createContext('')
 const messages = {
@@ -19,6 +21,7 @@ type Size = { width: number; height: number }
 
 function Viewer({ src, label, size, close }: { src: string; label: string; size: Size; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const backdrop = useBackdropClose()
   const canvas = useRef<HTMLDivElement>(null)
   const [zoom, setZoom] = useState<number | null>(null)
   const [fit, setFit] = useState(1)
@@ -38,7 +41,7 @@ function Viewer({ src, label, size, close }: { src: string; label: string; size:
   return createPortal(
     <dialog className="picture-view" aria-label="이미지 크게 보기" ref={dialog}
       onClose={(e) => { e.stopPropagation(); close() }}
-      onClick={(e) => { if (e.target === e.currentTarget) dialog.current?.close() }}
+      {...backdrop}
       onKeyDown={(e) => {
         if (e.metaKey || e.ctrlKey || e.altKey) return
         if (e.key === '+' || e.key === '=') step(1.25)
@@ -120,14 +123,22 @@ function Preview({ source, session, alt, result }: { source: Source; session: st
     if (!original) { setViewer(src); return }
     setOpening(true)
     try { setViewer(await original()) }
-    catch { setError('원본을 불러오지 못했습니다. 파일 위치를 확인한 뒤 다시 시도하세요.') }
+    catch (err) { setError(err instanceof Error ? err.message : '원본을 불러오지 못했습니다. 다시 시도하세요.') }
     finally { setOpening(false) }
   }
-  const retry = () => {
+  const retry = async () => {
+    if (opening) return
     setSize(null)
     setError('')
-    setResponse(remote ? { data: ref } : null)
-    setAttempt((n) => n + 1)
+    setResponse(null)
+    if (!remote) { setAttempt((n) => n + 1); return }
+    setOpening(true)
+    try {
+      const result = await window.wwg.importPicture(ref, 'view')
+      if ('data' in result) setResponse(result)
+      else if (result.problem !== 'cancelled') setError(imageMessage(result.problem))
+    } catch { setError(imageMessage('imageNetwork')) }
+    finally { setOpening(false) }
   }
   if (remote && ref.startsWith('http:')) return <a href={ref} target="_blank" rel="noreferrer">{label}</a>
   return <span className="picture" ref={box} style={!problem && height.current && (!src || !size) ? { minHeight: height.current } : undefined}>
@@ -145,14 +156,16 @@ function Preview({ source, session, alt, result }: { source: Source; session: st
           <Glyph name="expand" size={15} />
         </span>
       </button>
+      {remote && <a className="picture-origin" href={ref} target="_blank" rel="noreferrer">브라우저에서 원본 열기</a>}
       {error && <span className="picture-info" role="alert">{error}</span>}
       {viewer && size && <Viewer src={viewer} label={label} size={size} close={() => setViewer('')} />}
     </> : <span className="picture-info">
       <Glyph name="photo" />
       {remote ? <a href={ref} target="_blank" rel="noreferrer">{label}</a> : <strong title={ref}>{label}</strong>}
-      <span>{problem ? messages[problem] : remote ? source.host : '이미지 불러오는 중…'}</span>
+      <span role={error ? 'alert' : 'status'}>{error || (problem ? messages[problem] : remote ? opening ? '이미지 다운로드 중…' : source.host : '이미지 불러오는 중…')}</span>
       {(remote || problem === 'outside' || problem === 'missing') &&
-        <button className="button" onClick={retry}>{problem && problem !== 'outside' ? '다시 시도' : '이미지 보기'}</button>}
+        <button type="button" className="button" disabled={opening} onClick={() => void retry()}>{error || (problem && problem !== 'outside') ? '다시 시도' : '이미지 보기'}</button>}
+      {remote && (error || problem) && <a href={ref} target="_blank" rel="noreferrer">브라우저에서 열기</a>}
     </span>}
   </span>
 }

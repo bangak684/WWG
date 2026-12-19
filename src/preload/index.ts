@@ -16,10 +16,23 @@ function initialLook() {
 
 // 화면에는 이 메서드들만 내준다. ipcRenderer 자체는 내주지 않는다.
 const api: WwgApi = {
+  appUpdate: call('appUpdate'),
+  checkAppUpdate: call('checkAppUpdate'),
+  downloadAppUpdate: call('downloadAppUpdate'),
+  restartForUpdate: call('restartForUpdate'),
+  onAppUpdate: (cb) => {
+    const listener = (_event: unknown, state: import('../shared/app-update').AppUpdate) => cb(state)
+    ipcRenderer.on('wwg:appUpdateChanged', listener)
+    return () => { ipcRenderer.removeListener('wwg:appUpdateChanged', listener) }
+  },
+  storageState: call('storageState'),
+  changeStorage: call('changeStorage'),
+  migrateProviderKey: call('migrateProviderKey'),
   savedDrafts: call('savedDrafts'),
   writeDraft: call('writeDraft'),
   imageConnection: call('imageConnection'),
   desk: call('desk'),
+  teamPlan: call('teamPlan'),
   deskPicture: call('deskPicture'),
   deskFiles: call('deskFiles'),
   onDesk: (cb) => {
@@ -28,6 +41,7 @@ const api: WwgApi = {
     return () => { ipcRenderer.removeListener('wwg:deskChanged', listener) }
   },
   picture: call('picture'),
+  importPicture: call('importPicture'),
   revealLink: call('revealLink'),
   awakeMode: call('awakeMode'),
   onAwake: (cb) => {
@@ -52,6 +66,7 @@ const api: WwgApi = {
   setAgentEnabled: call('setAgentEnabled'),
   removeAgent: call('removeAgent'),
   open: call('open'),
+  openSubagent: call('openSubagent'),
   stageImage: call('stageImage'),
   discardImages: call('discardImages'),
   send: call('send'),
@@ -64,6 +79,7 @@ const api: WwgApi = {
   setModel: call('setModel'),
   setEffort: call('setEffort'),
   setPermissionMode: call('setPermissionMode'),
+  setFastMode: call('setFastMode'),
   providers: call('providers'),
   saveProvider: call('saveProvider'),
   removeProvider: call('removeProvider'),

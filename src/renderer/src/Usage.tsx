@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { inTime, type CliLimits } from '../../shared/limits'
-import type { AgentChoice, CoralState } from '../../shared/types'
+import type { AgentChoice, CoralInput, CoralState } from '../../shared/types'
 import { estimate, formatCost, totalOf, type Usage, type UsageReport } from '../../shared/usage'
 import { errorText } from './chatLogic'
 
@@ -10,7 +10,7 @@ export function CoralSettings() {
   const [busy, working] = useState(false)
   const [error, fail] = useState('')
   useEffect(() => { window.wwg.coralState().then(set, e => fail(errorText(e))) }, [])
-  async function connect(input: string | null | { source: 'omp' }) {
+  async function connect(input: CoralInput) {
     working(true)
     fail('')
     if (field.current) field.current.value = ''
@@ -19,17 +19,21 @@ export function CoralSettings() {
     finally { working(false) }
   }
   return <section className="coral-settings">
-    <div className="limits-head"><h2>CoralBricks</h2><span>{state?.connected ? (state.omp ? 'OMP 연결 · 모델 ' : '연결됨 · 모델 ') + state.models.length + '개' : '월 $9.99 구독'}</span></div>
+    <div className="limits-head"><h2>CoralBricks</h2><span>{state?.connected ? (state.omp ? 'OMP 연결 · 모델 ' : 'DeepSeek Harness 연결 · 모델 ') + state.models.length + '개' : '월 $9.99 구독'}</span></div>
     <p className="none">OpenCode와 DeepSeek Harness에서 키 하나를 공유합니다. 두 CLI의 요청은 한 번에 하나씩 처리합니다.</p>
     {state?.connected && <p className="none">{state.models.join(' · ')}<br/>새 대화에서 모델 선택을 열고 CoralBricks를 검색하세요.</p>}
-    <button type="button" className="button button-small" disabled={busy} onClick={() => void connect({ source: 'omp' })}>{state?.omp ? 'OMP에서 다시 읽기' : 'OMP 구독 키로 연결'}</button>
+    <div className="coral-actions">
+      {state?.legacy && <button type="button" className="button button-small" disabled={busy} onClick={() => void connect({ source: 'legacy' })}>이전 키를 DeepSeek Harness로 옮기기</button>}
+      <button type="button" className="button button-small" disabled={busy} onClick={() => void connect({ source: 'dsh' })}>DeepSeek Harness 키로 연결</button>
+      <button type="button" className="button button-small" disabled={busy} onClick={() => void connect({ source: 'omp' })}>{state?.omp ? 'OMP에서 다시 읽기' : 'OMP 구독 키로 연결'}</button>
+    </div>
     <form className="form coral-form" onSubmit={e => { e.preventDefault(); void connect(field.current?.value ?? '') }}>
       <input ref={field} type="password" required autoComplete="off" spellCheck={false} disabled={busy}
         aria-label="CoralBricks 구독 전용 키" placeholder={state?.saved ? '새 구독 키로 교체' : '구독 전용 키 입력'} />
-      <button className="button button-small" disabled={busy}>{busy ? '확인 중…' : state?.saved ? '키 교체' : '확인 후 저장'}</button>
-      {state?.saved && <button type="button" className="button button-small" disabled={busy} onClick={() => void connect(null)}>{state.omp ? '연결 해제' : '키 삭제'}</button>}
+      <button className="button button-small" disabled={busy}>{busy ? '확인 중…' : '확인 후 하네스에 저장'}</button>
+      {state?.saved && <button type="button" className="button button-small" disabled={busy} onClick={() => void connect(null)}>{state.legacy ? '이전 키 삭제' : '연결 해제'}</button>}
     </form>
-    <p className="none">OMP 연결은 원본 키를 복사하지 않습니다. 직접 입력한 키는 이 Mac에 암호화해 저장합니다. 요금제는 자동으로 구분할 수 없으니 구독 키만 사용하세요.</p>
+    <p className="none">구독 전용 키만 입력하세요. DeepSeek Harness의 .credentials.yaml에 평문으로 저장합니다. 연결을 해제해도 하네스와 OMP의 원본 키는 유지됩니다.</p>
     {(error || state?.error) && <p className="notice" role="alert">{error || state?.error}</p>}
   </section>
 }

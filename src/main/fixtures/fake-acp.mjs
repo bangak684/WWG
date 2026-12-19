@@ -12,7 +12,12 @@ let cost = 0
 const model = { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'a/one', options: [{ value: 'a/one', name: 'a/One' }, { value: 'b/two', name: 'b/Two' }] }
 
 const effort = { id: 'reasoning_effort', category: 'thought_level', type: 'select', currentValue: 'xhigh', options: [{ value: 'xhigh', name: 'Extra High' }, { value: 'deep', name: 'Deep' }] }
-const configOptions = () => process.argv[3] === 'effort' && model.currentValue === 'a/one' ? [model, effort] : [model]
+const codexMode = { id:'mode', category:'mode', type:'select', currentValue:'agent',
+  options:[{ group:'sandbox-modes', options:['read-only','workspace-write','agent','agent-full-access'].map(value => ({ value, name:value })) }] }
+const configOptions = () => process.argv[3] === 'codex-modes' ? [model, codexMode] : process.argv[3] === 'effort' && model.currentValue === 'a/one' ? [model, effort] : [model]
+// 세션 모드(계획 모드 등)를 알리는 에이전트의 모양
+const modes = { currentModeId: 'default', availableModes: [{ id: 'default', name: '기본' }, { id: 'plan', name: '계획' }] }
+const modeResult = () => process.argv[3] === 'modes' ? { modes } : {}
 
 const ask = (method, params) =>
   new Promise((resolve) => {
@@ -41,6 +46,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       if (process.argv[3] === 'both') return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } } })
       return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
     case 'session/new':
+      if (process.argv[3] === 'team') return send({ id: msg.id, result: { sessionId: 'worker-' + process.pid, configOptions: configOptions() } })
       if (process.argv[3] === 'legacy-models') return send({ id:msg.id,result:{sessionId:'fake-1',models:{
         currentModelId:'a/one',availableModels:model.options.map(o=>({ modelId:o.value, name:o.name })),
       }}})
@@ -53,18 +59,24 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       }
       if (process.argv[3] === 'empty') return send({ id: msg.id, result: { sessionId: 'fake-1' } })
       if (process.argv[3] === 'login') return send({ id: msg.id, error: { code: -32000, message: 'Authentication required' } })
-      return send({ id: msg.id, result: { sessionId: 'fake-1', configOptions: configOptions() } })
+      return send({ id: msg.id, result: { sessionId: 'fake-1', configOptions: configOptions(), ...modeResult() } })
+    case 'session/set_mode':
+      if (process.argv[3] !== 'modes' || !modes.availableModes.some((m) => m.id === p.modeId)) return send({ id: msg.id, error: { code: -32602, message: '모르는 모드' } })
+      modes.currentModeId = p.modeId
+      update(p.sessionId, { sessionUpdate: 'current_mode_update', currentModeId: p.modeId })
+      return send({ id: msg.id, result: {} })
     case 'session/set_model':
       if (process.argv[3] !== 'legacy-models' || p.modelId !== 'b/two') return send({id:msg.id,error:{code:-32602,message:'모델 오류'}})
       return send({id:msg.id,result:{}})
     case 'session/set_config_option':
       const option = configOptions().find((o) => o.id === p.configId)
-      if (!option?.options.some((o) => o.value === p.value)) return send({ id: msg.id, error: { code: -32602, message: '모르는 모델' } })
+      if (!option?.options.flatMap(o=>o.options ?? [o]).some((o) => o.value === p.value)) return send({ id: msg.id, error: { code: -32602, message: '모르는 모델' } })
       option.currentValue = p.value
       return send({ id: msg.id, result: { configOptions: configOptions() } })
     case 'session/resume':
       return send({ id: msg.id, result: { configOptions: [{ ...model, options: [{ group: 'test', options: model.options }] }, effort] } })
     case 'session/load':
+      if (process.argv[3] === 'codex-modes') return send({id:msg.id,result:{configOptions:configOptions()}})
       update(p.sessionId, { sessionUpdate: 'user_message_chunk', content: text('지난 질문') })
       if (process.argv[3] === 'replay-images') {
         // codex-acp 2.15.0이 session/load에서 보내는 이미지 한 장당 하나의 텍스트 블록.
@@ -79,6 +91,28 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       return send({ id: msg.id, result: process.argv[3] === 'effort' ? { configOptions: configOptions() } : null })
     case 'session/prompt': {
       const said = p.prompt?.[0]?.text ?? ''
+      if (process.argv[3] === 'team') {
+        let result
+        if (said.includes('이 세션의 리드')) {
+          result = JSON.stringify({ tasks: [
+            { kind: 'worker', title: '로직', task: '요약하기', scope: ['core.txt'] },
+            { kind: 'front', title: '화면', task: '표시하기', scope: ['ui.txt'] },
+          ] })
+        } else if (said.includes('WWG 자동 협업 종료')) {
+          result = '팀 결과 정리 완료'
+        } else if (said.includes('내 담당 작업')) {
+          if (said.includes('수정 범위 · core.txt')) appendFileSync('core.txt', 'real core change')
+          if (said.includes('수정 범위 · ui.txt')) appendFileSync('ui.txt', 'real ui change')
+          result = '개별 구현자의 의견'
+        } else if (said.includes('실제 변경을 독립적으로 검토')) {
+          const ok = said.includes('+real core change') && said.includes('+real ui change') && !said.includes('개별 구현자의 의견')
+          result = '변경 검토\nWWG_VERDICT: ' + (ok ? 'PASS' : 'BLOCKED')
+        } else {
+          result = '테스트 완료\nWWG_VERDICT: PASS'
+        }
+        update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text(result) })
+        return send({ id: msg.id, result: { stopReason: 'end_turn' } })
+      }
       if (['images', 'files'].includes(process.argv[3])) {
         const blocks = p.prompt.map(b => b.type === 'image' ? [b.mimeType, b.data.length, b.data.slice(0, 10)].join(':') : b.text)
         update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text(blocks.join(' | ')) })

@@ -12,14 +12,16 @@ import { Picture, PictureSession } from './Picture'
 import { isLocalLink } from '../../shared/links'
 import { FileLink, linkedChildren, linkedText, ReplyFiles, ResultLink, spacedLinks, webAddress } from './MessageLinks'
 import { writtenPictures } from './pictureSource'
+import { PlanReply } from './LeadBoard'
 import { TurnMeter } from './TurnMeter'
 import { FollowupQueue, effortLabel } from './FollowupQueue'
 import { contextLabels } from '../../shared/context-window'
 import { isPicturePath } from '../../shared/pictures'
-import { useImageDrop, type Dropped } from './imageDrop'
+import { pasted, useImageDrop, type Dropped } from './imageDrop'
 import { attachmentProblem, checkPicture, mediaOf, ReferenceThumb, UploadThumb } from './dropFiles'
-import { CLAUDE, CLAUDE_PAUSED, PAUSED_MESSAGE, type Entry, type SessionView } from '../../shared/types'
-import { freshSession, inputGuide, showStart, workOpen, readingRange, requestJump, restoreTop, threadStart, editDraft, draftAfterSend, initialDraft, type Draft, clip, elapsed, errorText, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary } from './chatLogic'
+import { CLAUDE, type Entry, type SessionView } from '../../shared/types'
+import { freshSession, inputGuide, showStart, workOpen, readingRange, requestJump, restoreTop, threadStart, editDraft, draftAfterSend, initialDraft, type Draft, clip, elapsed, errorText, findModel, groupTurns, lastUserText, shouldSend, toMarkdown, toolSummary, workSummary } from './chatLogic'
+import { insertSkill, mentionAt, skillMatches, type SkillRef } from '../../shared/skills'
 import { causes, causeOf } from '../../shared/diagnostics'
 import { Glyph, Mark } from './Mark'
 import { templates } from './workspace'
@@ -28,6 +30,7 @@ import { Copy } from './Copy'
 import { cliModelLabel } from './cli'
 import { CliPicker, type PickerProps } from './CliPicker'
 import { EffortSelect } from './EffortSelect'
+import { PermissionSelect } from './PermissionSelect'
 import { Outline, Quoted, SelectionMenu } from './ConversationTools'
 import { questionWindow, quoteText, readQuotes, writeQuotes, type QuestionRow } from './conversation'
 import { FindBar } from './Find'
@@ -184,7 +187,7 @@ const EntryView = memo(function EntryView({ entry, rewinds, tools, speaker }: { 
       return (
         <div data-entry={entry.id} className="answer">
           {speaker && <Speaker name={speaker} />}
-          <Prose text={entry.text} />
+          <PlanReply text={entry.text}><Prose text={entry.text} /></PlanReply>
           <span className="msg-actions">
             {rewinds && entry.text && <button className="quiet" title="답변 전체를 인용합니다. 필요한 부분만 드래그해도 됩니다." onClick={() => rewinds.quote(entry.text)}>
               <Glyph name="quote" size={12} />인용</button>}
@@ -231,6 +234,38 @@ function Work({ entries, live, reading }: { entries: Entry[]; live: boolean; rea
   )
 }
 
+// 하위 에이전트 사이드 패널에 쓰는 간단한 대화 보기. 가상화와 스크롤 복원 없이 최근 기록을 그대로 보여 준다
+export function MiniThread({ view, cli }: { view: SessionView; cli: string }) {
+  const reading = useRef<Reading>({ expanded: true, work: new Set(), tools: new Set() }).current
+  const items = useMemo(() => groupTurns(view.entries), [view.entries])
+  const streaming = useDeferredValue(view.streamingText)
+  const active = view.state === 'running' || view.state === 'requires_action'
+  return (
+    <div className="mini-thread">
+      <PictureSession.Provider value={view.key}>
+        {items.map((item, index) => {
+          if (item.kind === 'entry') {
+            const previous = items[index - 1]
+            const speaker = previous?.kind === 'entry' && previous.entry.kind === 'assistant' ? undefined : cli
+            return <EntryView key={item.entry.id} entry={item.entry} speaker={speaker} tools={reading.tools} />
+          }
+          const live = active && item.current
+          return <Work key={`${item.id}:${live}`} entries={item.entries} live={live} reading={reading} />
+        })}
+        {streaming && (
+          <div className="answer">
+            {view.entries.at(-1)?.kind !== 'assistant' && <Speaker name={cli} />}
+            <Prose text={streaming} streaming />
+          </div>
+        )}
+        {active && !streaming && (
+          <p className="thinking" role="status"><i /><i /><i /><span>작업 중</span></p>
+        )}
+      </PictureSession.Provider>
+    </div>
+  )
+}
+
 type Reading = {
   user?: string
   first?: string
@@ -245,13 +280,13 @@ type Reading = {
 type Navigate = { current: ((row: QuestionRow) => void) | null }
 function Thread({ view, cli, model, rewinds, remote, navigate }: { navigate: Navigate; remote?: RemoteActions; view: SessionView; cli: string; model: string; rewinds?: Rewinds }) {
   const box = useRef<HTMLDivElement>(null)
-  const user = view.entries.findLast((entry) => entry.kind === 'user')?.id
+  const user = useMemo(() => view.entries.findLast((entry) => entry.kind === 'user')?.id, [view.entries])
   const saved = useRef<Reading | null>(null)
   if (!saved.current) saved.current = readings.get(view.key) ?? { user, expanded: false, work: new Set(), tools: new Set() }
   const reading = saved.current
   const [{ first, away }, setRange] = useState(() => readingRange(reading.first, reading.top !== undefined, reading.expanded))
   const [jump, setJump] = useState<ReturnType<typeof requestJump>>(null)
-  const hidden = threadStart(view.entries, first)
+  const hidden = useMemo(() => threadStart(view.entries, first), [view.entries, first])
   const streaming = useDeferredValue(view.streamingText)
   const [end, setEnd] = useState(reading.end)
   const [target, setTarget] = useState<{id: string}>()
@@ -465,7 +500,7 @@ function Thread({ view, cli, model, rewinds, remote, navigate }: { navigate: Nav
 }
 
 // 전송이 끝날 때 이미 다른 세션을 보고 있거나 입력창이 다시 만들어졌을 수 있다.
-// sessionId가 첫 글 이후에 정해지는 CLI가 있다. 화면 키와 암호화한 초안의 id를 따로 연결한다.
+// sessionId가 첫 글 이후에 정해지는 CLI가 있다. 화면 키와 저장한 초안의 id를 따로 연결한다.
 const bindings = new Map<string, { id: string; dir: string; title: string; agent: string; session: string | null }>()
 export function taskSeed(key: string) { return drafts.get(key)?.text ?? '' }
 export function bindDraft(v: SessionView) {
@@ -600,23 +635,37 @@ async function attachToDraft(view: SessionView, batch: Dropped) {
   if (!batch.loadFile && !batch.files.length) return
   saveDraft(key, { ...before, reading: true, error: null })
   try {
-    const files = batch.loadFile ? [await batch.loadFile()] : batch.files
+    const loaded = await batch.loadFile?.()
+    if (loaded === null) { saveDraft(key, { ...current(), reading: false }); return }
+    const files = loaded ? [loaded] : [...batch.files]
     const count = remote ? before.files?.length ?? 0 : before.images.length
-    const problem = attachmentProblem(files, image ? 'image' : remote ? 'remote' : 'chat', count)
+    const target = image ? 'image' : remote ? 'remote' : 'chat'
+    const problem = attachmentProblem(files, target, count)
     if (problem) throw new Error(problem)
     const paths: string[] = []
     const images: Draft['images'] = []
-    for (const file of files) {
-      const mediaType = mediaOf(file)
+    for (const [index, original] of files.entries()) {
+      const mediaType = mediaOf(original)
       if (!mediaType.startsWith('image/')) {
         if (!remote) {
-          const path = window.wwg.pathForFile(file)
+          const path = window.wwg.pathForFile(original)
           if (!path) throw new Error('파일 경로를 확인할 수 없습니다. Finder에서 파일을 끌어 놓으세요.')
           paths.push(path)
         }
         continue
       }
-      await checkPicture(file)
+      let file: File
+      try { file = await checkPicture(original) }
+      catch (err) {
+        // 브라우저의 임시 파일이 만료되면 같은 드롭의 원본 주소로 한 번 더 시도한다.
+        if (!batch.fallback) throw err
+        const copy = await batch.fallback()
+        if (!copy) { saveDraft(key, { ...current(), reading: false }); return }
+        const issue = attachmentProblem([copy], target, count)
+        if (issue) throw new Error(issue)
+        file = await checkPicture(copy)
+      }
+      files[index] = file
       if (!remote) images.push({ id: nextId++, name: file.name || '이미지', size: file.size, upload: file })
     }
     const d = current()
@@ -651,7 +700,7 @@ export function NoticeBar({ item, onClose }: { item: Notice; onClose: (item: Not
   )
 }
 
-function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }: { remote?: RemoteActions; view: SessionView; cli: string; notice: ReactNode; choices: PickerProps; choosing: boolean; setChoosing: (open: boolean) => void }) {
+function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, skills }: { remote?: RemoteActions; view: SessionView; cli: string; notice: ReactNode; choices: PickerProps; choosing: boolean; setChoosing: (open: boolean) => void; skills: SkillRef[] }) {
   const box = useRef<HTMLTextAreaElement>(null)
   // 찾기 줄이 열려 있다면 이전 초점으로 이 입력창을 기억할 수 있게 먼저 둔다.
   useLayoutEffect(() => {
@@ -678,6 +727,37 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
   const effortForNext = hasEffort && canQueue && (queuing || nextEffort !== undefined)
   const fullLabel = cliModelLabel(cli, view.model, choices.models, view)
   const buttonLabel = hasEffort ? cliModelLabel(cli, view.model, choices.models) : fullLabel
+  // 계획 모드와 패스트 모드. 모델·CLI가 지원할 때만 입력창에 토글로 보인다
+  const plan = view.permissionMode === 'plan'
+  const canPlan = !remote && !image && (view.agent === CLAUDE || view.planMode === true)
+  const canFast = !remote && !image && view.agent === CLAUDE && findModel(choices.models, view.model)?.supportsFastMode === true
+  const togglePlan = () => {
+    setError(null)
+    void window.wwg.setPermissionMode(view.key, plan ? 'default' : 'plan').catch((err) => setError(errorText(err)))
+  }
+  const toggleFast = () => {
+    setError(null)
+    void window.wwg.setFastMode(view.key, !view.fastMode).catch((err) => setError(errorText(err)))
+  }
+  // '$' 멘션 자동완성. 커서 앞의 '$'와 이름 조각으로 설치된 스킬을 찾는다
+  const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null)
+  const mentionSkills = remote || image ? [] : skills
+  const mentionList = useMemo(() => (mention ? skillMatches(mentionSkills, mention.query).slice(0, 8) : []), [mention, mentionSkills])
+  const syncMention = (value: string, caret: number) => {
+    const at = mentionSkills.length ? mentionAt(value, caret) : null
+    setMention(at ? { ...at, index: 0 } : null)
+  }
+  const chooseMention = (name: string) => {
+    const el = box.current
+    const caret = el?.selectionStart ?? body.length
+    const next = insertSkill(body, caret, name)
+    setText(writeQuotes(quotes, next.text))
+    setMention(null)
+    requestAnimationFrame(() => {
+      el?.focus({ preventScroll: true })
+      el?.setSelectionRange(next.caret, next.caret)
+    })
+  }
 
   const last = remote?.info.turns[0]
   const waiting = last?.status === 'waiting'
@@ -775,13 +855,35 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
       )}
       {images.length > 0 && view.imageInput === false && <p className="hint" role="status">전송하면 이 CLI에 첨부 파일의 임시 경로를 전달합니다.</p>}
       <Quoted quotes={quotes} remove={sending ? undefined : i => setText(writeQuotes(quotes.filter((_, j) => j !== i), body))} />
+      {mention && mentionList.length > 0 && (
+        <ul className="skill-mentions" role="listbox" aria-label="스킬 멘션">
+          <li className="skill-mentions-head" role="presentation">
+            <span>스킬 멘션</span>
+            <small>↑↓ 이동 · Enter 선택 · Esc 닫기</small>
+          </li>
+          {mentionList.map((skill, i) => (
+            <li key={skill.name} role="option" aria-selected={i === mention.index}>
+              <button
+                type="button"
+                tabIndex={-1}
+                onMouseDown={(e) => { e.preventDefault(); chooseMention(skill.name) }}
+                onMouseEnter={() => setMention((m) => (m ? { ...m, index: i } : m))}
+              >
+                <strong>${skill.name}</strong>
+                <small title={skill.summary}>{skill.summary}</small>
+                <span>{skill.kind === 'plugin' ? '플러그인' : skill.kind === 'command' ? '명령' : '스킬'}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="composer-input">
         {/* 끌어 놓기와 붙여넣기도 같은 검사를 거친다. */}
         <input
           ref={picker}
           type="file"
           multiple={!image}
-          accept={image ? 'image/png,image/jpeg,image/webp' : undefined}
+          accept={image ? 'image/png,image/jpeg,image/webp,image/avif,image/tiff' : undefined}
           hidden
           onChange={(e) => {
             const files = [...(e.target.files ?? [])]
@@ -799,14 +901,39 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
           title="Enter 전송 · Shift+Enter 줄바꿈 · ↑ 지난 글"
           rows={1}
           value={body}
-          onChange={(e) => setText(writeQuotes(quotes, e.target.value))}
-          onPaste={(e) => {
-            // 글 붙여넣기는 그대로 두고, 클립보드에 파일(스크린샷)이 있을 때만 가로챈다
-            if (!e.clipboardData.files.length) return
-            e.preventDefault()
-            void attach([...e.clipboardData.files])
+          onChange={(e) => {
+            const value = e.target.value
+            setText(writeQuotes(quotes, value))
+            syncMention(value, e.target.selectionStart ?? value.length)
           }}
+          onPaste={(e) => {
+            try {
+              const batch = pasted(e.clipboardData)
+              if (!batch) return
+              e.preventDefault()
+              void attachToDraft(view, batch)
+            } catch (err) { e.preventDefault(); setError(errorText(err)) }
+          }}
+          onBlur={() => setMention(null)}
           onKeyDown={(e) => {
+            // '$' 스킬 멘션 목록이 열려 있으면 방향키·Enter·Tab·Esc를 목록에 쓴다
+            if (!e.nativeEvent.isComposing && mention && mentionList.length) {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault()
+                setMention((m) => (m ? { ...m, index: (m.index + (e.key === 'ArrowDown' ? 1 : -1) + mentionList.length) % mentionList.length } : m))
+                return
+              }
+              if (e.key === 'Enter' || e.key === 'Tab') {
+                e.preventDefault()
+                chooseMention(mentionList[mention.index].name)
+                return
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setMention(null)
+                return
+              }
+            }
             // 빈 칸에서 ↑를 누르면 마지막으로 보낸 글을 다시 불러와 고쳐 보낼 수 있다
             if (!text && rowFocusStep(e.nativeEvent) === -1) {
               const last = lastUserText(view.entries)
@@ -854,6 +981,33 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote }:
                 <><span className="long-name">{cli}</span><span className="short-name">dsh</span>{buttonLabel.slice(cli.length)}</>
               ) : buttonLabel}</span>
               <Glyph name="chevronDown" size={12} />
+            </button>
+          )}
+          {!remote && !image && <PermissionSelect inline view={view} models={choices.models} disabled={sending || reading} onError={setError} />}
+          {canPlan && (
+            <button
+              type="button"
+              className={'button composer-toggle' + (plan ? ' is-on' : '')}
+              aria-pressed={plan}
+              disabled={sending || reading || active || !!view.teamId || !!view.outbox}
+              title={plan ? '계획 모드 끄기 (파일을 수정하지 않고 계획만 세웁니다)' : '계획 모드: 파일을 수정하지 않고 계획만 세웁니다'}
+              onClick={togglePlan}
+            >
+              <Glyph name="target" size={12} />
+              <span>계획</span>
+            </button>
+          )}
+          {canFast && (
+            <button
+              type="button"
+              className={'button composer-toggle' + (view.fastMode ? ' is-on' : '')}
+              aria-pressed={!!view.fastMode}
+              disabled={sending || reading || !!view.teamId}
+              title={view.fastMode ? '패스트 모드 끄기' : '패스트 모드: 같은 모델에서 더 빠르게 응답합니다. 사용량이 더 들 수 있습니다'}
+              onClick={toggleFast}
+            >
+              <Glyph name="bolt" size={12} />
+              <span>빠름</span>
             </button>
           )}
           {hasEffort && (
@@ -922,24 +1076,23 @@ function Elapsed({ since }: { since: number }) {
 }
 
 // findAt: ⌘F를 누른 때(0이면 찾기 줄을 닫는다). onRewind, onFork는 App이 만들어 둔 것이라 바뀌지 않는다
-export function Chat({ focused, onToggleFocus, tasks, remote, tabs, onDiagnostics, notice, cli, model, picker, view, opening, title, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork, onOrigin }: { onOrigin?: () => void; focused?: boolean; onToggleFocus?: () => void; tasks?: ReactNode; remote?: RemoteActions; tabs?: ReactNode; onDiagnostics?: () => void; notice: ReactNode; cli: string; model: string; picker: PickerProps; view: SessionView; opening: AppState['opening']; title: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string, quote?: string) => void }) {
+export function Chat({ focused, onToggleFocus, tasks, remote, tabs, onDiagnostics, notice, cli, model, picker, view, opening, title, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork, onOrigin, skills = [] }: { onOrigin?: () => void; focused?: boolean; onToggleFocus?: () => void; tasks?: ReactNode; remote?: RemoteActions; tabs?: ReactNode; onDiagnostics?: () => void; notice: ReactNode; cli: string; model: string; picker: PickerProps; view: SessionView; opening: AppState['opening']; title: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string, quote?: string) => void; skills?: SkillRef[] }) {
   const key = view.key
   // 다른 CLI의 새 세션으로 옮긴 뒤에도 강도를 이어서 고를 수 있게 한다.
   const [choosing, setChoosing] = useState(false)
   useEffect(() => { if (remote) setChoosing(false) }, [!!remote])
   const navigate = useRef<Navigate['current']>(null)
   const context = contextLabels(view)
-  const paused = CLAUDE_PAUSED && view.agent === CLAUDE
   const image = view.agent === IMAGE
-  const drop = useImageDrop(key, paused ? undefined : {
+  const drop = useImageDrop(key, {
     title: image ? '참고 이미지를 여기에 놓으세요' : '이 대화에 파일 첨부',
-    hint: image ? 'PNG, JPG, WebP · 한 장 · 최대 ' + IMAGE_LIMIT : remote ? '6개까지 · 이미지 ' + IMAGE_LIMIT + ' · 그 외 8MB' :
+    hint: image ? 'PNG, JPG, WebP, AVIF, TIFF · 한 장 · 최대 ' + IMAGE_LIMIT : remote ? '6개까지 · 이미지 ' + IMAGE_LIMIT + ' · 그 외 8MB' :
       '이미지 5장까지 · 한 장에 최대 ' + IMAGE_LIMIT + ' · 전송 전 미리보기',
     thread: image ? remote?.info.thread : undefined,
     add: item => { void attachToDraft(view, item) },
     error: text => draftError(key, text),
   })
-  const can = !remote && !paused && (view.agent !== CLAUDE || view.sessionId !== null)
+  const can = !remote && (view.agent !== CLAUDE || view.sessionId !== null)
   const addQuote = useCallback((value: string) => {
     try {
       const current = drafts.get(key) ?? emptyDraft
@@ -957,7 +1110,7 @@ export function Chat({ focused, onToggleFocus, tasks, remote, tabs, onDiagnostic
   return (
     <main className="chat" {...drop.events}>
       {drop.overlay}
-      {!paused && !image && <SelectionMenu key={key} quote={addQuote} aside={can && view.agent !== CLAUDE ? (id, text) => {
+      {!image && <SelectionMenu key={key} quote={addQuote} aside={can && view.agent !== CLAUDE ? (id, text) => {
         try { onFork(key, id, quoteText('', text)) } catch (err) { draftError(key, errorText(err)) }
       } : undefined} />}
       <header className="chat-head">
@@ -1013,7 +1166,7 @@ export function Chat({ focused, onToggleFocus, tasks, remote, tabs, onDiagnostic
       </Recover>
       {!remote && view.state === 'error' && <Failure view={view} onDiagnostics={onDiagnostics} />}
       {tasks}
-      {paused ? <p className="none paused-banner" role="status">{PAUSED_MESSAGE}</p> : <Composer remote={remote} cli={cli} choices={picker} notice={notice} key={`composer:${view.key}`} view={view} choosing={choosing} setChoosing={setChoosing} />}
+      <Composer remote={remote} cli={cli} choices={picker} notice={notice} key={`composer:${view.key}`} view={view} choosing={choosing} setChoosing={setChoosing} skills={skills} />
     </main>
   )
 }

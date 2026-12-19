@@ -12,15 +12,17 @@ function subscribe(fn: () => void) {
   return () => { listeners.delete(fn) }
 }
 export function draftIssue() {
-  if (failed.size) return `초안 ${failed.size}개의 변경 사항을 저장하지 못했습니다. 키체인과 디스크를 확인해 주세요.`
-  return readFailed ? '일부 초안을 불러오지 못했습니다. 키체인과 디스크를 확인한 뒤 다시 열어 주세요.' : ''
+  if (failed.size) return `초안 ${failed.size}개의 변경 사항을 저장하지 못했습니다. 데이터 보관 설정과 디스크를 확인해 주세요.`
+  return readFailed ? '일부 초안을 불러오지 못했습니다. 데이터 보관 설정과 디스크를 확인한 뒤 다시 열어 주세요.' : ''
 }
-export async function restoreDrafts() {
+export async function restoreDrafts(merge = false) {
   try {
     const reply = await window.wwg.savedDrafts()
-    records = reply.items.sort((a, b) => b.at - a.at)
+    const incoming = merge ? reply.items.filter(d => !getDraft(d.id) && !writing.has(d.id) && !failed.has(d.id)) : reply.items
+    records = (merge ? [...records, ...incoming] : incoming).sort((a, b) => b.at - a.at)
     readFailed = reply.failed
   } catch { readFailed = true }
+  sync()
 }
 const recoveredCount = () => records.reduce((n,record)=>n+Number(record.kind === 'queued'),0)
 export function useRecoveredCount() { return useSyncExternalStore(subscribe,recoveredCount,recoveredCount) }

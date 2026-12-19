@@ -77,6 +77,12 @@ export function SelectionMenu({ quote, aside }: { quote: (text: string) => void;
   useEffect(() => {
     const hide = () => show(undefined)
     const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') hide() }
+    // 팝업 밖을 누르면 선택이 남아 있어도 바로 닫는다
+    const outside = (e: PointerEvent) => {
+      const target = e.target
+      if (target instanceof Element && target.closest('.quote-actions')) return
+      hide()
+    }
     const update = () => {
       const selection = window.getSelection()
       if (!selection || selection.isCollapsed || selection.rangeCount !== 1 || document.querySelector('dialog[open]')) return hide()
@@ -93,11 +99,13 @@ export function SelectionMenu({ quote, aside }: { quote: (text: string) => void;
       else hide()
     }
     document.addEventListener('selectionchange', update)
+    document.addEventListener('pointerdown', outside, true)
     document.addEventListener('scroll', hide, true)
     window.addEventListener('resize', hide)
     window.addEventListener('keydown', escape)
     return () => {
       document.removeEventListener('selectionchange', update)
+      document.removeEventListener('pointerdown', outside, true)
       document.removeEventListener('scroll', hide, true)
       window.removeEventListener('resize', hide)
       window.removeEventListener('keydown', escape)

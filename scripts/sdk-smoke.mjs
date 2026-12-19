@@ -1,10 +1,12 @@
 // 실제 SDK 확인: 이 Mac의 Claude 로그인으로 요청을 한 번 보낸다.
 // 실행: node scripts/sdk-smoke.mjs
 import { mkdtempSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { query } from '@anthropic-ai/claude-agent-sdk'
 
+const pathToClaudeCodeExecutable = execFileSync('/usr/bin/which', ['claude'], { encoding: 'utf8' }).trim()
 const cwd = mkdtempSync(join(tmpdir(), 'wwg-smoke-'))
 const seen = []
 let model = null
@@ -13,6 +15,7 @@ let contextUsage = false
 const q = query({
   prompt: '1+1은? 숫자만 답해.',
   options: {
+    pathToClaudeCodeExecutable,
     cwd,
     env: { ...process.env, CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', CLAUDE_CODE_ENABLE_TASKS: '0', CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' },
     systemPrompt: { type: 'preset', preset: 'claude_code' },

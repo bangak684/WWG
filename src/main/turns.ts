@@ -1,7 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
-import { lstat, mkdir, open, readdir, rename, unlink, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { redactCredentials } from './redact'
+import { RecordFiles } from './record-files'
 import type { Entry, SessionView } from '../shared/types'
 import type { Branch, Line } from './branch'
 import { textHistory } from './branch'
@@ -21,9 +20,9 @@ export type Book = {
 type Marks = NonNullable<SessionView['checkpoints']>
 const mb = 1024 * 1024
 const MAX = 24 * mb
+export const TURN_BUDGET = 256 * mb
 const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 const filename = (r: TurnRef) => digest(JSON.stringify([r.dir,r.agent,r.sessionId])) + '.wwg'
-const isMissing = (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'ENOENT'
 const damage = '복원 기록을 확인할 수 없어 기존 파일을 보존합니다.'
 
 // session/load에서 ACP가 사용자 글 UUID를 바꿀 수 있다. 순서와 앞선 글 전체의 지문이 같을 때만 연결한다.
@@ -68,11 +67,15 @@ export function linked(view: SessionView, book: Book) {
 }
 
 export function remember(book: Book, view: SessionView, fallback: boolean, branch?: Branch, point?: Point) {
-  if (branch) book.branch = branch
+  if (branch) book.branch = { ...branch, origin: { ...branch.origin, title: redactCredentials(branch.origin.title) },
+    prefix: branch.prefix.map(line => ({ ...line, text: redactCredentials(line.text) })) }
   if (fallback) {
     const history = textHistory(view.entries.filter(e => !e.id.startsWith('branch-')))
-    book.history = history.lines
+    book.history = history.lines.map(line => ({ ...line, text: redactCredentials(line.text) }))
     book.clipped ||= history.clipped
+  } else {
+    delete book.history
+    delete book.clipped
   }
   if (!point) return
   discardUndone(book)
@@ -87,30 +90,30 @@ export function discardUndone(book: Book) {
   delete book.undo
 }
 
+function parseBook(raw: string, name: string): Book {
+  const { version, id, book } = JSON.parse(raw)
+  if (version !== 1 || id !== name || !Array.isArray(book?.points) || book.points.length > 30) throw new Error(damage)
+  return book
+}
+
 export class TurnStore {
+  readonly files: RecordFiles
   private sweep?: Promise<void>
-  constructor(private root: string, private vault: Vault) {}
-  available() { return this.vault.available() }
+  constructor(root: string, vault: Vault, legacy?: string) {
+    this.files = new RecordFiles(root, vault, 'wwg', parseBook, legacy)
+  }
+  available() { return this.files.available() }
 
   async read(ref: TurnRef): Promise<Book> {
     const name = filename(ref)
-    const file = await open(join(this.root, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-      .catch(err => isMissing(err) ? null : Promise.reject(err))
-    if (!file) return { points: [] }
     try {
-      const info = await file.stat()
-      if (!info.isFile() || info.nlink !== 1 || info.size > MAX + mb) throw new Error(damage)
-      const raw = await this.vault.decrypt(await file.readFile())
-      const { version, id, book } = JSON.parse(raw)
-      if (version !== 1 || id !== name || !Array.isArray(book?.points) || book.points.length > 30) throw new Error(damage)
-      return book
+      const raw = await this.files.read(name)
+      return raw === undefined ? { points: [] } : parseBook(raw, name)
     } catch { throw new Error(damage) }
-    finally { await file.close() }
   }
 
   async write(ref: TurnRef, book: Book) {
     const name = filename(ref)
-    if (!await this.vault.available()) throw new Error('키체인 접근이 필요합니다.')
     // 되돌리기 취소용 공간을 따로 남긴다. 이전 기록은 오래된 것부터 줄인다.
     let total = 0
     for (let i = book.points.length - 1; i >= 0; --i) {
@@ -125,35 +128,10 @@ export class TurnStore {
     }
     const data = JSON.stringify({ version: 1, id: name, book })
     if (Buffer.byteLength(data) > MAX) throw new Error('복원 기록의 저장 한도를 넘었습니다.')
-    const bytes = await this.vault.encrypt(data)
-    if (bytes.length > MAX + mb) throw new Error('암호화된 기록의 저장 한도를 넘었습니다.')
-    await mkdir(this.root, { recursive: true, mode: 0o700 })
-    if (!(await lstat(this.root)).isDirectory()) throw new Error(damage)
-    const tmp = join(this.root, randomUUID() + '.tmp')
-    try {
-      await writeFile(tmp, bytes, { flag: 'wx', mode: 0o600 })
-      await rename(tmp, join(this.root, name))
-    } finally { await unlink(tmp).catch(() => {}) }
+    await this.files.write(name, data)
     this.sweep ??= this.trim().catch(() => {}).finally(() => { this.sweep = undefined })
   }
 
-  async remove(ref: TurnRef) {
-    await unlink(join(this.root, filename(ref))).catch(err => { if (!isMissing(err)) throw err })
-  }
-
-  private async trim() {
-    const files: { path: string; size: number; time: number; inode: number }[] = []
-    for (const file of await readdir(this.root)) {
-      if (!/^[a-f0-9]{64}\.wwg$/.test(file)) continue
-      const path = join(this.root, file)
-      const st = await lstat(path).catch(() => null)
-      if (st?.isFile()) files.push({ path, size: st.size, time: st.mtimeMs, inode: st.ino })
-    }
-    let bytes = 0
-    for (const f of files.sort((a,b) => b.time - a.time)) {
-      bytes += f.size
-      if (bytes <= 256 * mb || (await lstat(f.path).catch(() => null))?.ino !== f.inode) continue
-      await unlink(f.path).catch(() => {})
-    }
-  }
+  remove(ref: TurnRef) { return this.files.remove(filename(ref)) }
+  trim() { return this.files.trim(TURN_BUDGET) }
 }

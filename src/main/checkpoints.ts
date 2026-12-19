@@ -7,6 +7,8 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse } from 'node:path'
 import { promisify } from 'node:util'
 
+import { redactCredentials } from './redact'
+
 const run = promisify(execFile)
 const MAX_FILES = 5000
 const MAX_FILE = 1024 * 1024
@@ -15,7 +17,7 @@ const MAX_CHANGES = 250
 const UNSAFE = '보호 대상이거나 파일 상태가 바뀌었습니다.'
 const LIMIT = '프로젝트가 너무 큽니다. 더 작은 작업 폴더를 열어 주세요.'
 const CHANGED = '작업 폴더 또는 Git 기준점이 바뀌었습니다.'
-const excluded = /^(?:\.git|\.hg|\.svn|\.ssh|\.gnupg|\.aws|\.kube|\.config|\.local|\.npm|\.docker|\.wwg|\.codex|\.claude|\.paseo|\.vscode|\.idea|\.venv|__pycache__|vendor|node_modules|\.yarn|\.pnpm-store|target|dist|out|build|coverage|release|\.next|\.nuxt|\.cache|\.turbo|\.output|deriveddata|\.gradle|\.DS_Store)$/i
+const excluded = /^(?:\.git|\.hg|\.svn|\.ssh|\.gnupg|\.aws|\.kube|\.config|\.local|\.npm|\.docker|\.wwg|\.codex|\.claude|\.dsh|wwg-profiles|\.paseo|\.vscode|\.idea|\.venv|__pycache__|vendor|node_modules|\.yarn|\.pnpm-store|target|dist|out|build|coverage|release|\.next|\.nuxt|\.cache|\.turbo|\.output|deriveddata|\.gradle|\.DS_Store)$/i
 const secret = /(?:^\.env|^\.?(?:npmrc|netrc|pypirc|git-credentials|gitconfig|yarnrc|authinfo)|^id_(?:ed|dsa|rsa|ecdsa)|\.(?:pem|pfx|der|p12|jks|key|keychain|kdbx|crt|cer|mobileprovision)$|(?:^|[._-])(?:secret[s]?|credentials?|auth|tokens?|passwords?|api[-_]?key|private[-_]?key|service[-_]?account)(?:$|[._-]))/i
 const binary = /\.(?:png|jpeg|jpg|webp|bmp|gif|avif|heic|tiff|ico|mp[34]|m4a|wav|mov|webm|zip|bz2|tgz|gz|tar|7z|rar|pdf|sqlite3?|db|dmg|wasm|node|dylib|exe|dll|o|a|so|woff2?|ttf|class|jar|map|lockb|log)$/i
 const missing = (e: unknown) => (e as NodeJS.ErrnoException)?.code === 'ENOENT'
@@ -95,7 +97,7 @@ async function readText(path: string): Promise<File | null> {
     const data = bytes.subarray(0, n)
     if (n !== opened.size || now.ctimeMs !== opened.ctimeMs || now.size !== n || !isUtf8(data) || data.includes(0)) fail(UNSAFE)
     const text = data.toString()
-    if (/-----BEGIN (?:[A-Z ]*PRIVATE KEY|OPENSSH PRIVATE KEY)-----/.test(text) || text.startsWith('version https://git-lfs.github.com/spec/')) fail(UNSAFE)
+    if (redactCredentials(text) !== text || /-----BEGIN (?:[A-Z ]*PRIVATE KEY|OPENSSH PRIVATE KEY)-----/.test(text) || text.startsWith('version https://git-lfs.github.com/spec/')) fail(UNSAFE)
     return { text, mode: now.mode & 0o777 }
   } finally { await file.close() }
 }
@@ -120,7 +122,7 @@ async function walk(root: string, skipped: Set<string>) {
   return paths
 }
 
-export async function capture(dir: string): Promise<Capture> {
+export async function capture(dir: string, include?: (path: string) => boolean): Promise<Capture> {
   const { root, repo, anchor } = await location(dir)
   const skipped = new Set<string>()
   const files = new Map<string, File>()
@@ -134,6 +136,7 @@ export async function capture(dir: string): Promise<Capture> {
     for (const name of ignored.split('\0')) if (name) skipped.add(name.replace(/\/$/, ''))
     paths = [...new Set(names.split('\0').filter(Boolean))]
   } else paths = await walk(root, skipped)
+  if (include) paths = paths.filter(include)
   if (paths.length > MAX_FILES) fail(LIMIT)
   // 한 번에 여는 수를 제한한다. 대형 프로젝트에서 매번 전체 바이너리를 읽지 않는다.
   let total = 0

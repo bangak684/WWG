@@ -8,6 +8,7 @@ function valid(data: unknown): data is Diagnostic[] {
     && typeof d.cause === 'string' && Object.hasOwn(causes, d.cause))
 }
 export function areaOf(channel: string): Diagnostic['area'] {
+  if (/picture|stageImage/i.test(channel)) return 'image'
   if (/model|effort|agent/i.test(channel)) return 'models'
   if (/worktree|diff|git/i.test(channel)) return 'git'
   if (/open|sessions/i.test(channel)) return 'open'

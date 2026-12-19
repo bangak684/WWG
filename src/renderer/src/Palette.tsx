@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useBackdropClose } from './useBackdropClose'
 import { quickActions, type QuickAction } from './quickActions'
 import { Glyph } from './Mark'
 import { StateDot } from './SessionList'
-import { findSessions, foundId, palettePage, PALETTE_PAGE } from './shortcuts'
+import { createSessionSearch, foundId, palettePage, PALETTE_PAGE } from './shortcuts'
 import type { AgentChoice } from '../../shared/types'
 import { agentName } from './workspace'
 import type { AppState, Found } from './store'
@@ -22,7 +22,9 @@ export function Palette({ state, agents = [], onPick, onClose, runAction }: { st
   const actions = commands ? quickActions(query.trimStart().slice(1)) : []
   const [actionIndex, setActionIndex] = useState(0)
   const run = (action: QuickAction) => { box.current?.close(); runAction?.(action) }
-  const results = commands ? [] : findSessions(state, query, agents)
+  const search = useMemo(() => createSessionSearch(state, agents),
+    [state.remoteRows, state.rowVersion, state.lists, state.workspaces, state.opening, state.unread, agents])
+  const results = useMemo(() => commands ? [] : search(query), [commands, search, query])
   const { found, current } = palettePage(results, limit, selected)
   const id = found[current] && foundId(found[current])
   useEffect(() => {

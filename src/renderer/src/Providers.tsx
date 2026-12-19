@@ -22,7 +22,7 @@ const fromView = (p: ProviderView): Draft => ({
   values: { baseUrl: p.baseUrl, region: p.region, profile: p.profile, projectId: p.projectId, model: p.model, smallModel: p.smallModel },
   secret: '',
   clearSecret: false,
-  hadSecret: p.hasSecret,
+  hadSecret: p.hasSecret || !!p.legacySecret,
 })
 
 // 저장할 때 보내는 값. 비운 키 칸은 '그대로 두기'다
@@ -40,7 +40,7 @@ export function toInput(d: Draft): ProviderInput {
   return input
 }
 
-function Form({ draft, secretsAvailable, onSave, onCancel }: { draft: Draft; secretsAvailable: boolean; onSave: (d: Draft) => Promise<void>; onCancel: () => void }) {
+function Form({ draft, onSave, onCancel }: { draft: Draft; onSave: (d: Draft) => Promise<void>; onCancel: () => void }) {
   const [d, setD] = useState(draft)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -81,7 +81,6 @@ function Form({ draft, secretsAvailable, onSave, onCancel }: { draft: Draft; sec
               type="password"
               autoComplete="off"
               spellCheck={false}
-              disabled={!secretsAvailable}
               value={d.secret}
               required={required && !d.hadSecret}
               placeholder={d.hadSecret ? '저장됨. 바꿀 때만 새로 넣으세요' : ''}
@@ -95,7 +94,6 @@ function Form({ draft, secretsAvailable, onSave, onCancel }: { draft: Draft; sec
           </label>
         )
       })}
-      {!secretsAvailable && fields.includes('secret') && <p className="none">이 Mac의 키체인을 쓸 수 없어 키를 저장할 수 없습니다.</p>}
       {error && <p className="notice" role="alert">{error}</p>}
       <div className="form-actions">
         <button type="button" className="button" onClick={onCancel}>취소</button>
@@ -118,16 +116,20 @@ export function ProviderSettings({ state, onChange }: { state: ProviderState; on
   }
   return (
     <>
-      <p className="none">Claude Code가 모델을 부르는 연결입니다. 키는 키체인으로 암호화해 이 Mac에만 둡니다.</p>
+      <p className="none">Claude Code 로그인은 그대로 사용합니다. 직접 입력한 키는 Claude Code 설정 폴더의 wwg-profiles에 연결별로 평문 저장합니다. 같은 Mac 계정에서 읽을 수 있습니다.</p>
       <ul className="item-list">
         {state.providers.map((p) => (
           <li key={p.id}>
             <span className="item-name">{p.name}</span>
-            <span className="item-meta">{kindLabel(p.kind)}{p.hasSecret ? ' · 키 있음' : ''}</span>
+            <span className="item-meta">{kindLabel(p.kind)}{p.keyError ? ' · 키 파일 권한 확인' : p.hasSecret ? ' · Claude Code에 저장됨' : p.legacySecret ? ' · 이전 키 있음' : ''}</span>
             {p.id !== LOGIN_PROVIDER && (
               <>
+                {p.legacySecret && <button className="button" onClick={() => {
+                  setError(null)
+                  void window.wwg.migrateProviderKey(p.id).then(onChange, e => setError(errorText(e)))
+                }}>이전 키 옮기기</button>}
                 <button className="button" onClick={() => setDraft(fromView(p))}>편집</button>
-                <ConfirmButton label={`${p.name} 삭제`} title="저장된 키도 함께 지웁니다." onConfirm={() => remove(p)}>삭제</ConfirmButton>
+                <ConfirmButton label={`${p.name} 삭제`} title="이 연결에 쓴 Claude Code 프로필과 이전 키도 함께 지웁니다." onConfirm={() => remove(p)}>삭제</ConfirmButton>
               </>
             )}
           </li>
@@ -135,7 +137,7 @@ export function ProviderSettings({ state, onChange }: { state: ProviderState; on
       </ul>
       {error && <p className="notice" role="alert">{error}</p>}
       {draft ? (
-        <Form key={draft.id ?? 'new'} draft={draft} secretsAvailable={state.secretsAvailable} onSave={save} onCancel={() => setDraft(null)} />
+        <Form key={draft.id ?? 'new'} draft={draft} onSave={save} onCancel={() => setDraft(null)} />
       ) : (
         <button className="quiet" onClick={() => setDraft(emptyDraft())}>+ Claude Code 연결 추가</button>
       )}

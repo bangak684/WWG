@@ -4,7 +4,9 @@ export const PREVIEW_LIMIT = MAX_IMAGE_BYTES
 export const BROKEN_PICTURE = 'unavailable:picture'
 export type PreviewReply = { data: string; originalSize?: { width: number; height: number } } | { problem: 'pixels' | 'outside' | 'missing' | 'large' | 'format' | 'expired' }
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
-export const isPicturePath = (path: string) => /\.(?:png|jpe?g|gif|webp)$/i.test(path.split(/[?#]/, 1)[0])
+const extension = /\.(?:png|jpe?g|gif|webp|avif|tiff?)$/i
+export const isPicturePath = (path: string) => extension.test(path.split(/[?#]/, 1)[0]) ||
+  (!/^[a-z][\w+.-]*:/i.test(path) && extension.test(path))
 
 export function inlinePicture(media: unknown, data: unknown): string | null {
   if (typeof media !== 'string' || !IMAGE_TYPES.includes(media) || typeof data !== 'string' || !validImageBase64(data)) return null
@@ -27,7 +29,8 @@ export function pictureOf(block: unknown): string | null {
     if (typeof mime === 'string' && IMAGE_TYPES.includes(mime) && typeof resource.blob === 'string') {
       return inlinePicture(mime, resource.blob) ?? BROKEN_PICTURE
     }
-    return typeof resource.uri === 'string' && isPicturePath(resource.uri) ? resource.uri : null
+    return typeof resource.uri === 'string' && (isPicturePath(resource.uri) ||
+      (typeof mime === 'string' && mime.startsWith('image/') && /^https:\/\//i.test(resource.uri))) ? resource.uri : null
   }
   if (block.type !== 'image') return null
   const s = isObject(block.source) ? block.source : block
@@ -38,7 +41,7 @@ export function pictureOf(block: unknown): string | null {
   // 일부 도구는 image 블록에서 바이너리 대신 파일 참조만 보낸다.
   if (s.data == null) {
     const file = s.path ?? s.file_path ?? s.filePath ?? s.uri ?? s.url
-    if (typeof file === 'string' && isPicturePath(file)) return file
+    if (typeof file === 'string' && (isPicturePath(file) || /^https:\/\//i.test(file))) return file
   }
   return inlinePicture(s.media_type ?? s.mimeType, s.data) ?? BROKEN_PICTURE
 }

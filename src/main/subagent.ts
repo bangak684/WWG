@@ -17,11 +17,11 @@ export type Ask = (toolName: string, input: Record<string, unknown>, opts: { sig
 export type Logged = Decision & { tool: string }
 export const DELEGATE_TOOL = 'delegate'
 
-type RunOptions = { sdk: Sdk; task: string; cwd: string; env: Record<string, string>; ask: Ask; signal?: AbortSignal; name: string; model?: string }
+type RunOptions = { sdk: Sdk; task: string; cwd: string; env: Record<string, string>; ask: Ask; signal?: AbortSignal; name: string; model?: string; onSession?: (sessionId: string) => void }
 type RunResult = { text: string; sessionId: string; error: string | null; modelWarning?: string }
 
 // 하위 에이전트 세션을 한 번 돌려 마지막 답을 모은다. 첫 결과가 오면 입력을 닫는다
-export async function runSubagent({ sdk, task, cwd, env, ask, signal, name, model }: RunOptions): Promise<RunResult> {
+export async function runSubagent({ sdk, task, cwd, env, ask, signal, name, model, onSession }: RunOptions): Promise<RunResult> {
   const prompt = createQueue<SDKUserMessage>()
   const run = sdk.query({
     prompt: prompt.iterable,
@@ -44,6 +44,7 @@ export async function runSubagent({ sdk, task, cwd, env, ask, signal, name, mode
       if (raw.type === 'system' && raw.subtype === 'init') {
         if (signal?.aborted) break
         sessionId = raw.session_id ?? ''
+        if (sessionId) onSession?.(sessionId)
         // ACP는 세션 초기화가 끝나야 모델을 고를 수 있다.
         if (model) {
           try {
@@ -123,11 +124,11 @@ export function createLimiter(limit: number) {
   }
 }
 
-type SessionDeps = { activity?: (id: symbol, working: boolean) => void; index: SessionIndex; beginDelegate?: (def: AgentDef) => () => void; cwd: string; env: Record<string, string>; review: Reviewer; ask: Ask }
+type SessionDeps = { activity?: (id: symbol, working: boolean) => void; index: SessionIndex; beginDelegate?: (def: AgentDef) => () => void; cwd: string; env: Record<string, string>; review: Reviewer; ask: Ask; sessionId?: (def: AgentDef, id: string) => void; sessionDone?: (def: AgentDef, id: string, error?: string) => void }
 
 type ServerDeps = SessionDeps & { def: AgentDef; role?: string; model?: string; limit: ReturnType<typeof createLimiter> }
 
-export function subagentTool({ def, index, beginDelegate, activity, cwd, env, review, ask, role, model, limit }: ServerDeps) {
+export function subagentTool({ def, index, beginDelegate, activity, cwd, env, review, ask, role, model, limit, sessionId, sessionDone }: ServerDeps) {
   return tool(
     DELEGATE_TOOL,
     `같은 작업 폴더에서 ${def.name}에 독립된 작업을 맡깁니다. 작업에 필요한 내용을 모두 적으세요. 최종 답변과 권한 판단 기록을 돌려줍니다. 권한 요청은 자동으로 검토하고 위험한 요청은 사용자에게 묻습니다.${role ? ` 맡길 일: ${role}` : ''}`,
@@ -156,13 +157,14 @@ export function subagentTool({ def, index, beginDelegate, activity, cwd, env, re
         const finish = beginDelegate?.(def)
         try {
           activity?.(id, true)
-          return await runSubagent({ sdk, task, cwd, env, ask: askAndLog, signal, name: def.name, model })
+          return await runSubagent({ sdk, task, cwd, env, ask: askAndLog, signal, name: def.name, model, onSession: (id) => sessionId?.(def, id) })
         } finally {
           finished = true
           activity?.(id, false)
           finish?.()
         }
       }, signal)
+      if (result.sessionId) sessionDone?.(def, result.sessionId, result.error ?? undefined)
       return { content: [{ type: 'text' as const, text: report(def.name, result, log, asked) }], ...(result.error && !result.text ? { isError: true } : {}) }
     },
   )
@@ -172,6 +174,16 @@ export function subagentTool({ def, index, beginDelegate, activity, cwd, env, re
 export function subagentServer(deps: ServerDeps): McpSdkServerConfigWithInstance {
   return createSdkMcpServer({ name: deps.def.id, version: WWG_VERSION, tools: [subagentTool(deps)] })
 }
+
+// 부모 Claude 세션이 띄운 하위 세션의 session id를 모은다. 세션 키를 매번 새로 받으므로 현재 부모를 읽는다
+function idTracker(current: () => string | undefined, record: (parent: string, def: AgentDef, sessionId: string) => void) {
+  return (def: AgentDef, sessionId: string) => {
+    const parent = current()
+    if (parent) record(parent, def, sessionId)
+  }
+}
+
+export type SubagentRecord = { parent: string; def: AgentDef; sessionId: string }
 
 export function subagentOptions(defs: AgentDef[], settings: SubagentSettings, deps: SessionDeps): Pick<LibraryOptions, 'append' | 'mcpServers'> {
   if (settings.mode === 'off') return {}

@@ -64,6 +64,7 @@ export function registerDesk(
     return result.data
   })
   handle('wwg:deskFiles', async () => desk.files.pick(await pick()))
+  handle('wwg:teamPlan', async (input) => desk.planTeam(input))
   handle('wwg:desk', async (input) => {
     const args = action.safeParse(input)
     if (!args.success) throw new Error('잘못된 요청')

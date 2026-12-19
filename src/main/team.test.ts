@@ -14,6 +14,7 @@ test('계획과 구현 뒤에 독립 검토와 QA를 함께 실행하고 같은 
     log.push(step)
     switch (step.stage) {
       case 'plan': return '작업 범위 정리'
+      case 'check': return '계획 검토'
       case 'build': return '초기 변경'
       case 'fix': return '수정 완료'
       case 'review': return step.round ? '통과\nWWG_VERDICT: PASS' : '범위 검사 누락\nWWG_VERDICT: FIX'
@@ -40,4 +41,30 @@ test('불명확한 판정은 멈추고 재검토 한도를 넘기지 않는다',
     expect(steps).toBe(count)
     expect(result.outcome).toBe(outcome)
   }
+})
+
+test('빠름 수준은 코드 검토와 재수정을 건너뛰고 테스트만 확인한다', async () => {
+  const log: StepRequest[] = []
+  const result = await runTeam('일', 2, async (step) => {
+    log.push(step)
+    if (step.stage === 'test') return '문제\nWWG_VERDICT: FIX'
+    return '응답'
+  }, 'quick')
+  expect(log.map((s) => s.stage)).toEqual(['plan', 'build', 'test', 'report'])
+  expect(result.outcome).toBe('fix')
+})
+
+test('정밀 수준은 구현 전에 계획을 검토하고 재수정 한도까지 반복한다', async () => {
+  const log: StepRequest[] = []
+  let round = 0
+  const result = await runTeam('일', 1, async (step) => {
+    log.push(step)
+    if (step.stage === 'review') { round++; return round === 1 ? '문제\nWWG_VERDICT: FIX' : '통과\nWWG_VERDICT: PASS' }
+    if (step.stage === 'test') return round === 1 ? '통과\nWWG_VERDICT: PASS' : '통과\nWWG_VERDICT: PASS'
+    return '응답'
+  }, 'thorough')
+  expect(log.map((s) => s.stage)).toEqual(['plan', 'check', 'build', 'review', 'test', 'fix', 'review', 'test', 'report'])
+  expect(log[1].instructions).toContain('계획을 검토')
+  expect(log[2].instructions).toContain('계획 검토')
+  expect(result.outcome).toBe('pass')
 })

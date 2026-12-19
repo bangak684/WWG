@@ -38,7 +38,7 @@ export function questionWindow(entries: Entry[], at: number) {
 const TAG = '> 인용\n'
 export const MAX_QUOTE = 8000
 
-// 텍스트로 직렬화하면 기존 암호화 초안과 CLI 대화 복원에서 인용 위치가 유지된다.
+// 텍스트로 직렬화하면 기존 초안과 CLI 대화 복원에서 인용 위치가 유지된다.
 export function writeQuotes(quotes: string[], body: string) {
   return quotes.map(q => TAG + q.split('\n').map(line => '> ' + line).join('\n') + '\n\n').join('') + body
 }

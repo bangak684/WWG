@@ -1,7 +1,8 @@
+import { importBytes, signature } from './image-format'
 import { thumbnail } from './thumbnail'
 import { randomUUID } from 'node:crypto'
 import { constants, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { mkdtemp, open, realpath, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -38,14 +39,7 @@ export function createPictureStore(limit = MAX_IMAGES * (MAX_IMAGE_BASE64 + 48))
   }
 }
 
-export function signature(b: Buffer): string | null {
-  if (b.length < 12) return null
-  if (b.readBigUInt64BE(0) === 0x89504e470d0a1a0an) return 'image/png'
-  if (b[0] === 255 && b[1] === 216 && b[2] === 255) return 'image/jpeg'
-  if (['GIF87a', 'GIF89a'].includes(b.toString('latin1', 0, 6))) return 'image/gif'
-  if (b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'image/webp'
-  return null
-}
+export { signature } from './image-format'
 
 // 이미지 블록을 받지 않는 로컬 CLI도 파일을 열 수 있다. 전송할 때만 복사한다.
 // 사용자 파일의 이름이나 경로가 명령문에 섞이지 않게 하고 원본은 건드리지 않는다.
@@ -83,7 +77,7 @@ export async function readPicture(dir: string, input: string, confirm?: (file: s
   try {
     const fileUrl = /^file:\/\/\//i.test(input)
     if (!fileUrl && /^[a-z][\w+.-]*:/i.test(input)) return { problem: 'format' }
-    const path = fileUrl ? fileURLToPath(input) : input
+    const path = fileUrl ? fileURLToPath(input) : input.startsWith('~/') ? join(homedir(), input.slice(2)) : input
     if (!isPicturePath(path) || /[\u0000-\u001f\u007f]/.test(path)) return { problem: 'format' }
     const root = resolve(dir)
     const wanted = resolve(root, path)
@@ -107,7 +101,11 @@ export async function readPicture(dir: string, input: string, confirm?: (file: s
         offset += bytesRead
       }
       const mime = signature(bytes)
-      if (!mime) return { problem: 'format' }
+      if (!mime) {
+        const converted = await importBytes(bytes)
+        if ('problem' in converted) return { problem: converted.problem === 'imageLarge' ? 'large' : converted.problem === 'imagePixels' ? 'pixels' : 'format' }
+        return preview ? thumbnail(Buffer.from(converted.data.split(',')[1], 'base64')) : converted
+      }
       return preview ? thumbnail(bytes) : { data: 'data:' + mime + ';base64,' + bytes.toString('base64') }
     } finally { await file.close() }
   } catch {

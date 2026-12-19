@@ -4,7 +4,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { createAgentStore, createSessionIndex } from './agents'
 import { CliScanner } from './cli-inventory'
-import { compareVersion, install, type InstallCommand, UpdateError } from './cli-installer'
+import { compareVersion, install, type InstallCommand, runInstaller, UpdateError, verifyVersions } from './cli-installer'
 
 const folders: string[] = []
 afterEach(() => { for (const path of folders.splice(0)) rmSync(path,{recursive:true,force:true}) })
@@ -53,6 +53,27 @@ function fixture() {
   return {home,roots,path,run,trash,reveal,externalBusy,deactivate,ask,store,manager,agents,ctl,manage,cli,file,link,formula,manifest,brew,local,npmPrefix,npm,brewBin,dshDir,dsh,opencode,cfg}
 }
 
+test('Finder 실행 시 Claude 기본 설치 위치를 찾고 PATH 우선순위와 새 버전을 반영한다', async () => {
+  const f = fixture()
+  const index = createSessionIndex(join(f.home, 'index.json'))
+  const agent = createAgentStore(f.cfg, '/usr/bin', index, { roots: f.roots })
+  const install = (v: string) => f.link(f.file(join(f.local, 'share/claude/versions', v)), f.cli('claude'))
+  const cli = install('2.1.345')
+  expect(agent.claudePath()).toBe(cli)
+  expect(agent.settings().find(a => a.id === 'claude')).toMatchObject({ installed: true, enabled: false })
+  const row = async () => (await agent.maintenance.inventory(f.manager)).installed.find(i => i.id === 'claude')
+  expect(await row()).toMatchObject({ path: cli, version: '2.1.345', update: true, updateCommand: cli + ' update', uninstall: false })
+  install('2.1.346')
+  expect(await row()).toMatchObject({ path: cli, version: '2.1.346' })
+  const first = f.file(join(f.home, 'custom bin/claude'))
+  const priority = createAgentStore(f.cfg, dirname(first), index, { roots: f.roots })
+  expect(priority.claudePath()).toBe(first)
+  unlinkSync(first)
+  expect(priority.claudePath()).toBe(cli)
+  unlinkSync(cli)
+  expect(priority.claudePath()).toBeUndefined()
+})
+
 test('탐색은 명령을 실행하지 않고 설치 경로, 공식 인자와 직접 입력 필요 여부를 구분한다', async () => {
   const f=fixture()
   const marker=join(f.home,'executed')
@@ -71,8 +92,9 @@ test('탐색은 명령을 실행하지 않고 설치 경로, 공식 인자와 �
   expect(candidates.find(c=>c.name==='Gemini CLI')).toMatchObject({command:f.cli('gemini'),args:['--acp']})
   expect(candidates.find(c=>c.name==='GitHub Copilot')?.args).toEqual(['--acp','--stdio'])
   expect(candidates.find(c=>c.name==='Kiro CLI')?.args).toEqual(['acp'])
-  expect(candidates.filter(c=>c.manual)).toHaveLength(1)
-  expect(candidates.some(c=>/other|claude|kimi/i.test(c.command))).toBe(false)
+  expect(candidates.filter(c=>c.manual)).toHaveLength(2)
+  expect(candidates.some(c=>/other|kimi/i.test(c.command))).toBe(false)
+  expect(candidates.find(c=>c.command===f.cli('claude-code-acp'))?.manual).toBe(true)
   expect((await f.ctl.inventory(f.manager,'other')).candidates.find(c=>c.manual&&c.name==='other')?.path).toBe(f.cli('other'))
   await expect(f.ctl.inventory(f.manager,'gemini\n')).rejects.toThrow()
   expect(f.run).not.toHaveBeenCalled()
@@ -98,7 +120,7 @@ test('기본 CLI는 목록에서만 제거하고 재실행과 복구가 가능�
 
 test('업데이트 대상은 메인에서만 결정하며 경로와 추가 인자를 받을 수 없다',async () => {
   const f=fixture()
-  for(const [op,id] of [['run','deepseek'],['update','../dsh'],['uninstall',{command:'/bin/sh'}],['updateAll','deepseek'],['hide','claude'],['update','-v']]) {
+  for(const [op,id] of [['run','deepseek'],['update','../dsh'],['uninstall',{command:'/bin/sh'}],['updateAll','deepseek'],['hide','none'],['update','-v']]) {
     await expect(f.manage(op,id)).rejects.toThrow('잘못된 요청')
   }
   f.file(join(f.dshDir,'package.json'), JSON.stringify({name:'third-party',version:'1.0.0',bin:{dsh:'lib/bin.js'}}))
@@ -206,7 +228,7 @@ test('출처가 불명확한 실행 파일은 직접 관리하며 자체 설치 
   expect((await scanner.inspect(f.agents.all.find(a=>a.id==='muse')!)).info.update).toBe(false)
   expect((await scanner.inspect(f.agents.all.find(a=>a.id==='hermes')!)).info.update).toBe(false)
   const cmd = {prefix:f.local,file:f.cli('muse'),target:'muse',fingerprint:'verified',kind:'muse' as const}
-  await install(cmd,false,undefined,f.run,async()=>{})
+  await install(cmd,false,'1.5.1-R11278.1',f.run,async()=>{})
   expect(f.run.mock.calls[0][0]).toEqual({file:f.cli('muse'),args:[],museInstall:true})
   await expect(install(cmd,true,undefined,f.run,async()=>{})).rejects.toThrow(UpdateError)
 })
@@ -285,7 +307,7 @@ test('프로바이더 목록은 미설치 항목도 표시하고 Claude를 실�
   const read = async () => (await f.ctl.inventory(f.manager)).providers
   const catalog = await read()
   expect(new Set(catalog.map(c=>c.catalogId)).size).toBe(48)
-  expect(catalog.find(c=>c.catalogId==='claude')).toMatchObject({paused:true,path:null})
+  expect(catalog.find(c=>c.catalogId==='claude')).toMatchObject({path:f.cli('claude'),registered:'claude'})
   expect(catalog.find(c=>c.catalogId==='pi')).toMatchObject({command:'pi-acp',path:null,registered:'pi'})
   expect(catalog.find(c=>c.catalogId==='omp')).toMatchObject({args:['--mode','acp'],path:f.cli('omp')})
   expect(catalog.find(c=>c.catalogId==='copilot')).toMatchObject({args:['--acp','--stdio'],path:f.cli('copilot')})
@@ -322,4 +344,136 @@ test('직접 설치한 CLI를 먼저 사용하고 실행기 항목은 추가를 
   expect((await f.manage('hide','cline')).results[0].state).toBe('removed')
   expect(existsSync(f.cli('npx'))).toBe(true)
   expect(f.run).not.toHaveBeenCalled()
+})
+
+test('실제 실행기 경유로 stderr의 agy 도움말을 읽고 교체 전후 버전까지 확인한다', async () => {
+  const f = fixture()
+  const state = join(f.local,'bin','agy-version')
+  f.file(state,'1.5.9')
+  f.file(f.cli('agy'), [
+    '#!/bin/sh',
+    'state="$(dirname "$0")/agy-version"',
+    'case "$1" in',
+    '  --help) printf "Available subcommands:\\n  \\033[1mupdate\\033[0m          Update CLI\\n" >&2 ;;',
+    '  --version) cat "$state" ;;',
+    '  update) echo "1.6.0" > "$state" ;;',
+    '  *) exit 77 ;;',
+    'esac',
+  ].join('\n'))
+  f.run.mockImplementation(runInstaller)
+  expect((await f.ctl.inventory(f.manager)).installed.find(i=>i.id==='antigravity')?.updateCommand).toBe(f.cli('agy') + ' update')
+  expect(f.run).not.toHaveBeenCalled()
+  expect((await f.manage('update','antigravity')).results[0]).toMatchObject({state:'updated',message:'1.5.9 → 1.6.0'})
+  expect(f.run.mock.calls.map(([c])=>c.args)).toEqual([['--help'],['--version'],['update'],['--version']])
+  expect((await f.manage('update','antigravity')).results[0]).toMatchObject({state:'current',message:'버전 유지 · 1.6.0'})
+})
+
+test('Claude의 update|upgrade 표기를 지원하고 승인한 링크의 실제 버전을 다시 읽는다', async () => {
+  const f = fixture()
+  const point = (version: string) => f.link(f.file(join(f.local,'share/claude/versions',version)), f.cli('claude'))
+  const file = point('2.1.345')
+  f.run.mockImplementation(async cmd => {
+    if (cmd.args[0] === '--help') return '  update|upgrade                        Check for updates and install if available'
+    point('2.1.346')
+    return ''
+  })
+  expect((await f.manage('update','claude')).results[0]).toMatchObject({state:'updated',message:'2.1.345 → 2.1.346'})
+  expect(f.ask.mock.calls[0][0]).toContain(file + ' update')
+  expect(f.run.mock.calls[1][0]).toEqual({file,args:['update']})
+  expect((await f.manage('trash','claude')).results[0].state).toBe('skipped')
+  expect(f.trash).not.toHaveBeenCalled()
+})
+
+test('전용 명령이 없거나 버전 조회 중 설치본이 바뀌면 중단한다', async () => {
+  const f = fixture()
+  const file = f.file(f.cli('agy'))
+  f.run.mockResolvedValueOnce('  update-cache   Refresh\n  --update  enabled\n  upgrade  broken\n  update through the package manager')
+  expect((await f.manage('update','antigravity')).results[0]).toMatchObject({state:'failed',message:expect.stringContaining('도움말')})
+  f.run.mockResolvedValueOnce('  update  Update CLI').mockImplementationOnce(async () => {
+    f.link(f.file(join(f.home,'replacement')),file)
+    return '1.5.0'
+  })
+  expect((await f.manage('update','antigravity')).results[0].state).toBe('skipped')
+  expect(f.run.mock.calls.map(([c])=>c.args)).toEqual([['--help'],['--help'],['--version']])
+})
+
+test('Hermes는 옵션 지원을 먼저 확인하고 같은 릴리스의 Git 커밋 변경도 표시한다', async () => {
+  const f = fixture()
+  const dir = join(f.home,'.hermes/hermes-agent')
+  const file = f.file(f.cli('hermes'),'exec "'+dir+'/venv/bin/python" "'+dir+'/hermes" "$@"')
+  const help = '    update              Update Hermes Agent to the latest version'
+  f.run.mockResolvedValueOnce(help).mockResolvedValueOnce('usage: hermes update [--backup] [--no-gateway-restart]')
+  expect((await f.manage('update','hermes')).results[0]).toMatchObject({state:'failed',message:expect.stringContaining('--yes')})
+  expect(f.run).toHaveBeenCalledTimes(2)
+  f.run.mockResolvedValueOnce(help).mockResolvedValueOnce('usage: hermes update [--backup] [--yes] [--no-gateway-restart]')
+    .mockResolvedValueOnce('Hermes Agent v0.21.3 (2026.9.14) · upstream f639e171\nPython: 3.11.15')
+    .mockResolvedValueOnce('').mockResolvedValueOnce('Hermes Agent v0.21.3 (2026.9.14) · upstream a1234567')
+  expect((await f.manage('update','hermes')).results[0]).toMatchObject({state:'updated',message:'0.21.3+f639e171 → 0.21.3+a1234567'})
+  expect(f.run.mock.calls[5][0]).toEqual({file,args:['update','--yes','--no-gateway-restart','--backup']})
+  expect(f.ask.mock.calls[1][0]).toContain('자동 승인')
+})
+
+test('Muse 런처는 활성 바이너리와 빌드 번호로 검증하며 실행 파일이 없으면 성공 처리하지 않는다', async () => {
+  const f = fixture()
+  const muse = f.file(f.cli('muse'),'MUSE_LAUNCHER_INSTALL:-0\nupdate_binary "$dir"\nmuse-stable')
+  const version = (v:string) => { f.file(f.cli('.muse-version'),v+'\n'); f.file(f.cli('muse-bin-'+v)) }
+  version('1.5.1-R9.1')
+  f.run.mockImplementationOnce(async () => {version('1.5.1-R10.1');return ''})
+  expect((await f.manage('update','muse')).results[0]).toMatchObject({state:'updated',message:'1.5.1-R9.1 → 1.5.1-R10.1'})
+  expect(f.ask.mock.calls[0][0]).toContain('MUSE_LAUNCHER_INSTALL=1 '+muse)
+  f.run.mockImplementationOnce(async () => {unlinkSync(f.cli('muse-bin-1.5.1-R10.1'));return ''})
+  expect((await f.manage('update','muse')).results[0].state).toBe('failed')
+})
+
+test('독립 OpenCode는 upgrade 별칭과 curl 지원을 확인하고 Homebrew보다 앞선 선택 경로를 이용한다', async () => {
+  const f = fixture()
+  const file = f.file(join(f.home,'.opencode/bin/opencode'))
+  const store = createAgentStore(f.cfg,dirname(file)+delimiter+f.path,createSessionIndex(join(f.home,'sessions.json')),{roots:f.roots,run:f.run})
+  f.run.mockResolvedValueOnce('  upgrade, update    Upgrade OpenCode to the latest or a specific version')
+    .mockResolvedValueOnce('  --method, -m choice    Installation method to use (choices: curl, npm, pnpm, bun, yarn, vp, brew, winget)')
+    .mockResolvedValueOnce('opencode v2.5.1').mockResolvedValueOnce('').mockResolvedValueOnce('opencode v2.6.3')
+  const result = await store.maintenance.manage('update','opencode',f.ask,f.manager)
+  expect(result.results[0]).toMatchObject({state:'updated',message:'2.5.1 → 2.6.3'})
+  expect(f.run.mock.calls[3][0]).toEqual({file,args:['upgrade','--method','curl']})
+})
+
+test('Homebrew 포뮬러의 tap과 cask를 구분하고 출처가 불일치하면 중단한다', async () => {
+  const f = fixture()
+  f.file(join(f.brew,'Cellar/opencode-v2/2.5.1/INSTALL_RECEIPT.json'),JSON.stringify({source:{tap:'anomalyco/tap'}}))
+  f.link(f.file(join(f.brew,'Caskroom/claude-code@latest/2.1.346/claude')),join(f.brew,'bin/claude'))
+  const inventory = (await f.ctl.inventory(f.manager)).installed
+  expect(inventory.find(i=>i.id==='claude')?.updateCommand).toBe(f.brewBin+' upgrade --cask claude-code@latest')
+  expect(inventory.find(i=>i.id==='opencode')?.updateCommand).toBe(f.brewBin+' upgrade --formula anomalyco/tap/opencode-v2')
+  await f.manage('update','claude')
+  expect(f.run.mock.calls[0][0]).toEqual({file:f.brewBin,args:['upgrade','--cask','claude-code@latest']})
+  f.run.mockImplementationOnce(async () => {f.formula('opencode','opencode','2.6.3');return ''})
+  expect((await f.manage('update','opencode')).results[0]).toMatchObject({state:'failed',message:expect.stringContaining('출처')})
+  f.link(f.file(join(f.brew,'Caskroom/other/2.1.346/claude')),join(f.brew,'bin/claude'))
+  expect((await f.manage('update','claude')).results[0].state).toBe('skipped')
+  f.file(join(f.brew,'Cellar/opencode/2.6.3/INSTALL_RECEIPT.json'),JSON.stringify({source:{tap:'other/tap'}}))
+  expect((await f.manage('update','opencode')).results[0].state).toBe('skipped')
+  expect(f.run).toHaveBeenCalledTimes(2)
+})
+
+test('npm의 잘못된 응답, 설치 버전 불일치와 다운그레이드를 성공 처리하지 않는다', async () => {
+  const f = fixture()
+  f.run.mockResolvedValueOnce('invalid SECRET')
+  expect((await f.manage('update','deepseek')).results[0]).toMatchObject({state:'failed',message:expect.not.stringContaining('SECRET')})
+  f.run.mockResolvedValueOnce('"0.3.1"').mockResolvedValueOnce('')
+  expect((await f.manage('update','deepseek')).results[0]).toMatchObject({state:'failed',message:expect.stringContaining('0.3.1')})
+  f.run.mockImplementationOnce(async () => { f.formula('opencode','opencode-v2','2.4.0');return '' })
+  expect((await f.manage('update','opencode')).results[0]).toMatchObject({state:'failed',message:expect.stringContaining('낮아졌습니다')})
+  expect(verifyVersions('2.5.1','2.5.1_1')).toBe('updated')
+  expect(()=>verifyVersions('2.5.1_2','2.5.1_1')).toThrow()
+})
+
+test('종료 코드 0의 명시적 오류와 버전 확인 실패 시 원문을 노출하지 않는다', async () => {
+  const f = fixture()
+  const file = f.file(f.cli('agy'),'#!/bin/sh\necho "Error: update failed SECRET" >&2\nexit 0\n')
+  await expect(runInstaller({file,args:['update']})).rejects.toThrow(/^설치 도구가 작업을 완료하지 못했습니다\.$/)
+  f.run.mockResolvedValueOnce('  update      Update CLI').mockResolvedValueOnce('1.5.9').mockResolvedValueOnce('').mockResolvedValueOnce('unknown SECRET')
+  const result = (await f.manage('update','antigravity')).results[0]
+  expect(result).toMatchObject({state:'failed',message:expect.stringContaining('업데이트 결과 확인 중')})
+  expect(result.message).not.toContain('SECRET')
+  expect(f.ctl.activity().phase).toBeUndefined()
 })

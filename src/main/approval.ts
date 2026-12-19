@@ -30,7 +30,7 @@ const DANGER: Array<[RegExp, string]> = [
 ]
 
 // 자격 정보가 든 파일. 읽기도 묻는다
-const SECRET = /(^|[/\s'"=])(\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|\.config\/gh)(\/|$|[\s'"])|(^|[/\s'"=])\.env(\.[\w-]+)?($|[\s'"])|\bid_(rsa|ed25519|ecdsa|dsa)\b|\.(pem|p12|key|keychain(-db)?)($|[\s'"])/
+const SECRET = /(^|[/\s'"=])(\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|\.config\/gh|\.dsh|\.credentials\.yaml|wwg-profiles|\.claude\/wwg-profiles)(\/|$|[\s'"])|(^|[/\s'"=])\.env(\.[\w-]+)?($|[\s'"])|\bid_(rsa|ed25519|ecdsa|dsa)\b|\.(pem|p12|key|keychain(-db)?)($|[\s'"])/
 
 // 줄 전체가 이것뿐이면 읽기만 하는 명령이다
 const SAFE_COMMAND = /^(ls|pwd|cat|head|tail|wc|grep|rg|ag|echo|printf|which|type|file|stat|du|df|tree|sort|uniq|diff|true|date|whoami|uname|basename|dirname|realpath|jq|git\s+(status|diff|log|show|branch(\s+(-a|-r|--list|-v+|--show-current))*|rev-parse|ls-files|remote(\s+-v)?|blame|describe)|(npm|pnpm|yarn|bun)\s+(test|run\s+(test|lint|typecheck|build|check)|ls|outdated)|npx\s+(tsc|vitest|jest|eslint|prettier\s+--check)|tsc|vitest|jest|eslint|pytest|python3?\s+-m\s+(pytest|unittest)|go\s+(test|vet|build)|cargo\s+(test|check|build|clippy)|node\s+--version|\S+\s+--(version|help))(\s|$)/
@@ -182,7 +182,7 @@ export const REVIEW_MODEL = 'haiku'
 export const REVIEW_TIMEOUT_MS = 30_000
 
 // Claude Agent SDK로 검토한다. 도구 없이 한 번만 답하게 하고, 세션 기록을 남기지 않는다(WWG 세션 목록에 섞이지 않게)
-export function createClaudeReviewer(query: QueryFn, base: { env: Record<string, string>; claudePath?: string; model?: string }): Reviewer {
+export function createClaudeReviewer(query: QueryFn, base: { env: Record<string, string>; model?: string }): Reviewer {
   return async (request, signal) => {
     const abortController = new AbortController()
     const stop = () => abortController.abort()
@@ -201,7 +201,6 @@ export function createClaudeReviewer(query: QueryFn, base: { env: Record<string,
           persistSession: false,
           env: base.env,
           abortController,
-          ...(base.claudePath ? { pathToClaudeCodeExecutable: base.claudePath } : {}),
         },
       })) {
         const raw = m as unknown as { type: string; subtype?: string; result?: string; message?: { content: unknown } }

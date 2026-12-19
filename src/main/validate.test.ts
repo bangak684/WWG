@@ -2,8 +2,8 @@ import { expect, test } from 'vitest'
 import { isAnswer, isMode } from './validate'
 
 test('허용한 모드만 통과한다', () => {
-  for (const m of ['default', 'acceptEdits', 'plan', 'auto']) expect(isMode(m)).toBe(true)
-  for (const m of ['bypassPermissions', 'dontAsk', '', null, 1]) expect(isMode(m)).toBe(false)
+  for (const m of ['default', 'acceptEdits', 'plan', 'auto', 'readOnly', 'autoApprove', 'fullAccess', 'allowAll']) expect(isMode(m)).toBe(true)
+  for (const m of ['bypassPermissions', 'dontAsk', 'agent-full-access', 'danger-full-access', '', null, 1]) expect(isMode(m)).toBe(false)
 })
 
 test('답의 모양을 검사한다', () => {

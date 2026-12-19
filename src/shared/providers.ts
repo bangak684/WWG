@@ -1,7 +1,7 @@
 // Claude 세션이 모델을 부르는 곳. ACP 에이전트는 자기 설정을 따르므로 상관없다
 export type ProviderKind = 'login' | 'anthropic' | 'bedrock' | 'vertex' | 'custom'
 
-// 비밀(키, 토큰)은 여기에 없다. 메인 프로세스가 따로 암호화해 두고 화면에는 있는지만 알린다
+// 비밀(키, 토큰)은 여기에 없다. 하네스 설정에 보관하고 화면에는 유무만 알린다
 export type ProviderConfig = {
   id: string
   name: string
@@ -13,8 +13,8 @@ export type ProviderConfig = {
   model?: string // 비우면 Claude Code의 기본 모델
   smallModel?: string // 비우면 Claude Code가 정한다
 }
-export type ProviderView = ProviderConfig & { hasSecret: boolean }
-export type ProviderState = { providers: ProviderView[]; folders: Record<string, string>; secretsAvailable: boolean }
+export type ProviderView = ProviderConfig & { hasSecret: boolean; legacySecret?: boolean; keyError?: boolean }
+export type ProviderState = { providers: ProviderView[]; folders: Record<string, string> }
 
 // 화면이 보내는 저장 요청. id가 없으면 새로 만든다.
 // secret: 없으면 그대로 두고, null이면 지우고, 글이면 바꾼다

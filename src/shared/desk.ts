@@ -5,16 +5,53 @@ export const receiver = (id: string): id is Receiver => id === DESKTOP
 export type ChatAgent = Receiver | typeof IMAGE
 export const chatAgent = (id: string): id is ChatAgent => id === IMAGE || receiver(id)
 export type Role = { id: string; name: string; instructions: string; agent: string; model: string; effort: string }
+export type TeamSlot = 'build' | 'review' | 'test'
+export const WORKERS = { worker: '워커', front: '프론트 워커', heavy: '헤비 워커', writer: '라이터' } as const
+export type WorkerKind = keyof typeof WORKERS
+export type Assignment = { id: number; kind: WorkerKind; title: string; task: string; scope: string[]; after: number[] }
+export const MAX_ASSIGNMENTS = 6
+export const MAX_WORKERS = 4
+export type TeamRouting = {
+  parallel: number
+  front: Role; heavy: Role; writer: Role; advisor?: Role
+  fallback?: Pick<Role, 'agent' | 'model' | 'effort'>
+}
+export const teamSlots = (routing?: TeamRouting) => Math.max(2, routing?.parallel ?? 1)
+export type TeamBoard = { parallel: number; tasks: Assignment[]; notice?: string }
+// 협업 수준. 검증 단계와 재수정 한도, 구현 전 계획 검토 여부를 정한다
+export type TeamLevel = 'quick' | 'standard' | 'thorough'
+export const TEAM_LEVELS: Record<TeamLevel, { name: string; summary: string; checks: ('review' | 'test')[]; planCheck: boolean; minLimit: number; maxLimit: number; defaultLimit: number }> = {
+  quick: { name: '빠름', summary: '구현 후 테스트만 확인합니다. 코드 검토와 재수정은 하지 않습니다.', checks: ['test'], planCheck: false, minLimit: 0, maxLimit: 0, defaultLimit: 0 },
+  standard: { name: '표준', summary: '구현 후 코드 검토와 테스트를 각각 진행하고, 필요하면 재수정합니다.', checks: ['review', 'test'], planCheck: false, minLimit: 0, maxLimit: 2, defaultLimit: 1 },
+  thorough: { name: '정밀', summary: '구현 전 계획을 검토하고, 구현 후 코드 검토·테스트와 재수정을 반복합니다.', checks: ['review', 'test'], planCheck: true, minLimit: 0, maxLimit: 2, defaultLimit: 2 },
+}
+export const TEAM_LEVEL_ORDER: TeamLevel[] = ['quick', 'standard', 'thorough']
+export function teamLimit(level: TeamLevel, limit: number): number {
+  const spec = TEAM_LEVELS[level]
+  const value = Number.isFinite(limit) ? Math.round(limit) : spec.defaultLimit
+  return Math.min(spec.maxLimit, Math.max(spec.minLimit, value))
+}
+export function teamRequestCount(level: TeamLevel, limit: number): number {
+  const spec = TEAM_LEVELS[level]
+  return 1 + (spec.planCheck ? 1 : 0) + 1 + spec.checks.length + teamLimit(level, limit) * (1 + spec.checks.length) + 1
+}
+// AI가 제안한 팀 구성. 세 역할의 이름·지침과 CLI·모델·추론 강도를 담는다
+export type TeamPlan = { summary: string; limit: number; build: Role; review: Role; test: Role }
+export type TeamPlanInput = { key: string; prompt: string; level?: TeamLevel }
 export type DesktopStatus = {
   installed: boolean; running: boolean; enabled: boolean; registered: boolean
   lastContact: number; lastPoll: number; issue: string
 }
-export const STAGES = { plan: '설계', build: '구현', review: '코드 검토', test: '테스트', fix: '재수정', report: '결과 정리' }
+export const STAGES = { plan: '설계', check: '계획 검토', build: '구현', review: '코드 검토', test: '테스트', fix: '재수정', report: '결과 정리' }
 export type Stage = keyof typeof STAGES
-export type TeamStep = { stage: Stage; round: number }
+export type TeamStep = { stage: Stage; round: number; taskId?: number; fallback?: boolean }
 export type Verdict = 'pass' | 'fix' | 'blocked'
 export const OUTCOMES = { pass: '검토·테스트 통과', fix: '추가 수정 필요', blocked: '판정 확인 필요' }
-export type TeamInput = { key: string; prompt: string; build: string; review: string; test: string; limit: number }
+export type TeamInput = {
+  key: string; prompt: string; build: string; review: string; test: string; limit: number; level?: TeamLevel
+  roles?: Record<TeamSlot, Role> // AI가 정한 역할을 그대로 쓴다. 없으면 build/review/test id로 설정의 역할을 찾는다
+  routing?: TeamRouting
+}
 export const MAX_JOBS = 6
 export const FILE_LIMIT = 8 * 1024 * 1024
 export const STATUSES = {
@@ -30,7 +67,7 @@ export type JobInput = {
 export type Update = { at: number; kind: 'progress' | 'question' | 'answer' | 'extra' | 'cancel'; text: string }
 export type Job = Omit<JobInput, 'files'> & {
   id: string; group: string; dir: string; created: number; updated: number; status: JobStatus
-  team?: TeamStep & { limit: number; outcome?: Verdict }
+  team?: TeamStep & { limit: number; level?: TeamLevel; outcome?: Verdict; board?: TeamBoard }
   step?: TeamStep & { verdict?: Verdict }
   imageUsage?: ImageUsage
   thread?: string; source: 'app' | 'desktop'; roleName?: string; roleInstructions?: string; key?: string; sessionId?: string; usedModel?: string; usedEffort?: string

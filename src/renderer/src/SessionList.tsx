@@ -3,9 +3,11 @@ import { WWG_VERSION } from '../../shared/version'
 import type { MultiSettings, SleepMode } from '../../shared/multi'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
 import { formatTokens, type Usage } from '../../shared/usage'
-import { CLAUDE, type AgentChoice, type OpenOptions, type Schedule, type SessionState } from '../../shared/types'
+import { CLAUDE, type AgentChoice, type OpenOptions, type Schedule, type SessionState, type SubagentRun } from '../../shared/types'
 import { FolderSchedules } from './Schedules'
 import { Glyph, Mark, type GlyphName } from './Mark'
+import type { AppUpdate } from '../../shared/app-update'
+import { UpdateShortcut } from './AppUpdate'
 import { Gear } from './Settings'
 import { rowFocusStep } from './shortcuts'
 import { LIST_MIN, ago, folderLimit, LIST_PAGE, rowDetails, SORTS, openId, type sessionList, type newSessionTarget, type AppState, type Found, type Row, type Sort } from './store'
@@ -22,6 +24,8 @@ type Handlers = {
   onAddWorkspace: () => void
   onRemoveWorkspace: (dir: string) => void
   onFolderProvider: (dir: string, id: string) => void
+  update: AppUpdate
+  onShowUpdate: () => void
   onShowSettings: () => void
   onShowUsage: () => void
   onSort: (sort: Sort) => void
@@ -36,6 +40,8 @@ type Handlers = {
   onManage: (sessionId: string, title: string) => void // 이름 바꾸기·고정·보관·삭제 창
   onToggleFolder: (dir: string) => void
   run: (work: Promise<unknown>) => void
+  onOpenSubagent?: (run: SubagentRun) => void
+  selectedSubagent?: string | null
 }
 
 export function OpenError({ error, retry }: { error: string; retry: () => void }) {
@@ -207,7 +213,7 @@ function NewSession({ state, agents, target, onPick, onWorktree, onOpen }: { sta
   )
 }
 
-export function SessionList({ awake, state, rows, agents, providers, pins, closed, sort, multi, usage, width, maxWidth, onWidth, hidden, newSession, ...handlers }: { awake?: SleepMode; state: Pick<AppState, 'workspaceStatus' | 'workspaces' | 'opening' | 'wanted' | 'selected' | 'schedules'>; rows: ReturnType<typeof sessionList>; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; maxWidth: number; onWidth: (width: number) => void; hidden: boolean; newSession: NewSessionProps } & Handlers) {
+export function SessionList({ awake, state, rows, agents, providers, pins, closed, sort, multi, usage, width, maxWidth, onWidth, hidden, newSession, subagents = [], ...handlers }: { awake?: SleepMode; state: Pick<AppState, 'workspaceStatus' | 'workspaces' | 'opening' | 'wanted' | 'selected' | 'schedules'>; rows: ReturnType<typeof sessionList>; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; maxWidth: number; onWidth: (width: number) => void; hidden: boolean; newSession: NewSessionProps; subagents?: SubagentRun[] } & Handlers) {
   const resize = (w: number) => {
     const next = Math.round(Math.min(maxWidth, Math.max(LIST_MIN, w)))
     if (next !== width) onWidth(next)
@@ -233,7 +239,7 @@ export function SessionList({ awake, state, rows, agents, providers, pins, close
       <div className="brand">
         <Mark size={22} />
         <strong>WWG</strong>
-        <span className="brand-version">{WWG_VERSION}</span>
+        <button className="brand-version" title="앱 업데이트 확인" onClick={handlers.onShowUpdate}>{WWG_VERSION}</button>
         {awake && awake !== 'off' && (
           <span className="awake" role="status" title="작업이 끝나거나 승인만 기다리면 잠자기 방지가 해제됩니다.">
             <Glyph name="bolt" size={11} />
@@ -242,6 +248,7 @@ export function SessionList({ awake, state, rows, agents, providers, pins, close
         )}
       </div>
 
+      <UpdateShortcut state={handlers.update} onOpen={handlers.onShowUpdate} />
       <div className="list-nav">
         <button className="quiet nav-home" aria-current={!state.selected ? 'page' : undefined} onClick={handlers.onHome}>
           <Glyph name="home" size={14} />
@@ -284,6 +291,42 @@ export function SessionList({ awake, state, rows, agents, providers, pins, close
       }}>
         {state.workspaceStatus === 'ready' && state.workspaces.length === 0 && (
           <p className="hint">폴더를 추가하면 그 폴더의 세션이 여기에 나옵니다.</p>
+        )}
+        {subagents.length > 0 && (
+          <section className="folder folder-group folder-subagents" aria-label="하위 에이전트">
+            <div className="folder-head">
+              <span className="folder-name group-name">
+                <Glyph name="users" size={13} />
+                <span>하위 에이전트</span>
+                <span className="folder-count">{subagents.length}</span>
+              </span>
+            </div>
+            <ul className="rows">
+              {subagents.map((run) => {
+                const running = run.state === 'running' || run.state === 'requires_action'
+                const stateText = running ? STATE_LABEL[run.state] : run.state === 'error' ? '오류' : '완료'
+                const badge = run.state === 'error' ? 'badge badge-error' : run.state === 'requires_action' ? 'badge badge-wait' : 'badge'
+                return (
+                  <li key={run.key} className="row-line">
+                    <button
+                      type="button"
+                      className={`row row-state-${run.state}`}
+                      aria-current={handlers.selectedSubagent === run.key ? 'true' : undefined}
+                      title={run.title}
+                      onClick={() => handlers.onOpenSubagent?.(run)}
+                    >
+                      <span className="row-main">
+                        <StateDot state={run.state} />
+                        <span className="row-title">{run.title || '하위 에이전트'}</span>
+                        {run.state !== 'idle' && <span className={badge}>{stateText}</span>}
+                      </span>
+                      <span className="row-meta">{agents.find((a) => a.id === run.agent)?.name ?? run.agent}{!running && run.endedAt ? ' · ' + ago(run.endedAt, Date.now()) : ''}</span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
         )}
         {/* 상태 묶음의 세션은 잠깐 머물다 가므로 폴더에도 그대로 둔다 */}
         <Group name="확인 필요" kind="waiting" found={waiting} {...group} />

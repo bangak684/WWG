@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WWG · 답변 속도 표시 비교</title>
+<style>
+*{box-sizing:border-box}
+:root{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif;background:#f5f6f8;color:#1c2938;line-height:1.5;word-break:keep-all;font-variant-numeric:tabular-nums}
+body{margin:0}main{max-width:850px;margin:5vh auto;padding:24px}
+header,nav,.row,.axis,.comparison{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.row,.axis{justify-content:space-between}header b{letter-spacing:2px}
+.tag{background:#fae8c8;color:#6b450b;font-size:13px;padding:4px 10px;border-radius:6px}
+h1{margin:24px 0 4px;font-size:clamp(25px,4vw,34px);letter-spacing:-1px}
+p{margin:0;color:#516074}nav{margin:24px 0 16px;gap:6px}
+button{border:1px solid #d4dbe3;border-radius:9px;background:white;color:inherit;min-height:40px;padding:7px 13px;font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+button[aria-pressed=true],#play{background:#173958;border-color:#173958;color:white}
+button:focus-visible,input:focus-visible{outline:3px solid #ca8300;outline-offset:3px}
+article,section{background:white;border:1px solid #dfe4ea;border-radius:16px;padding:22px}
+section{margin-bottom:16px}.row strong{font-size:15px}.timeline{margin:20px 0 0}
+#points{margin:0 9px;height:26px;position:relative}
+#points i{position:absolute;bottom:0;height:20px;background:#cfd9df;width:5px;border-radius:4px;transform:translateX(-50%)}
+#points i.past{background:#008167}input{display:block;accent-color:#008167;width:100%;height:24px;margin:1px 0;cursor:ew-resize}
+.axis,small{color:#52647b;font-size:13px}
+#clock{color:#006e5a;font-size:18px;font-weight:700}#play{min-width:75px}
+.comparison{align-items:stretch;gap:16px}article{flex:1 1 270px;display:flex;flex-direction:column;gap:12px}
+h2{margin:0;color:#536379;font-size:14px}.new{border-color:#7fc7b7;background:#f5fffb}.new h2,.new b{color:#006d56}
+article b{font-size:23px;letter-spacing:-.5px}article p{font-size:15px}article small{margin-top:auto}
+footer{padding:20px 3px;font-size:14px;display:grid;gap:7px}
+#formula{font-weight:650;color:#1c2938}
+@media(max-width:530px){main{margin:0 auto;padding:18px}article,section{padding:16px}button{font-size:13px}h1{margin-top:16px}.comparison{gap:10px}}
+</style>
+<main>
+<header><b>WWG</b><span class="tag">개선안 미리보기 · 모의 데이터</span></header>
+<h1>답변이 뜸해도 속도를 확인하려면</h1>
+<p>같은 답변을 두 방식으로 표시합니다. 모델 호출이나 사용량 차감 없이 비교할 수 있습니다.</p>
+<nav aria-label="재생할 상황">
+<button aria-pressed="true">2초 간격</button><button aria-pressed="false">연속 출력</button><button aria-pressed="false">도구 실행 후 재개</button><button aria-pressed="false">한 번에 수신</button>
+</nav>
+<section aria-label="시간 조절">
+<div class="row"><strong id="caption"></strong><button id="play">재생</button></div>
+<div class="timeline">
+<div id="points" aria-hidden="true"></div>
+<input id="time" aria-label="요청 경과 시간" type="range" min="0" max="12" step="0.05" value="10">
+<div class="axis"><span>전송</span><output id="clock" for="time"></output><span id="end"></span></div>
+</div>
+</section>
+<div class="comparison">
+<article><h2>기존 표시</h2><b id="old"></b><p id="before"></p><small id="why"></small></article>
+<article class="new"><h2>개선안</h2><b id="primary"></b><p id="extra"></p><small id="status"></small></article>
+</div>
+<footer>
+<p id="formula"></p>
+<p>요청 평균에는 첫 응답 대기와 도구 실행 시간도 포함합니다. 최근 속도는 같은 출력 구간에서 관측한 토큰 증가량을 시간으로 나눈 값입니다.</p>
+<p>막대 하나는 답변 한 조각입니다. 슬라이더를 움직이거나 재생을 눌러 시간에 따른 변화를 확인하세요.</p>
+</footer>
+</main>
+<script>
+const scenarios=[
+ {at:[2,4,6,8,10,12],size:10,end:12,preview:10,caption:'2초마다 10토큰씩 도착'},
+ {at:Array.from({length:21},(_,i)=>(i+5)/5),size:10,end:5,preview:3,caption:'첫 출력 1초 후부터 0.2초마다 10토큰씩 도착'},
+ {at:[1,1.5,2,2.5,8,8.5,9,9.5,10],tool:[2.75,8],size:10,end:10,preview:6,caption:'2.75초부터 8초까지 파일 읽기'},
+ {at:[5],size:40,end:5,preview:5,caption:'5초 뒤 40토큰이 한 번에 도착'}
+]
+const el=id=>document.getElementById(id)
+const time=el('time'),play=el('play'),buttons=Array.from(document.querySelectorAll('nav button'))
+const number=x=>x.toLocaleString('ko-KR',{maximumFractionDigits:2})
+const speed=x=>number(Math.round(x*10)/10)+'토큰/초'
+let scene,frame
+function reading(s,t) {
+ const times=s.at.filter(v=>v<=t)
+ const count=times.length*s.size,last=times.at(-1),age=count?t-last:0
+ const working=!!s.tool&&t>=s.tool[0]&&t<s.tool[1]
+ const finished=t>=s.end
+ let start=0,elapsed=0,delta=0
+ for(let i=1;i<times.length;i++){
+   const gap=times[i]-times[i-1]
+   if(gap>1.4)start=i
+   else{elapsed+=gap;delta+=s.size}
+ }
+ const rate=range=>range.length>=2&&last-range[0]>=.45?(range.length-1)*s.size/(last-range[0]):null
+ const oldRate=age<1.4?rate(times.slice(start).filter(v=>last-v<=3)):null
+ const old=finished?(elapsed>=.45?'평균 약 '+speed(delta/elapsed):'출력 약 '+count+'토큰'):
+   oldRate?'약 '+speed(oldRate):count?'속도 측정 대기':'첫 출력 대기'
+ const segment=s.tool&&last>=s.tool[1]?s.tool[1]:0
+ const samples=times.filter(v=>v>=segment&&last-v<=3)
+ const recent=rate(samples)
+ const average=count&&t>0?count/t:null
+ const primary=!count?'첫 답변 기다리는 중':working?'파일 읽는 중':!finished&&recent&&age<=3?'최근 약 '+speed(recent):'요청 평균 약 '+speed(average)
+ const extra=!count?number(t)+'초 경과':[
+   working||(!finished&&recent&&age<=3)?'요청 평균 약 '+speed(average):'출력 약 '+count+'토큰',
+   working&&recent?'직전 약 '+speed(recent):finished?(times.length===1?'한 번에 수신':'전체 '+number(t)+'초'):'마지막 출력 '+number(age)+'초 전'
+ ].join(' · ')
+ const status=count?'첫 출력 '+number(times[0])+'초 · '+times.length+'회 수신 · '+(finished?'완료':'진행 중'):'전송 후 첫 글자가 도착하는 시간을 측정합니다.'
+ const why=finished?'기존 방식은 연속 표본이 부족하면 완료 평균을 생략합니다.':!count?'아직 화면에 도착한 답변이 없습니다.':oldRate?'최근 3초의 연속 출력으로 속도를 표시합니다.':age>=1.4?'마지막 출력에서 1.4초가 지나 최근 속도가 사라졌습니다.':'현재 연속 출력 구간에 450ms 이상의 표본이 없습니다.'
+ const formula=average?'요청 평균 = '+count+'토큰 ÷ '+number(t)+'초 ≈ '+speed(average):'첫 출력이 도착하면 요청 평균을 계산합니다.'
+ return {old,before:'화면 출력 약 '+count+'토큰',why,primary,extra,status,formula}
+}
+function paint(){
+ const t=Number(time.value)
+ el('clock').textContent=number(t)+'초'
+ Object.entries(reading(scene,t)).forEach(([id,text])=>el(id).textContent=text)
+ Array.from(el('points').children).forEach((point,i)=>point.classList.toggle('past',scene.at[i]<=t))
+}
+function stop(){
+ cancelAnimationFrame(frame)
+ frame=undefined
+ play.textContent=Number(time.value)>=scene.end?'다시 재생':'재생'
+}
+function select(i){
+ scene=scenarios[i]
+ buttons.forEach((b,k)=>b.setAttribute('aria-pressed',String(k===i)))
+ time.max=scene.end
+ time.value=scene.preview
+ el('caption').textContent=scene.caption
+ el('end').textContent=scene.end+'초 완료'
+ el('points').replaceChildren(...scene.at.map(v=>{
+   const bar=document.createElement('i')
+   bar.style.left=100*v/scene.end+'%'
+   return bar
+ }))
+ stop()
+ paint()
+}
+buttons.forEach((b,i)=>b.onclick=()=>select(i))
+time.oninput=()=>{stop();paint()}
+play.onclick=()=>{
+ if(frame!==undefined){stop();return}
+ const offset=Number(time.value)>=scene.end||Number(time.value)===scene.preview?0:Number(time.value)
+ const start=performance.now()-offset*1000
+ play.textContent='일시정지'
+ const step=now=>{
+   const t=Math.min(scene.end,(now-start)/1000)
+   time.value=t
+   paint()
+   if(t<scene.end)frame=requestAnimationFrame(step)
+   else stop()
+ }
+ frame=requestAnimationFrame(step)
+}
+select(0)
+</script>
+</html>

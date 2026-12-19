@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import { applyOps, COMPACTED_NOTE, RESULT_LIMIT, toOps } from './entries'
+import type { Entry, EntryOp } from './types'
 
 const assistant = {
   type: 'assistant', uuid: 'a1', parent_tool_use_id: null,
@@ -23,6 +24,38 @@ test('어시스턴트 메시지는 글과 도구 호출로 나뉜다', () => {
 test('도구 결과는 같은 id의 도구 항목에 붙는다', () => {
   const entries = applyOps(applyOps([], toOps(assistant, 0)), toOps(toolResult('완료'), 1))
   expect(entries[1]).toEqual({ kind: 'tool', id: 't1', name: 'Edit', input: { file_path: 'a.ts' }, result: '완료', isError: false })
+})
+
+test('기록 전체를 한 번에 열어도 같은 id 교체 순서와 앞서 도착한 도구 결과 처리가 같다', () => {
+  const ops: EntryOp[] = [
+    ...toOps(toolResult('미리 도착'), 0),
+    ...toOps(assistant, 1),
+    ...toOps(toolResult('옛 결과'), 2),
+    { op: 'add', entry: { kind: 'user', id: 'u', text: '다음' } },
+    ...toOps(assistant, 3),
+  ]
+  const live = ops.reduce<Entry[]>((entries, op) => applyOps(entries, [op]), [])
+  const restored = applyOps([], ops)
+  expect(restored).toEqual(live)
+  expect(restored.map(e => e.id)).toEqual(['a1:0', 't1', 'u'])
+  expect(restored[1]).not.toHaveProperty('result')
+  const additions = [...toOps(toolResult('완료'), 4), ...toOps(toolResult('실패', true), 5)]
+  const updated = applyOps(restored, additions)
+  expect(updated).toEqual(applyOps([], [...ops, ...additions]))
+  expect(updated[1]).toMatchObject({ result: '실패', isError: true })
+  expect(updated[0]).toBe(restored[0])
+  expect(restored[1]).not.toHaveProperty('result')
+  expect(applyOps(restored, [{ op: 'result', toolId: '없음', result: '', isError: false }])).toBe(restored)
+})
+
+test('갈래와 새 기록에 같은 도구 id가 있으면 묶음 처리도 두 항목을 보존한다', () => {
+  const tool = { kind: 'tool' as const, id: 't1', name: 'Read', input: {} }
+  const before = [tool, { ...tool, name: 'Edit' }]
+  const ops = Array.from({ length: 12 }, (_, i) => toOps(toolResult(String(i)), i)).flat()
+  const result = applyOps(before, ops)
+  expect(result).toMatchObject([{ name: 'Read', result: '11' }, { name: 'Edit', result: '11' }])
+  expect(before[0]).not.toHaveProperty('result')
+  expect(applyOps([tool], ops)).toEqual([result[0]])
 })
 
 test('결과가 글 블록 배열이면 줄바꿈으로 잇는다', () => {

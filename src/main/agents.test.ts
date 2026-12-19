@@ -21,17 +21,16 @@ test('파일이 없거나 틀리면 기본 목록만 쓴다', () => {
   expect(loadAgents(join(dir, 'agents.json'))).toEqual(AGENT_PRESETS)
 })
 
-test('파일의 에이전트를 더하고, 같은 id는 파일이 이기고, 틀린 항목과 claude는 버린다', () => {
+test('파일의 에이전트를 더하고, 같은 id는 파일이 이기고, 틀린 항목은 버린다', () => {
   const file = join(temp(), 'agents.json')
   writeFileSync(file, JSON.stringify({ agents: [
     { id: 'goose', name: 'Goose', command: 'goose', args: ['acp'] },
     { id: 'omp', name: 'Oh My Pi 개발판', command: '/opt/omp', args: ['--mode', 'acp'] },
-    { id: 'claude', name: '가짜', command: 'x', args: [] },
     { id: '대문자 X', name: 'x', command: 'x', args: [] },
     { id: 'noargs', name: 'x', command: 'x' },
   ] }))
   const agents = loadAgents(file)
-  expect(agents.map((a) => a.id)).toEqual(['codex', 'muse', 'hermes', 'antigravity', 'opencode', 'deepseek', 'copilot', 'pi', 'goose', 'omp'])
+  expect(agents.map((a) => a.id)).toEqual(['claude', 'codex', 'muse', 'hermes', 'antigravity', 'opencode', 'deepseek', 'copilot', 'pi', 'goose', 'omp'])
   expect(agents.find((a) => a.id === 'omp')?.command).toBe('/opt/omp')
 })
 

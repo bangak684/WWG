@@ -10,6 +10,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
     list: vi.fn(async () => []),
     knows: vi.fn((id: string) => id === 'omp-session-1'),
     open: vi.fn(async () => ({ key: 'k' })),
+    openSubagent: vi.fn(async () => ({ key: 'sub' })),
     needsConfirm: vi.fn(() => over.needsConfirm ?? false),
     send: vi.fn(async () => {}),
     followup: vi.fn(async()=>null),
@@ -20,16 +21,17 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
     setModel: vi.fn(async () => {}),
     setEffort: vi.fn(async () => {}),
     setPermissionMode: vi.fn(async () => {}),
+    setFastMode: vi.fn(async () => {}),
     picture: vi.fn(async () => ({ problem: 'missing' })),
     dirOf: vi.fn((key: string) => (key === 'k' ? '/a' : (() => { throw new Error('모르는 세션입니다') })())),
     setProvider: vi.fn(async () => {}),
     setAgent: vi.fn(),
   }
   const providers = {
-    state: vi.fn(() => ({ providers: [], folders: {}, secretsAvailable: true })),
-    save: vi.fn(async () => ({ providers: [], folders: {}, secretsAvailable: true })),
-    remove: vi.fn(() => ({ providers: [], folders: {}, secretsAvailable: true })),
-    setFolder: vi.fn(() => ({ providers: [], folders: {}, secretsAvailable: true })),
+    state: vi.fn(() => ({ providers: [], folders: {} })),
+    save: vi.fn(async () => ({ providers: [], folders: {} })),
+    remove: vi.fn(() => ({ providers: [], folders: {} })),
+    setFolder: vi.fn(() => ({ providers: [], folders: {} })),
   }
   let dirs = ['/a']
   const setWorkspaces = vi.fn((next: string[]) => { dirs = next })
@@ -64,7 +66,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
 test('WwgApi의 모든 메서드에 채널이 있다', () => {
   const { handlers } = setup()
   expect([...handlers.keys()].sort()).toEqual(
-    ['addWorkspace', 'agents', 'answer', 'diff', 'discardImages', 'followup', 'installLibrary', 'interrupt', 'library', 'models', 'open', 'picture', 'providers', 'removeAllowRule', 'removeLibrary', 'removeProvider', 'removeWorkspace', 'revealLink', 'saveProvider', 'send', 'sessions', 'setAgent', 'setEffort', 'setFolderProvider', 'setModel', 'setPermissionMode', 'setProvider', 'stageImage', 'usage', 'workspaces'].map((n) => `wwg:${n}`),
+    ['addWorkspace', 'agents', 'answer', 'diff', 'discardImages', 'followup', 'importPicture', 'installLibrary', 'interrupt', 'library', 'models', 'open', 'openSubagent', 'picture', 'providers', 'removeAllowRule', 'removeLibrary', 'removeProvider', 'removeWorkspace', 'revealLink', 'saveProvider', 'send', 'sessions', 'setAgent', 'setEffort', 'setFastMode', 'setFolderProvider', 'setModel', 'setPermissionMode', 'setProvider', 'stageImage', 'usage', 'workspaces'].map((n) => `wwg:${n}`),
   )
 })
 
@@ -300,4 +302,15 @@ test('추가 대화는 정해진 동작과 올바른 추론 값만 허용한다'
   expect(manager.send).toHaveBeenCalledWith('k','추가',[],false,undefined,'high')
   await call('wwg:followup','k','id','now')
   expect(manager.followup).toHaveBeenCalledWith('k','id','now')
+})
+
+test('웹 그림은 첨부를 취소하면 요청하지 않고 주소의 서명 쿼리를 확인창에 표시하지 않는다', async () => {
+  const { call, confirm } = setup({ confirm: false })
+  const ref = 'https://img.example.com/one.png?token=PRIVATE'
+  await expect(call('wwg:importPicture', ref, 'attach')).resolves.toEqual({ problem: 'cancelled' })
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('img.example.com'))
+  expect(confirm).not.toHaveBeenCalledWith(expect.stringContaining('PRIVATE'))
+  for (const args of [[ref, 'file'], [null, 'attach'], [new Uint8Array(), 'file'], [new Uint8Array([1]), 'view']])
+    await expect(call('wwg:importPicture', ...args)).rejects.toThrow('잘못된 요청')
+  await expect(call('wwg:importPicture', 'file:///Users/example.png', 'view')).resolves.toEqual({ problem: 'imageAddress' })
 })

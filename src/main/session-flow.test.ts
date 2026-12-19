@@ -20,6 +20,7 @@ async function fixture(replay = true) {
   const path = join(dir,'text.txt')
   const keychain = { available:vi.fn(async () => true), encrypt:async (txt:string)=>Buffer.from(txt).reverse(), decrypt:async (b:Buffer)=>b.reverse().toString() }
   const turns = new TurnStore(join(root,'turns'),keychain)
+  await turns.files.setEncrypted(true)
   await mkdir(dir)
   await writeFile(path, '원본')
   const sessions = new Map<string, { user: string; response: string }[]>()
@@ -64,7 +65,7 @@ async function fixture(replay = true) {
     },
   }
   const open = async (id?:string) => {
-    const manager = new SessionManager({sdk:{...sdk,listSessions:async()=>[]},pauseClaude:true,agents:{[cli]:sdk},env:{},turns,
+    const manager = new SessionManager({sdk:{...sdk,listSessions:async()=>[]},agents:{[cli]:sdk},env:{},turns,
       emit:()=>{},readGit:async()=>({isRepo:false,branch:null,changes:[]})})
     dispose.push(() => manager.closeAll())
     if (id) await manager.list(dir)
@@ -107,7 +108,7 @@ for (const replay of [true,false]) test((replay?'Codex 순서 복원':'dsh 로�
   expect(await f.read()).toBe('질문 둘')
   expect(view.checkpoints?.[0].undo).toBe(false)
   await manager.remove(view.sessionId!,async()=>true)
-  expect(await readdir(join(f.root,'turns'))).toEqual([])
+  expect(await readdir(join(f.root,'turns'))).toEqual(['.encrypted'])
 })
 
 test('분기하면 앞선 답변만 참고 자료로 넣고, 곁대화에는 원글 전체가 유입되지 않는다',async () => {
@@ -158,7 +159,7 @@ test('암호화 실패는 작업 전송을 막지 않으며 평문을 쓰지 않
   await ask('정상 질문')
   expect(await f.read()).toBe('정상 질문')
   expect(view.entries.some(e=>e.kind==='note'&&e.text.includes('키체인'))).toBe(true)
-  expect(await readdir(f.root)).toEqual(['project'])
+  expect(await readdir(join(f.root,'turns'))).toEqual(['.encrypted'])
 })
 
 test('취소용 사본을 준비하는 중 글이 바뀌면 사용자 파일을 보존하고 잘못된 취소 기록을 걷는다',async()=>{

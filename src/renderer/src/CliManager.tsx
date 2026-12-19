@@ -26,14 +26,14 @@ function Activity({ status, dismiss }: { status: CliActivity; dismiss: () => voi
   return (
     <div className="cli-activity" role="status" data-issues={!!issues}>
       {status.action ? <>
-        <span>{status.current ? status.current + ' 처리 중…' : '관리할 항목 확인 중…'}</span>
+        <span>{status.current ? status.current + ' · ' + (status.phase ?? '처리 중') + '…' : '관리할 항목 확인 중…'}</span>
         <progress value={results.length} max={status.total || 1} />
         <span>{results.length} / {status.total}</span>
       </> : <>
         {results.length === 1
-          ? <span><b>{results[0].name}</b> · {results[0].message}</span>
+          ? <span><b>{results[0].name} · {states[results[0].state]}</b> {results[0].message}</span>
           : <details>
-              <summary>전체 {results.length}개 · 완료 {results.filter(r=>['updated','current','removed','restored'].includes(r.state)).length} · 건너뜀 {skipped} · 실패 {issues}{results.some(r=>r.state==='canceled') ? ' · 취소됨' : ''}</summary>
+              <summary>전체 {results.length}개 · 업데이트 {results.filter(r=>r.state==='updated').length} · 변경 없음 {results.filter(r=>r.state==='current').length} · 건너뜀 {skipped} · 실패 {issues}{results.some(r=>r.state==='canceled') ? ' · 취소됨' : ''}</summary>
               <ul>{results.map(r=><li key={r.id} data-state={r.state}><b>{r.name} · {states[r.state]}</b> {r.message}</li>)}</ul>
             </details>}
         <button type="button" className="icon-button" aria-label="관리 결과 닫기" onClick={dismiss}><Glyph name="close" size={14}/></button>
@@ -51,10 +51,10 @@ function Catalog({ providers, rows, query, pending, onPick }: {
     const spec = agentCatalog.find(p => p.id === item.catalogId)!
     const row = rows.find(c => c.id === item.registered)
     const used = row?.enabled && item.path && !item.connectPath
-    const kind = item.paused ? 'paused' : !item.path ? 'missing' : item.runner ? 'runner' : 'local'
-    const status = item.paused ? '사용 중지' : item.hidden ? '숨김' : !item.path ? '설치 필요'
+    const kind = !item.path ? 'missing' : item.runner ? 'runner' : 'local'
+    const status = item.hidden ? '숨김' : !item.path ? '설치 필요'
       : item.runner ? item.runner + ' 실행' : used ? '사용 중' : '설치됨'
-    const rank = item.paused ? 5 : used ? 4 : item.path && !item.runner ? 0 : item.runner ? 1 : 2
+    const rank = used ? 4 : item.path && !item.runner ? 0 : item.runner ? 1 : 2
     return { item, spec, used, kind, status, rank }
   }).filter(({item,spec,kind}) => (scope === 'all' || scope === kind) &&
     [item.name,spec.command,spec.id,...item.args].some(s => s.toLowerCase().includes(search)))
@@ -72,11 +72,11 @@ function Catalog({ providers, rows, query, pending, onPick }: {
       {entries.map(({item:c, spec, used, status}) => <li key={spec.id} className="cli-option">
         <div>
           <strong>{c.name}</strong><span>{status}</span>
-          {!c.paused && <code title={commandText(c)}>{c.path ? commandText(c) : spec.install ?? commandText(spec)}</code>}
+          <code title={commandText(c)}>{c.path ? commandText(c) : spec.install ?? commandText(spec)}</code>
           {spec.id === 'pi' && <small>Oh My Pi와 별개입니다. Pi 계정 설정을 공유하는 pi-acp가 필요합니다.</small>}
           {spec.id === 'agoragentic-acp' && <small>외부 유료 서비스를 제공하는 에이전트입니다.</small>}
         </div>
-        {!c.paused && (!c.path && !c.hidden ? <a href={spec.docs} target="_blank" rel="noreferrer">설치 안내</a> :
+        {(!c.path && !c.hidden ? <a href={spec.docs} target="_blank" rel="noreferrer">설치 안내</a> :
           <button type="button" className="button button-small" disabled={pending || !!used} onClick={()=>onPick(c)}>
             {c.hidden ? '다시 추가' : c.connectPath ? '경로 연결' : used ? '사용 중' : c.registered ? '사용하기' : '추가'}
           </button>)}
@@ -167,7 +167,7 @@ function CliRow({ cli, info, pending, manage, onEdit, onToggle, current }: {
         </span>
       </button>
       <div className="cli-buttons">
-        <button type="button" className="button button-small cli-upgrade" disabled={busy || !info?.update || info.busy} title={restriction || info?.path || undefined}
+        <button type="button" className="button button-small cli-upgrade" disabled={busy || !info?.update || info.busy} title={restriction || info?.updateCommand || info?.path || undefined}
           aria-label={cli.name + ' 업데이트'} onClick={()=>manage('update',cli.id)}>
           {here ? '처리 중…' : '업데이트'}
         </button>
@@ -181,6 +181,7 @@ function CliRow({ cli, info, pending, manage, onEdit, onToggle, current }: {
     {open && <div className="cli-entry-body">
       <div className="cli-code"><span>실행 명령</span><code>{commandText(cli)}</code><Copy icon text={()=>commandText(cli)} label="실행 명령 복사"/></div>
       {info?.path && <div className="cli-code"><span>설치 위치</span><code>{info.path}</code><button type="button" className="icon-button" title="Finder에서 보기" aria-label="Finder에서 보기" onClick={reveal}><Glyph name="folder" size={14}/></button><Copy icon text={()=>info.path!} label="경로 복사"/></div>}
+      {info?.updateCommand && <div className="cli-code"><span>업데이트 명령</span><code>{info.updateCommand}</code><Copy icon text={()=>info.updateCommand!} label="업데이트 명령 복사"/></div>}
       {info?.note && <p>{info.note}</p>}
       {!cli.installed && spec?.install && <div className="cli-code"><span>설치 명령</span><code>{spec.install}</code><Copy icon text={()=>spec.install!} label="설치 명령 복사"/></div>}
       {!cli.installed && spec && <p><a href={spec.docs} target="_blank" rel="noreferrer">설치 안내</a> · 설치를 마치면 위의 새로고침을 누르세요.</p>}
@@ -323,6 +324,6 @@ export function CliManager({ onAgents, onRemoved, run }: Props) {
       })}
     </ul>}
     {!editable && !!inventory && !rows.length && <p className="cli-empty">등록한 CLI가 없습니다. ‘CLI 추가’에서 내 Mac의 CLI를 선택하세요.</p>}
-    <p className="cli-help">CLI 추가에서 전체 프로바이더 목록을 검색할 수 있습니다. 스위치로 새 대화에 표시할 CLI를 고릅니다. 이름을 누르면 설치 위치와 연결 확인, 제거 메뉴가 열립니다.</p>
+    <p className="cli-help">CLI 추가에서 전체 프로바이더 목록을 검색할 수 있습니다. 스위치로 새 대화에 표시할 CLI를 고릅니다. 이름을 누르면 설치 위치와 업데이트 명령을 확인할 수 있습니다.</p>
   </section>
 }

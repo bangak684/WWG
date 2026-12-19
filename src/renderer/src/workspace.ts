@@ -7,9 +7,14 @@ export const folderName = (dir: string) => dir.split('/').filter(Boolean).at(-1)
 export const agentName = (id: string, agents: AgentChoice[]) =>
   chatAgent(id) ? remoteName(id) : id === 'claude' ? 'Claude Code' : agents.find((a) => a.id === id)?.name ?? id
 
-export function matchesSession({ dir, row }: Found, query: string, agents: AgentChoice[] = []) {
-  const terms = query.normalize('NFC').toLowerCase().split(/\s+/).filter(Boolean)
-  const label = [folderName(dir), row.title, row.agent, agentName(row.agent, agents), row.worktree].join(' ').normalize('NFC').toLowerCase()
+export const searchTerms = (query: string) => query.normalize('NFC').toLowerCase().split(/\s+/).filter(Boolean)
+export function searchLabel({ dir, row }: Found, agents: AgentChoice[]) {
+  return [folderName(dir), row.title, row.agent, agentName(row.agent, agents), row.worktree].join(' ').normalize('NFC').toLowerCase()
+}
+
+export function matchesSession(item: Found, query: string | string[], agents: AgentChoice[] = []) {
+  const terms = typeof query === 'string' ? searchTerms(query) : query
+  const label = searchLabel(item, agents)
   return terms.every((q) => label.includes(q))
 }
 
@@ -19,7 +24,8 @@ export const filters = [
 export type Filter = typeof filters[number][0]
 export function boardRows(all: Found[], pins: string[], query: string, agents: AgentChoice[]) {
   const pinned = new Set(pins)
-  const rows = query.trim() ? all.filter((item) => matchesSession(item, query, agents)) : [...all]
+  const terms = searchTerms(query)
+  const rows = terms.length ? all.filter((item) => matchesSession(item, terms, agents)) : [...all]
   const priority = (row: Row) => row.needsAnswer ? 0 : row.state === 'running' ? 1 : row.unread ? 2 : 3
   rows.sort(({ row: a }, { row: b }) => priority(a) - priority(b)
     || (b.lastModified ?? Infinity) - (a.lastModified ?? Infinity))

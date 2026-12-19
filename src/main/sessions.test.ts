@@ -40,7 +40,7 @@ function fakeQuery(params: { prompt: AsyncIterable<{ message: { content: unknown
   }
 }
 
-function setup(over: { paused?: boolean; agents?: Record<string, unknown>; sessions?: unknown[]; messages?: unknown[]; providers?: unknown; library?: (agent: string) => Record<string, unknown>; usage?: unknown; compact?: unknown; context?: Record<string, unknown> } = {}) {
+function setup(over: { confirmAccess?: (message:string, button:string) => Promise<boolean>; agents?: Record<string, unknown>; sessions?: unknown[]; messages?: unknown[]; providers?: unknown; library?: (agent: string) => Record<string, unknown>; usage?: unknown; compact?: unknown; context?: Record<string, unknown> } = {}) {
   const clock = { now: NOW }
   const runs: ReturnType<typeof fakeQuery>[] = []
   const sdk = {
@@ -51,7 +51,7 @@ function setup(over: { paused?: boolean; agents?: Record<string, unknown>; sessi
   }
   const events: WwgEvent[] = []
   const manager = new SessionManager({
-    pauseClaude: over.paused,
+    confirmAccess: over.confirmAccess,
     sdk: sdk as unknown as Sdk,
     env: { PATH: '/opt/homebrew/bin:/usr/bin' },
     emit: (e) => events.push(e),
@@ -795,6 +795,42 @@ test('대화가 없는 새 세션은 다른 CLI로 바꾸고, 대화를 시작�
   expect(view.agent).toBe('claude')
 })
 
+async function resumeFixture() {
+  const other = setup({ sessions: [{ sessionId: 's1', summary: '지난 일', lastModified: NOW - 1000 }] })
+  const app = setup({ agents: { fake: other.sdk } })
+  await app.manager.list(DIR)
+  const view = await app.manager.open(DIR, 's1')
+  return { ...app, view, run: other.runs[0] }
+}
+
+test('ACP 복원은 묶어서 전달하고 초기화 후에는 새 답변을 곧바로 전송한다', async () => {
+  const { manager, view, run, events, added } = await resumeFixture()
+  run.emit({ type: 'user', message: { content: '질문' } })
+  for (let i = 0; i < 600; i++) run.emit(assistant(String(i), [{ type: 'text', text: String(i) }]))
+  run.emit(init)
+  run.emit(assistant('new', [{ type: 'text', text: '새 답변' }]))
+  await flush()
+  expect(view.entries).toHaveLength(602)
+  expect(added(view.key)).toEqual(view.entries)
+  expect(view.summary.goal).toBe('질문')
+  expect(view.entries[600]).toMatchObject({ text: '599' })
+  const batches = events.flatMap(e => e.type === 'ops' ? [e.ops.length] : [])
+  expect(batches).toEqual([256, 256, 89, 1])
+  expect(events.findIndex(e => e.type === 'patch' && e.patch.summary)).toBeLessThan(events.findIndex(e => e.type === 'patch' && e.patch.model))
+  await manager.closeAll()
+})
+
+test('ACP 초기화가 늦어지거나 중간에 실패해도 도착한 기록을 순서대로 한 번만 보낸다', async () => {
+  const { manager, view, run, added } = await resumeFixture()
+  run.emit({ type: 'user', message: { content: '질문' } })
+  await vi.waitFor(() => expect(view.entries).toHaveLength(1))
+  run.emit(assistant('last', [{ type: 'text', text: '기록 끝' }]))
+  run.fail(new Error('복원 오류'))
+  await vi.waitFor(() => expect(view.state).toBe('error'))
+  expect(added(view.key)).toMatchObject([{ text: '질문' }, { text: '기록 끝' }, { kind: 'error' }])
+  await manager.closeAll()
+})
+
 test('새 ACP 세션은 초기화 뒤에 고른 모델을 적용하고 기본 모델로 돌아갈 수 있다', async () => {
   const other = setup()
   const { manager } = setup({ agents: { fake: other.sdk } })
@@ -828,6 +864,15 @@ test('지난 세션은 다른 CLI로 바꿀 수 없다', async () => {
   await manager.list(DIR)
   const view = await manager.open(DIR, 's1')
   expect(() => manager.setAgent(view.key, 'fake')).toThrow('대화를 시작한 세션')
+})
+
+test('사용 CLI의 Claude 연결 확인은 입력이나 ACP 초기화 이벤트 없이 기본 로그인으로 모델을 받는다', async () => {
+  const providers = { env: (id: string) => ({ CONNECTION: id }), forSession: () => 'login' }
+  const { manager, runs } = setup({ providers })
+  expect(await manager.cliModels('claude', true)).toHaveLength(1)
+  expect(runs[0].params.options.env.CONNECTION).toBe('login')
+  expect(runs[0].params.options.persistSession).toBe(false)
+  expect(runs[0].close).toHaveBeenCalledOnce()
 })
 
 test('세션 없이 Claude 연결별로 목록을 기억하고 다시 읽을 때만 새로 묻는다', async () => {
@@ -897,17 +942,15 @@ test('지난 세션의 이미지는 표시할 때만 원본을 읽고 세션 목
   expect(await manager.picture(other.key, entry.picture)).toEqual({ problem: 'expired' })
 })
 
-test('Claude 중지 중 기록을 읽어도 실행과 모델 조회, 새 요청은 전부 차단한다', async () => {
-  const { manager, sdk } = setup({ paused: true, messages: history })
-  await expect(manager.open(DIR, null, 'claude')).rejects.toThrow('중지')
+test('Claude 세션은 기록을 읽고 새 요청과 모델 조회를 할 수 있다', async () => {
+  const { manager, sdk, runs } = setup({ messages: history })
   const v = await manager.open(DIR, 's1')
   expect(v.entries.length).toBeGreaterThan(0)
-  const length = v.entries.length
-  await expect(manager.send(v.key, '실행 금지')).rejects.toThrow('중지')
-  await expect(manager.cliModels('claude:login', true)).rejects.toThrow('중지')
-  expect(await manager.models(v.key)).toEqual([])
-  expect(v.entries).toHaveLength(length)
-  expect(sdk.query).not.toHaveBeenCalled()
+  const fresh = await manager.open(DIR, null, 'claude')
+  await manager.send(fresh.key, '안녕')
+  expect(runs).toHaveLength(1)
+  expect(await manager.models(fresh.key)).toEqual([{ value: 'claude-opus-5-5', displayName: 'Opus 5.5', supportsAutoMode: true }])
+  expect(sdk.query).toHaveBeenCalled()
 })
 
 test('같은 목표를 각 도구와 답변마다 다시 보내지 않고 할 일 변경은 반영한다', async () => {
@@ -925,4 +968,189 @@ test('같은 목표를 각 도구와 답변마다 다시 보내지 않고 할 �
   }
   await flush()
   expect(patches(key).flatMap(p => p.summary ? [p.summary.todos[0]?.status] : [])).toEqual([undefined, 'pending', 'completed'])
+})
+
+test('패스트 모드는 Claude 세션에서만 켜고, 다음 실행 옵션에도 넘긴다', async () => {
+  const { manager, runs } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.setFastMode(view.key, true)
+  expect(view.fastMode).toBe(true)
+  await manager.send(view.key, '빨리')
+  expect(runs[0].params.options.settings).toEqual({ fastMode: true })
+  await manager.setFastMode(view.key, false)
+  expect(runs[0].applyFlagSettings).toHaveBeenCalledWith({ fastMode: false })
+  expect(view.fastMode).toBe(false)
+})
+
+test('멘션한 스킬은 CLI에 맞는 안내를 글에 덧붙이고 화면의 글은 그대로 둔다', async () => {
+  const skills = () => [{ name: 'pdf', kind: 'skill' as const, summary: 'PDF' }]
+  const events: WwgEvent[] = []
+  const runs: ReturnType<typeof fakeQuery>[] = []
+  const sdk = { query: vi.fn((params: never) => { const q = fakeQuery(params as never); runs.push(q); return q }), listSessions: vi.fn(async () => []), getSessionMessages: vi.fn(async () => []) }
+  const m = new SessionManager({ sdk: sdk as unknown as Sdk, env: {}, emit: (e) => events.push(e), readGit: async () => NO_GIT, skills })
+  const v = await m.open(DIR, null)
+  await m.send(v.key, '$pdf 파일을 요약해줘')
+  const sent = await runs.at(-1)!.params.prompt[Symbol.asyncIterator]().next()
+  expect(sent.value.message.content).toContain('$pdf 파일을 요약해줘')
+  expect(sent.value.message.content).toContain('mcp__wwg__load_skill with skill "pdf"')
+  const added = events.flatMap((e) => (e.type === 'ops' && e.key === v.key ? e.ops.flatMap((o) => (o.op === 'add' ? [o.entry] : [])) : []))
+  expect(added.find((e) => e.kind === 'user')?.text).toBe('$pdf 파일을 요약해줘')
+})
+
+test('하위 에이전트 세션을 새로 열어 작업을 맡기고, 끝나면 부모 목록에 결과를 남긴다', async () => {
+  const childRun = { params: null as unknown as { options: Record<string, unknown>; prompt: AsyncIterable<{ message: { content: unknown } }> } }
+  const agents = {
+    codex: {
+      query: vi.fn((params: { options: Record<string, unknown>; prompt: AsyncIterable<{ message: { content: unknown } }> }) => {
+        childRun.params = params
+        const items: unknown[] = []
+        let woke = false
+        let wake: (() => void) | null = null
+        const put = (m: unknown) => { items.push(m); woke = true; wake?.() }
+        void (async () => {
+          for await (const u of params.prompt) {
+            void u
+            put({ type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: '하위 답변' }] } })
+            put({ type: 'result', subtype: 'success', is_error: false, result: '' })
+            put({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+          }
+        })()
+        return {
+          interrupt: vi.fn(async () => {}), setModel: vi.fn(async () => {}), setPermissionMode: vi.fn(async () => {}), supportedModels: vi.fn(async () => []),
+          getContextUsage: vi.fn(async () => ({ percentage: 0 })),
+          async *[Symbol.asyncIterator]() {
+            for (;;) {
+              if (items.length) yield items.shift()
+              else if (woke) return
+              else await new Promise<void>((r) => (wake = r))
+            }
+          },
+          close: vi.fn(() => put({ type: 'system', subtype: 'session_state_changed', state: 'idle' })),
+        }
+      }),
+      listSessions: vi.fn(async () => []),
+      getSessionMessages: vi.fn(async () => []),
+    },
+  }
+  const { manager, runs } = setup({ agents })
+  const parent = await manager.open(DIR, null)
+  await manager.send(parent.key, '부탁해')
+  runs[0].emit(init)
+  await flush()
+  parent.entries.unshift(...Array.from({ length: 10 }, (_, i) => ({ kind: 'assistant' as const, id: 'a' + i, text: '이전 글 ' + i })))
+  parent.entries.push({ kind: 'user', id: 'image', text: '', images: 1 })
+  const child = await manager.openSubagent({ parent: parent.key, title: '조사', agent: 'codex', task: '확인해줘' })
+  expect(child.parentKey).toBe(parent.key)
+  expect(child.subagent).toBe(true)
+  expect(child.title).toBe('조사')
+  expect(child.entries.some((e) => e.kind === 'user' && e.text === '확인해줘')).toBe(true)
+  // 부모 대화의 최근 맥락이 시스템 프롬프트에 붙는다
+  const sp = childRun.params.options.systemPrompt as { append?: string }
+  expect(sp.append).toContain('# 부모 세션 맥락')
+  expect(sp.append).toContain('부탁해')
+  expect(sp.append).not.toContain('이전 글 2')
+  expect(sp.append).toContain('이전 글 3\n- 에이전트: 이전 글 4')
+  expect(sp.append).toContain('이전 글 9\n- 사용자: 부탁해')
+  expect(parent.subagents?.[0]).toMatchObject({ key: child.key, title: '조사', agent: 'codex' })
+  await vi.waitFor(() => expect(child.state).toBe('idle'))
+  expect(parent.subagents?.[0]?.state).toBe('idle')
+  expect(parent.subagents?.[0]?.endedAt).toBeDefined()
+  expect(child.entries.some((e) => e.kind === 'assistant' && e.text === '하위 답변')).toBe(true)
+  await manager.closeAll()
+})
+
+test('한 번 묻고 답만 받는 임시 세션은 기록을 남기지 않고 끝나면 정리한다', async () => {
+  const { manager, runs, events } = setup()
+  const pending = manager.ask('팀을 구성해줘', { dir: DIR, agent: 'claude' })
+  await flush()
+  expect(runs).toHaveLength(1)
+  expect(runs[0].params.options.persistSession).toBe(false)
+  runs[0].emit(init)
+  runs[0].emit(assistant('a1', [{ type: 'text', text: '{"summary":"ok"}' }]))
+  runs[0].emit({ type: 'result', subtype: 'success', is_error: false, result: '{"summary":"ok"}' })
+  runs[0].emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+  await expect(pending).resolves.toBe('{"summary":"ok"}')
+  expect(events.some((e) => e.type === 'gone')).toBe(true)
+  expect(manager.activeCount()).toBe(0)
+})
+
+test('임시 세션이 오류로 끝나거나 답이 없으면 오류를 돌려준다', async () => {
+  const { manager, runs } = setup()
+  const failed = manager.ask('질문', { dir: DIR, agent: 'claude' })
+  await flush()
+  runs[0].emit({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['한도 초과'] })
+  runs[0].emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+  await expect(failed).rejects.toThrow('한도 초과')
+  const empty = manager.ask('질문', { dir: DIR, agent: 'claude' })
+  await flush()
+  runs[1].emit({ type: 'result', subtype: 'success', is_error: false, result: '' })
+  runs[1].emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+  await expect(empty).rejects.toThrow('AI가 답하지 않았습니다')
+})
+
+test('협업 검토 세션은 Claude 읽기 도구만 제공하고 권한 변경과 재위임을 막는다', async () => {
+  const { manager, runs } = setup({ library: () => ({ allowedTools: ['Bash'], append: '숨은 지시' }) })
+  const v = await manager.open(DIR, null, 'claude', { delegated: true, reviewOnly: true })
+  manager.holdForTeam(v.key, 'team')
+  await manager.send(v.key, '검토해 주세요', [], false, { id: 'team', stage: 'review', instructions: '독립 검토' })
+  const { options } = runs[0].params
+  expect(options.permissionMode).toBe('plan')
+  expect(options.tools).toEqual(['Read', 'Grep', 'Glob'])
+  expect(options.allowedTools).toBeUndefined()
+  expect(options.mcpServers).toBeUndefined()
+  await expect(options.canUseTool('Write', {}, {})).resolves.toMatchObject({ behavior: 'deny' })
+  await expect(options.canUseTool('Bash', {}, {})).resolves.toMatchObject({ behavior: 'deny' })
+  await expect(manager.setPermissionMode(v.key, 'default')).rejects.toThrow('독립 검토')
+  await manager.releaseTeam('team')
+  expect(runs[0].close).toHaveBeenCalled()
+})
+
+test('풀 액세스는 해당 Claude 대화의 확인 후에만 켜지고 해제하면 기존 프로세스와 권한을 폐기한다', async () => {
+  const confirmAccess = vi.fn(async (_msg:string, _btn:string) => true).mockResolvedValueOnce(false)
+  const {manager,runs} = setup({confirmAccess})
+  const view = await manager.open(DIR,null)
+  await manager.setPermissionMode(view.key,'fullAccess')
+  expect(view.permissionMode).toBeNull()
+  expect(confirmAccess.mock.calls[0][0]).toContain(DIR)
+  expect(confirmAccess.mock.calls[0][1]).toBe('풀 액세스 켜기')
+  await manager.setPermissionMode(view.key,'fullAccess')
+  await manager.send(view.key,'첫 글')
+  expect(runs[0].params.options).toMatchObject({permissionMode:'bypassPermissions',allowDangerouslySkipPermissions:true})
+  await expect(manager.setPermissionMode(view.key,'default')).rejects.toThrow('실행 중')
+  runs[0].emit({...init,permissionMode:'bypassPermissions'})
+  runs[0].emit({type:'result',subtype:'success',is_error:false,result:'완료'})
+  runs[0].emit({type:'system',subtype:'session_state_changed',state:'idle'})
+  await vi.waitFor(()=>expect(view.state).toBe('idle'))
+  expect(view.permissionMode).toBe('fullAccess')
+  const other = await manager.open(DIR,null)
+  await manager.send(other.key,'다른 세션')
+  expect(runs[1].params.options).not.toHaveProperty('allowDangerouslySkipPermissions')
+  await manager.setPermissionMode(view.key,'default')
+  expect(runs[0].close).toHaveBeenCalledOnce()
+  await manager.send(view.key,'두 번째 글')
+  expect(runs[2].params.options).toMatchObject({resume:'s1',permissionMode:'default'})
+  expect(runs[2].params.options).not.toHaveProperty('allowDangerouslySkipPermissions')
+  await manager.closeAll()
+})
+
+test('확인창을 띄운 동안 중복 변경과 전송을 막고, 검토 세션 및 확인창 없는 환경은 권한을 높이지 않는다', async () => {
+  let finish!: (answer:boolean)=>void
+  const confirmAccess = vi.fn(() => new Promise<boolean>(resolve => {finish=resolve}))
+  const {manager,runs} = setup({confirmAccess})
+  const v=await manager.open(DIR,null)
+  const changing = manager.setPermissionMode(v.key,'fullAccess')
+  await expect(manager.setPermissionMode(v.key,'fullAccess')).rejects.toThrow()
+  await expect(manager.send(v.key,'대기 중')).rejects.toThrow('권한 모드')
+  finish(false)
+  await changing
+  expect(v.permissionMode).toBeNull()
+  expect(runs).toHaveLength(0)
+  const review=await manager.open(DIR,null,'claude',{delegated:true,reviewOnly:true})
+  await expect(manager.setPermissionMode(review.key,'fullAccess')).rejects.toThrow('독립 검토')
+  expect(confirmAccess).toHaveBeenCalledOnce()
+  const other = setup()
+  const view = await other.manager.open(DIR,null)
+  await other.manager.setPermissionMode(view.key,'fullAccess')
+  expect(view.permissionMode).toBeNull()
+  await expect(other.manager.setPermissionMode(view.key,'allowAll')).rejects.toThrow('지원하지 않는')
 })

@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { accessSync, constants, statSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute } from 'node:path'
+import { cliDirectories } from './cli-inventory'
+import { CLAUDE_MISSING, executablePath } from './paths'
 import { catalogMatch } from '../shared/agent-catalog'
 import { commandText, type AgentInput, type AgentSettings } from '../shared/agents'
-import { CLAUDE, CLAUDE_PAUSED, pausedModel, type AgentChoice } from '../shared/types'
+import { CLAUDE, type AgentChoice } from '../shared/types'
 import { acpSdk } from './acp'
 import { saveJson } from './json-file'
 import { CliMaintenance, type CliOptions } from './cli-maintenance'
@@ -15,6 +17,8 @@ import type { SessionManager } from './sessions'
 export type AgentDef = { id: string; name: string; command: string; args: string[]; login?: string; approval?: 'ask' | 'auto'; subagent?: boolean }
 
 export const AGENT_PRESETS: AgentDef[] = [
+  // Claude SDK에는 이 Mac에 설치된 CLI의 절대 경로를 전달한다.
+  { id: CLAUDE, name: 'Claude', command: 'claude', args: [], login: 'claude' },
   // 이전 어댑터는 Codex 설정의 [agents] 아래 enabled 값을 읽지 못해 후속 패키지를 쓴다
   { id: 'codex', name: 'Codex', command: 'npx', args: ['-y', '@agentclientprotocol/codex-acp@2.15.0'], login: 'codex login' },
   { id: 'muse', name: 'Muse Code', command: 'muse', args: ['acp'] },
@@ -35,7 +39,7 @@ function isDef(v: unknown): v is AgentDef {
   if (typeof v !== 'object' || v === null) return false
   const d = v as Record<string, unknown>
   return (
-    typeof d.id === 'string' && /^[a-z0-9-]{1,32}$/.test(d.id) && d.id !== CLAUDE &&
+    typeof d.id === 'string' && /^[a-z0-9-]{1,32}$/.test(d.id) &&
     typeof d.name === 'string' && d.name.trim() !== '' &&
     typeof d.command === 'string' && d.command.trim() !== '' &&
     Array.isArray(d.args) && d.args.every((a) => typeof a === 'string') &&
@@ -67,20 +71,6 @@ export function loadAgents(file: string): AgentDef[] {
   return mergeAgents(readAgents(file))
 }
 
-function installed(command: string, path: string): boolean {
-  const files = isAbsolute(command) ? [command] : command.includes('/') ? [] :
-    path.split(delimiter).filter(isAbsolute).map((dir) => join(dir, command))
-  return files.some((file) => {
-    try {
-      if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return false
-      accessSync(file, constants.X_OK)
-      return true
-    } catch {
-      return false
-    }
-  })
-}
-
 function bad(): never {
   throw new Error('잘못된 요청')
 }
@@ -101,14 +91,18 @@ type AgentSessions = Pick<SessionManager, 'busyAgent' | 'agentChanged'>
 export function createAgentStore(file: string, path: string, index: SessionIndex, options?: CliOptions & { launch?: import('./coral').CoralLaunch }) {
   let data = readAgents(file)
   let all = mergeAgents(data)
-  const paused = (def: AgentDef) => CLAUDE_PAUSED && (pausedModel(def.id) || pausedModel(def.command.split('/').at(-1) ?? '') ||
-    def.args.some((arg) => arg.includes('@anthropic-ai/claude-code') || arg.includes('claude-code-acp')))
   const hidden = (id: string) => Array.isArray(data.hidden) && !!preset(id) && data.hidden.includes(id)
-  const build = () => Object.fromEntries(all.filter((a) => !paused(a) && !hidden(a.id)).map((def) => [def.id, acpSdk(def, index, undefined, false, options?.launch)]))
+  const build = () => Object.fromEntries(all.filter((a) => a.id !== CLAUDE && !hidden(a.id)).map((def) => [def.id, acpSdk(def, index, undefined, false, options?.launch)]))
   let sdks = build()
-  const scan = () => new Set(all.filter((a) => installed(a.command, path)).map((a) => a.id))
+  const { dirs, searchDirs } = cliDirectories(path, options?.roots)
+  const resolveCommand = (command: string) => executablePath(command, command === 'claude' ? searchDirs : dirs)
+  const claudePath = () => resolveCommand(all.find(a => a.id === CLAUDE)!.command)
+  const scan = () => new Set(all.filter(a => resolveCommand(a.command)).map(a => a.id))
   let found = scan()
-  const enabled = (def: AgentDef) => !paused(def) && !hidden(def.id) && (data.enabled?.[def.id] ?? found.has(def.id)) === true
+  // Claude는 다른 CLI와 같은 스위치로 켜고 끄되, 기본값은 꺼짐이다
+  const enabled = (def: AgentDef) => !hidden(def.id) && (def.id === CLAUDE
+    ? found.has(def.id) && data.enabled?.[def.id] === true
+    : (data.enabled?.[def.id] ?? found.has(def.id)) === true)
   const delegates = new Map<string, number>()
 
   function save(next: AgentFile) {
@@ -120,7 +114,7 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
   }
 
   const maintenance = new CliMaintenance({
-    path, defs: () => all.filter(a => !paused(a)), hidden, delegated: id => delegates.has(id),
+    path, defs: () => all, hidden, delegated: id => delegates.has(id),
     rescan: () => { found = scan() },
     disable(ids) {
       const enabled = { ...data.enabled }
@@ -129,7 +123,7 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
       for (const id of ids) options?.deactivate?.(id)
     },
     connect(def, command, manager) {
-      if (!all.includes(def) || !isAbsolute(command) || !installed(command,path)) bad()
+      if (!all.includes(def) || !isAbsolute(command) || !resolveCommand(command)) bad()
       const next = { ...def, command }
       const custom = data.agents.some(item => item === def)
       save({ ...data, agents: custom ? data.agents.map(item=>item===def ? next : item) : [...data.agents, next],
@@ -175,17 +169,17 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
 
   return {
     maintenance,
+    claudePath,
     get all() { return all.filter(a => !hidden(a.id)) },
     get sdks() { return sdks },
-    get enabled() { return all.filter(enabled) },
+    get enabled() { return all.filter((a) => a.id !== CLAUDE && enabled(a)) },
     get choices(): AgentChoice[] {
-      const choices = all.filter(enabled).map(({ id, name, approval, subagent }) =>
+      return all.filter(enabled).map(({ id, name, approval, subagent }) =>
         ({ id, subagent, name: approval === 'auto' ? name + ' · 자동 허용' : name }))
-      return CLAUDE_PAUSED ? choices : [{ id: CLAUDE, name: 'Claude' }, ...choices]
     },
     settings(): AgentSettings[] {
       found = scan()
-      return all.filter((def) => !paused(def) && !hidden(def.id)).map((def) => {
+      return all.filter((def) => !hidden(def.id)).map((def) => {
         const { id, name, command, args } = def
         const base = preset(id)
         return { id, name, command, args, preset: !!base, login: base?.login, installed: found.has(id), enabled: enabled(def) }
@@ -194,6 +188,7 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
     setEnabled(id: string, value: unknown) {
       ensureIdle()
       if (!all.some((a) => a.id === id && !hidden(id)) || typeof value !== 'boolean') bad()
+      if (id === CLAUDE && value && !claudePath()) throw new Error(CLAUDE_MISSING)
       save({ ...data, enabled: { ...data.enabled, [id]: value } })
     },
     async save(value: unknown, ask: (message: string, yes: string) => Promise<boolean>, manager: AgentSessions) {
@@ -215,7 +210,6 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
         do { id = randomUUID().replaceAll('-', '') } while (all.some((a) => a.id === id) || id === CLAUDE)
       }
       const def: AgentDef = { ...input, id, approval: 'ask' }
-      if (paused(def)) throw new Error('Claude 사용을 중지했습니다.')
       if (old?.subagent !== undefined) def.subagent = old.subagent
       save({ ...data, agents: old ? data.agents.map((a) => a === old ? def : a) : [...data.agents, def] })
       if (old) manager.agentChanged(id, false)

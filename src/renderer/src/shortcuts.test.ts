@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { SessionMeta, SessionView } from '../../shared/types'
-import { rowFocusStep, palettePage, foundId, repeatedPermissionKey, permissionTarget, findSessions, shortcutOf } from './shortcuts'
+import { rowFocusStep, palettePage, foundId, repeatedPermissionKey, permissionTarget, createSessionSearch, findSessions, shortcutOf } from './shortcuts'
 import { initialState, type AppState } from './store'
 
 const key = (code: string, over: Partial<{ metaKey: boolean; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }> = {}) => ({ code, metaKey: true, shiftKey: false, altKey: false, ctrlKey: false, ...over })
@@ -62,6 +62,24 @@ const titles = (q: string) => findSessions(state, q).map((f) => `${f.dir.split('
 
 test('빈 검색어는 모든 폴더의 세션을 폴더 순서대로 준다', () => {
   expect(titles('')).toEqual(['shop: 로그인 화면 고치기', 'shop: Fix Checkout bug', 'blog: 새 세션', 'blog: 글 목록 정렬'])
+})
+
+test('연속 검색에서 원격 대화의 제목과 본문을 함께 찾고 로컬 본문은 제외한다', () => {
+  const remote = view('chat:one', '원격 대화', '오늘 작업')
+  remote.entries = [{ kind: 'user', id: 'u', text: '배포 Deploy'.normalize('NFD') }]
+  const search = createSessionSearch({
+    ...state,
+    remoteRows: [{ dir: remote.dir, row: {
+      key: remote.key, agent: remote.agent, title: remote.title, sessionId: null,
+      state: remote.state, needsAnswer: false, unread: false,
+    } }],
+    views: { k1: { ...state.views.k1, entries: remote.entries }, [remote.key]: remote },
+  })
+  expect(search('오늘 배포').map(f => f.row.key)).toEqual([remote.key])
+  expect(search('DEPLOY').map(f => f.row.key)).toEqual([remote.key])
+  expect(search('  작업  deploy  '.normalize('NFD'))).toEqual(search('오늘'))
+  expect(search('blog 배포')).toEqual([])
+  expect(search('')).toHaveLength(5)
 })
 
 test('제목과 폴더 이름에서 대소문자 없이, 낱말을 모두 가진 세션을 찾는다', () => {

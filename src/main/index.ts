@@ -1,19 +1,21 @@
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { deleteSession, forkSession, getSessionMessages, listSessions, query, renameSession } from '@anthropic-ai/claude-agent-sdk'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerSaveBlocker, safeStorage, screen, shell } from 'electron'
+import { deleteSession, forkSession, getSessionMessages, listSessions, query as sdkQuery, renameSession } from '@anthropic-ai/claude-agent-sdk'
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerSaveBlocker, safeStorage, screen, shell } from 'electron'
+import { appUpdates, latestPackage, restartWhenIdle } from './app-update'
 import { isSafeExternalUrl } from '../shared/links'
-import { CLAUDE, CLAUDE_PAUSED, type WwgEvent } from '../shared/types'
+import { CLAUDE, type WwgEvent } from '../shared/types'
 import { createRuleStore } from './allow-rules'
 import { createClaudeReviewer, setApprovalLog } from './approval'
 import { createAgentStore, createSessionIndex } from './agents'
 import { createArchive } from './archive'
-import { DraftStore } from './draft-store'
+import { personalStorage } from './storage'
 import { codexImages } from './codex-images'
 import { Desk } from './desk'
 import { DesktopLink } from './desktop-link'
 import { registerDesk } from './desk-ipc'
 import { createWakeGuard } from './awake'
+import { rendererEvents } from './renderer-events'
 import { areaOf, diagnostics } from './diagnostics'
 import { readDiff } from './diff'
 import { readGit } from './git'
@@ -22,12 +24,12 @@ import { registerIpc } from './ipc'
 import { registerLaterIpc } from './ipc-later'
 import { createLibrary } from './library'
 import { LIBRARY_TOOLS, libraryServer } from './library-mcp'
+import { librarySkills } from '../shared/skills'
 import { Notifier, type Notice } from './notify'
-import { packagedClaudePath } from './paths'
+import { localClaudeQuery } from './paths'
 import { sharedVault } from './vault'
 import { createProviderStore } from './providers'
 import { SessionManager } from './sessions'
-import { TurnStore } from './turns'
 import { subagentOptions } from './subagent'
 import { loginShellEnv } from './shell-env'
 import { Scheduler } from './schedules'
@@ -57,6 +59,9 @@ const vault = sharedVault({
 })
 
 let win: BrowserWindow | null = null
+const toRenderer = rendererEvents(event => {
+  if (win && !win.isDestroyed()) win.webContents.send('wwg:event', event)
+})
 let quitting: 'no' | 'asking' | 'yes' = 'no'
 let look: Look = DEFAULT_LOOK // 테마와 밝기. 준비되면 파일에서 읽는다
 const windowBg = () => tokensOf(look.theme, nativeTheme.shouldUseDarkColors).bg
@@ -105,6 +110,7 @@ function createWindow(): void {
   })
   win.on('closed', () => {
     win = null
+    toRenderer.flush()
   })
   if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void win.loadFile(indexHtml)
@@ -129,7 +135,7 @@ function showNotice(notice: Notice): void {
     if (!win || win.isDestroyed()) return
     win.show()
     win.focus()
-    win.webContents.send('wwg:event', { type: 'select', key: notice.key })
+    toRenderer.send({ type: 'select', key: notice.key })
   })
   n.on('close', () => {
     if (shown.get(notice.key) === n) shown.delete(notice.key)
@@ -158,7 +164,11 @@ async function startApp() {
   // WWG가 대신 답한 권한 요청을 한 줄씩 남긴다. 대화의 도구 결과 앞에도 [자동 허용: …]으로 보인다
   setApprovalLog(join(app.getPath('userData'), 'auto-approvals.jsonl'))
   const agentSessions = createSessionIndex(join(app.getPath('userData'), 'agent-sessions.json'))
-  const providers = await createProviderStore({ paused: CLAUDE_PAUSED, file: join(app.getPath('userData'), 'providers.json'), secretsFile: join(app.getPath('userData'), 'provider-secrets.json'), vault })
+  const shellEnv = await loginShellEnv()
+  const home = app.getPath('home')
+  const claudeHome = isAbsolute(shellEnv.CLAUDE_CONFIG_DIR ?? '') ? shellEnv.CLAUDE_CONFIG_DIR : join(home, '.claude')
+  const dshHome = isAbsolute(shellEnv.DSH_HOME ?? '') ? shellEnv.DSH_HOME : join(home, '.dsh')
+  const providers = await createProviderStore({ claudeHome, file: join(app.getPath('userData'), 'providers.json'), secretsFile: join(app.getPath('userData'), 'provider-secrets.json'), vault })
   const worktrees = createWorktreeStore(join(app.getPath('userData'), 'worktrees.json'))
   const worktreeRoot = join(app.getPath('userData'), 'worktrees')
   const log = diagnostics(join(app.getPath('userData'), 'diagnostics.json'))
@@ -179,11 +189,11 @@ async function startApp() {
       for (const op of e.ops) if (op.op === 'add' && op.entry.kind === 'error') log.record('session', op.entry.text)
     }
     notifier.observe(e)
-    if (win && !win.isDestroyed()) win.webContents.send('wwg:event', e)
+    toRenderer.send(e)
   }
   const library = createLibrary(join(app.getPath('userData'), 'library'))
   const usage = createUsageStore(join(app.getPath('userData'), 'usage.json'))
-  const meter = dshUsage(join(app.getPath('home'), '.dsh/sessions'), usage, agentSessions.registered)
+  const meter = dshUsage(join(dshHome, 'sessions'), usage, agentSessions.registered)
   const compactFile = join(app.getPath('userData'), 'compact.json')
   const originalCompact = loadJson(compactFile, isCompactSettings, DEFAULT_COMPACT)
   let compact = upgradeCompact(originalCompact)
@@ -204,9 +214,8 @@ async function startApp() {
     describe: (key) => manager.describe(key),
     level: () => multi.notify,
   })
-  const shellEnv = await loginShellEnv()
-  const accounts = balances(join(app.getPath('userData'),'usage-accounts.json'), join(app.getPath('home'), '.dsh/.credentials.yaml'))
-  const coral = coralBridge(app.getPath('userData'), vault)
+  const accounts = balances(join(app.getPath('userData'),'usage-accounts.json'), join(dshHome, '.credentials.yaml'))
+  const coral = coralBridge(app.getPath('userData'), vault, dshHome)
   await coral.restore()
   let checkingImage = 0
   const agents = createAgentStore(join(app.getPath('userData'), 'agents.json'), shellEnv.PATH ?? '', agentSessions, {
@@ -215,15 +224,18 @@ async function startApp() {
     externalBusy: id => id === 'codex' && (!!desk?.imageCount || checkingImage > 0),
     deactivate: id => scheduler.pauseAgent(id),
   })
-  const claudeExecutable = app.isPackaged && !CLAUDE_PAUSED ? { claudePath: packagedClaudePath(process.resourcesPath) } : {}
+  const query = localClaudeQuery(sdkQuery, agents.claudePath)
   // 각 CLI가 자기 로그인으로 조회한 구독 한도. 설정의 사용량에서 본다
-  const limits = createLimits({ sources: cliSources({ query: query as never, env: shellEnv, cwd: app.getPath('userData'), ...claudeExecutable }).filter((source) => !CLAUDE_PAUSED || source.id !== CLAUDE).concat(accounts.sources) })
-  const drafts = new DraftStore(join(app.getPath('userData'), 'drafts'), vault)
+  const limits = createLimits({ sources: cliSources({ query, env: shellEnv, cwd: app.getPath('userData') }).concat(accounts.sources) })
+  const storage = personalStorage(app.getPath('userData'), vault, ask)
+  const { drafts, turns } = storage
+  const expire = setInterval(() => void drafts.expire().catch(e => log.record('app', e)), 3_600_000)
+  app.on('will-quit', () => clearInterval(expire))
   const manager = new SessionManager({
+    confirmAccess: ask,
     backupFollowup: (row,retry) => drafts.write(row,retry),
     fileCheckpoints: () => multi.fileCheckpoints !== false,
-    turns: new TurnStore(join(app.getPath('userData'), 'turn-history'), vault),
-    pauseClaude: CLAUDE_PAUSED,
+    turns,
     cancelTeam: id => desk?.cooperation.cancel(id),
     turnEnded: (key, error) => { try { desk?.result(key, error) } catch (err) { log.record('app', err) } },
     sdk: { query, listSessions, getSessionMessages, forkSession, renameSession, deleteSession },
@@ -234,6 +246,8 @@ async function startApp() {
       if (agent !== CLAUDE) return { append: library.catalog('file') }
       return { append: library.catalog('tool'), mcpServers: { wwg: libraryServer(library) }, allowedTools: LIBRARY_TOOLS }
     },
+    // 입력창의 '$' 멘션에 고를 수 있는 스킬 목록
+    skills: () => librarySkills(library.list()),
     // 꺼 둔 CLI도 지난 세션을 찾고 이어 할 때는 필요하다.
     get agents() { return agents.sdks },
     maintaining: (id) => agents.maintenance.holds(id),
@@ -253,10 +267,10 @@ async function startApp() {
       },
     },
     rules: createRuleStore(join(app.getPath('userData'), 'allow-rules.json')),
-    subagents: ({ dir, ask, env }) => {
-      const review = CLAUDE_PAUSED ? async () => ({ decision: 'ask' as const, reason: '직접 확인해 주세요' }) : createClaudeReviewer(query, { env, ...claudeExecutable })
+    subagents: ({ dir, ask, env, sessionId, sessionDone }) => {
+      const review = createClaudeReviewer(query, { env })
       return subagentOptions(agents.enabled, subagents, {
-        index: agentSessions, beginDelegate: agents.beginDelegate, cwd: dir, env, review, ask,
+        index: agentSessions, beginDelegate: agents.beginDelegate, cwd: dir, env: shellEnv, review, ask, sessionId, sessionDone,
         activity: (id, working) => {
           if (working) activeDelegates.add(id)
           else activeDelegates.delete(id)
@@ -264,7 +278,6 @@ async function startApp() {
         },
       })
     },
-    ...claudeExecutable,
   })
 
   const deskChanged = () => {
@@ -276,7 +289,7 @@ async function startApp() {
     if (agents.maintenance.holds('codex')) throw new Error('Codex 관리 작업을 마친 뒤 다시 시도하세요.')
     return images.generate(...args)
   }, root: join(app.getPath('userData'), 'parallel'), manager, folders: () => workspaces,
-    agents: () => agents.choices.map((a) => a.id), emit: send, notify: deskChanged })
+    agents: () => agents.choices.map((a) => a.id), agentNames: () => Object.fromEntries(agents.choices.map((a) => [a.id, a.name])), emit: send, notify: deskChanged })
   desktop = new DesktopLink({ dir: join(app.getPath('userData'), 'desktop-mcp'), env: shellEnv, desk,
     notify: deskChanged, approve: (text) => ask(text, '허용') })
   void desktop.restore()
@@ -284,7 +297,7 @@ async function startApp() {
 
   const scheduler = new Scheduler({
     file: join(app.getPath('userData'), 'schedules.json'),
-    get agents() { return [CLAUDE, ...agents.all.map((a) => a.id)] },
+    get agents() { return agents.all.map((a) => a.id) },
     workspaces: () => workspaces,
     // 예약 실행도 권한은 평소처럼 묻는다. 묻는 동안 세션은 "승인" 뱃지를 달고 기다린다
     fire: async (s) => {
@@ -298,7 +311,6 @@ async function startApp() {
     emit: (schedules) => send({ type: 'schedules', schedules }),
   })
   scheduler.load()
-  if (CLAUDE_PAUSED) for (const s of scheduler.all()) if (s.agent === CLAUDE && s.enabled) scheduler.setEnabled(s.id, false)
   scheduler.start()
   // 보관한 지 14일이 지난 세션의 기록을 지운다. 켤 때 한 번, 그 뒤로 한 시간마다
   void manager.sweep()
@@ -309,12 +321,52 @@ async function startApp() {
       // 우리 화면의 최상위 프레임에서 온 요청만 받는다
       if (event.senderFrame !== win?.webContents.mainFrame || !event.senderFrame.url.startsWith(appUrl)) throw new Error('잘못된 요청')
       try {
-        return await fn(...args)
+        const result = await fn(...args)
+        // 열린 세션의 응답에는 지금까지의 streamingText가 이미 포함된다.
+        if (channel === 'wwg:open' || channel === 'wwg:openSubagent' || channel === 'wwg:fork') toRenderer.flush()
+        return result
       } catch (err) {
         if (err instanceof Error && err.message !== '잘못된 요청') log.record(areaOf(channel), err)
         throw err
       }
     })
+  const canUpdate = app.isPackaged && process.platform === 'darwin' && process.arch === 'arm64'
+  const restartIssue = () => {
+    if (quitting !== 'no') return '종료 요청을 처리하고 있습니다.'
+    if (storage.busy) return '데이터 보관 설정을 적용하고 있습니다.'
+    if (drafts.unsavedCount) return '저장하지 못한 초안이 있습니다. 작업함에서 저장을 다시 시도하세요.'
+    if (manager.pendingMessages().total) return '작업함의 전송 대기 메시지를 먼저 처리하세요.'
+    if (manager.activeCount() || manager.hasRunningWork() || activeDelegates.size || desk?.imageCount || desk?.desktopRunning || agents.maintenance.running)
+      return '진행 중인 작업이 있습니다. 작업이 끝나면 다시 시작하세요.'
+  }
+  const updates = appUpdates({
+    native: canUpdate ? autoUpdater : null,
+    latest: () => latestPackage(app.getVersion()),
+    send: state => {
+      if (win && !win.isDestroyed()) win.webContents.send('wwg:appUpdateChanged', state)
+    },
+    restart: () => restartWhenIdle({
+      blocked: restartIssue,
+      confirm: () => ask('WWG를 다시 시작해 업데이트를 적용합니다. 보내지 않은 첨부 파일은 다시 선택해야 합니다.', '지금 다시 시작'),
+      drain: () => drafts.drain(),
+      install: () => autoUpdater.quitAndInstall(),
+    }),
+  })
+  // Squirrel이 before-quit보다 먼저 창을 닫는다. 평소의 창 숨기기를 건너뛴다.
+  if (canUpdate) autoUpdater.on('before-quit-for-update', () => { quitting = 'yes' })
+  handle('wwg:appUpdate', updates.snapshot)
+  handle('wwg:checkAppUpdate', updates.check)
+  handle('wwg:downloadAppUpdate', updates.download)
+  handle('wwg:restartForUpdate', updates.apply)
+  const updateTimer = canUpdate ? setInterval(() => void updates.check(), 4 * 60 * 60_000) : undefined
+  app.on('will-quit', () => { clearInterval(updateTimer); updates.close() })
+  handle('wwg:storageState', storage.state)
+  handle('wwg:changeStorage', storage.change)
+  handle('wwg:migrateProviderKey', async id => {
+    if (typeof id !== 'string' || !providers.has(id)) throw Error('잘못된 요청')
+    if (!await ask('키체인으로 이전 키를 열어 Claude Code의 개인 프로필에 평문으로 옮깁니다. 저장을 확인한 뒤 WWG의 이전 키를 지웁니다.', '키 옮기기')) return providers.state()
+    return providers.migrateKey(id)
+  })
   handle('wwg:quotaEnabled', (id, enabled) => accounts.set(id,enabled))
   handle('wwg:coralState', () => coral.state())
   let connecting = false
@@ -322,7 +374,11 @@ async function startApp() {
     if (connecting) throw Error('연결을 처리 중입니다.')
     connecting = true
     try {
-      const result = await coral.connect(input)
+      if (coral.state().legacy) {
+        const move = input && typeof input === 'object' && 'source' in input && input.source === 'legacy'
+        if (!await ask(move ? '이전 키를 키체인으로 열고 구독을 확인한 뒤 DeepSeek Harness에 평문으로 옮깁니다. 저장 후 WWG의 이전 키를 지웁니다.' : 'WWG에 암호화해 보관했던 이전 구독 키가 삭제됩니다.', move ? '키 옮기기' : '계속')) return coral.state()
+      }
+      const result = await coral.connect(input, () => ask('DeepSeek Harness에 저장된 CoralBricks 구독 키를 새 키로 교체합니다. 다른 계정 키는 그대로 둡니다.', '키 교체'))
       for (const id of ['opencode','deepseek']) manager.invalidateModels(id)
       return result
     } finally { connecting = false }
@@ -344,7 +400,7 @@ async function startApp() {
   handle('wwg:diagnostics', log.list)
   handle('wwg:clearDiagnostics', log.clear)
   registerIpc({
-    handle, uploads,
+    handle, uploads, imageIssue: issue => log.record('image', issue),
     manager,
     providers,
     get agents() { return agents.choices },
@@ -384,6 +440,7 @@ async function startApp() {
   app.on('will-quit', () => { coral.close(); clearInterval(timer); desk?.stopImages(); desktop?.close(); awake.update(false) })
   let draining = false
   app.on('before-quit', (event) => {
+    if (storage.busy) { event.preventDefault(); return }
     if (drafts.busy || draining) {
       event.preventDefault()
       if (draining) return
@@ -422,6 +479,7 @@ async function startApp() {
   })
 
   createWindow()
+  if (canUpdate) void updates.check()
   app.on('activate', () => {
     if (win) bringForward()
     else createWindow()

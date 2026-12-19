@@ -3,18 +3,18 @@ import { ruleLabel } from '../../shared/allowRules'
 import { contextLabels } from '../../shared/context-window'
 import { tokenNumber, tokenSummary } from '../../shared/turn-tokens'
 import { formatCost } from '../../shared/usage'
-import { CLAUDE, CLAUDE_PAUSED, type BgTask, type FileChange, type GitInfo, type ModelChoice, type PermissionModeChoice, type SessionView } from '../../shared/types'
+import { CLAUDE, type AgentChoice, type BgTask, type FileChange, type GitInfo, type ModelChoice, type SessionView, type SubagentRun } from '../../shared/types'
 import { cliValue, switchCli, type CliChoice } from './cli'
 import { errorText, findModel, freshSession, modelStatus } from './chatLogic'
 import { DiffLines, DiffView, useDiff } from './DiffView'
 import { EffortSelect } from './EffortSelect'
+import { PermissionSelect, permissionChoices } from './PermissionSelect'
 import { Glyph } from './Mark'
 import { visibleModels } from './models'
 import { STATE_LABEL, StateDot } from './SessionList'
 import { useStored } from './stored'
 import { FILE_PAGE, closedSections, filePage, fileRange, goalToggle, progressLabel } from './store'
 
-const MODE_LABEL: Record<PermissionModeChoice, string> = { default: '수동 승인', acceptEdits: '편집 자동 승인', plan: '계획', auto: '자동 판단' }
 const TASK_LABEL: Record<BgTask['status'], string> = { running: '실행 중', completed: '완료', failed: '실패', stopped: '중지' }
 
 export function useModels(view: SessionView | null) {
@@ -65,9 +65,7 @@ function Info({ view, clis, hidden, modelState, onResult, compactAt }: { compact
     work.catch((err) => setError(errorText(err)))
   }
   const current = findModel(models, view.model)
-  const modes = (Object.keys(MODE_LABEL) as PermissionModeChoice[]).filter((m) => m !== 'auto' || (current ?? findModel(models, 'default'))?.supportsAutoMode)
-  const knownMode = modes.some((m) => m === view.permissionMode)
-  const busy = !!view.outbox || !!view.teamId || (CLAUDE_PAUSED && view.agent === CLAUDE) || view.state === 'running' || view.state === 'requires_action'
+  const busy = !!view.outbox || !!view.teamId || view.state === 'running' || view.state === 'requires_action'
   // 대화 기록은 CLI마다 따로 있어서, 다른 CLI로는 아직 대화가 없는 새 세션만 바꿀 수 있다. Claude Code의 연결끼리는 언제든 바꾼다
   const context = contextLabels(view)
   const fresh = freshSession(view)
@@ -121,11 +119,11 @@ function Info({ view, clis, hidden, modelState, onResult, compactAt }: { compact
             const cli = clis.find((c) => c.value === e.target.value)
             if (cli) change(switchCli(view, cli))
           }}>
-            {!clis.some((c) => c.value === cliValue(view)) && <option value={cliValue(view)} disabled>{view.agent === CLAUDE && CLAUDE_PAUSED ? 'Claude · 읽기 전용' : view.provider ?? view.agent}</option>}
+            {!clis.some((c) => c.value === cliValue(view)) && <option value={cliValue(view)} disabled>{view.provider ?? view.agent}</option>}
             {clis.map((c) => <option key={c.value} value={c.value} disabled={!fresh && c.agent !== view.agent}>{c.label}</option>)}
           </select>
         </dd>
-        {/* 모델 목록을 알려 주지 않는 CLI는 자기 설정의 모델을 쓴다. 권한 모드는 Claude Code만 여기서 바꾼다 */}
+        {/* 모델 목록을 알려 주지 않는 CLI는 자기 설정의 모델을 쓴다. 권한 선택지는 연결된 CLI에 맞춘다 */}
         {modelRow}
         {view.effortChoices.length > 0 && (
           <>
@@ -133,15 +131,20 @@ function Info({ view, clis, hidden, modelState, onResult, compactAt }: { compact
             <dd><EffortSelect id="rail-effort" view={view} disabled={busy} onChange={(value) => change(window.wwg.setEffort(view.key, value))} /></dd>
           </>
         )}
-        {!CLAUDE_PAUSED && view.agent === CLAUDE && (
+        {permissionChoices(view, models).length > 0 && (
           <>
             <dt><label htmlFor="rail-mode">권한</label></dt>
+            <dd><PermissionSelect view={view} models={models} onError={setError} /></dd>
+          </>
+        )}
+        {view.agent === CLAUDE && (current ?? findModel(models, 'default'))?.supportsFastMode && (
+          <>
+            <dt>패스트 모드</dt>
             <dd>
-              <select id="rail-mode" value={view.permissionMode ?? ''} onChange={(e) => change(window.wwg.setPermissionMode(view.key, e.target.value as PermissionModeChoice))}>
-                {/* 설정에서 온 값(기본값이나 목록에 없는 모드)은 현재 항목으로만 보여 준다 */}
-                {!knownMode && <option value={view.permissionMode ?? ''} disabled>{view.permissionMode ?? '설정 기본값'}</option>}
-                {modes.map((m) => <option key={m} value={m}>{MODE_LABEL[m]}</option>)}
-              </select>
+              <label className="rail-check" title="같은 모델에서 더 빠르게 응답합니다. 사용량이 더 들 수 있습니다">
+                <input type="checkbox" checked={!!view.fastMode} onChange={(e) => change(window.wwg.setFastMode(view.key, e.target.checked))} />
+                <span>{view.fastMode ? '켜짐' : '꺼짐'}</span>
+              </label>
             </dd>
           </>
         )}
@@ -289,7 +292,43 @@ const ChangedFiles = memo(function ChangedFiles({ sessionKey, git, mode, range, 
   )
 })
 
-export function Rail({ view, clis, hidden, modelState, mode, onMode, onResult, compactAt }: { compactAt?: number | null; view: SessionView | null; modelState: ReturnType<typeof useModels>; clis: CliChoice[]; hidden: string[]; mode: RailMode; onMode: (mode: RailMode) => void; onResult: (work: () => Promise<string | null>) => void }) {
+const SUBAGENT_LABEL: Record<SessionView['state'], string> = { running: '실행 중', requires_action: '응답 대기', idle: '완료', error: '오류' }
+
+function SubagentStart({ agents, onStart }: { agents: AgentChoice[]; onStart?: (agent: string, title: string, task: string) => void }) {
+  const [agent, setAgent] = useState(agents[0]?.id ?? '')
+  const [task, setTask] = useState('')
+  const pick = agents.some((a) => a.id === agent) ? agent : agents[0]?.id ?? ''
+  const submit = () => {
+    const text = task.trim()
+    if (!text || !pick || !onStart) return
+    onStart(pick, text.split('\n')[0].slice(0, 60), text)
+    setTask('')
+  }
+  return (
+    <form className="subagent-start" onSubmit={(e) => { e.preventDefault(); submit() }}>
+      <label className="subagent-field">
+        <span>새 하위 에이전트</span>
+        <select value={pick} onChange={(e) => setAgent(e.target.value)} aria-label="하위 에이전트 CLI">
+          {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+      </label>
+      <textarea
+        aria-label="하위 에이전트에 맡길 일"
+        placeholder="맡길 일을 적으세요. 부모 대화의 최근 맥락을 함께 넘깁니다."
+        value={task}
+        maxLength={32000}
+        onChange={(e) => setTask(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit() } }}
+      />
+      <div className="subagent-start-foot">
+        <small>⌘Enter로 맡기기</small>
+        <button type="submit" className="button button-small" disabled={!task.trim() || !pick}><Glyph name="plus" size={12} />맡기기</button>
+      </div>
+    </form>
+  )
+}
+
+export function Rail({ view, clis, hidden, modelState, mode, onMode, onResult, compactAt, agents = [], onOpenSubagent, onStartSubagent }: { compactAt?: number | null; view: SessionView | null; modelState: ReturnType<typeof useModels>; clis: CliChoice[]; hidden: string[]; mode: RailMode; onMode: (mode: RailMode) => void; onResult: (work: () => Promise<string | null>) => void; agents?: AgentChoice[]; onOpenSubagent?: (run: SubagentRun) => void; onStartSubagent?: (agent: string, title: string, task: string) => void }) {
   const [diffPath, setDiffPath] = useState<string | null>(null) // diff를 띄운 파일. 세션을 바꾸면 App이 Rail을 새로 만들어 닫힌다
   const [range, setRange] = useState({ query: '', limit: FILE_PAGE })
   const [closed, setClosed] = useStored<string[]>('wwg.railClosed', [])
@@ -309,6 +348,10 @@ export function Rail({ view, clis, hidden, modelState, mode, onMode, onResult, c
   const { goal, todos, todoDone, todoTotal } = view.summary
   const tasks = [...view.tasks].sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running'))
   const runningTasks = tasks.filter((t) => t.status === 'running').length
+  const subagents = view.subagents ?? []
+  const runningSubagents = subagents.filter((r) => r.state === 'running' || r.state === 'requires_action').length
+  const subagentAgents = agents.filter((a) => a.id !== CLAUDE)
+  const canStartSubagent = !view.subagent && !view.teamId && subagentAgents.length > 0
   const folder = view.dir.split('/').filter(Boolean).at(-1) ?? view.dir
   const files = <ChangedFiles sessionKey={view.key} git={view.git} mode={mode} range={range} onRange={setRange} onDiff={setDiffPath} />
   const tabs = (
@@ -444,6 +487,32 @@ export function Rail({ view, clis, hidden, modelState, mode, onMode, onResult, c
         </details>
 
         {diffPath !== null && <DiffView sessionKey={view.key} path={diffPath} git={view.git} onClose={() => setDiffPath(null)} />}
+
+        {(subagents.length > 0 || canStartSubagent) && (
+          <details {...section('subagents')}>
+            <summary>
+              <Glyph name="users" size={13} />
+              <span>하위 에이전트</span>
+              {subagents.length > 0 && <span className="count">{runningSubagents > 0 ? `${runningSubagents}/${subagents.length}` : subagents.length}</span>}
+              <span className="rail-chevron" aria-hidden="true"><Glyph name="chevronRight" size={12} /></span>
+            </summary>
+            {subagents.length > 0 && (
+              <ul className="subagents">
+                {subagents.map((run) => (
+                  <li key={run.key} className={`subagent-${run.state}`}>
+                    <button type="button" className="subagent-row" title={run.title} onClick={() => onOpenSubagent?.(run)}>
+                      <StateDot state={run.state} />
+                      <span className="subagent-title">{run.title || '하위 에이전트'}</span>
+                      <span className="subagent-agent">{agents.find((a) => a.id === run.agent)?.name ?? run.agent}</span>
+                      <span className="subagent-state">{SUBAGENT_LABEL[run.state]}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {canStartSubagent && <SubagentStart agents={subagentAgents} onStart={onStartSubagent} />}
+          </details>
+        )}
 
         {tasks.length > 0 && (
           <details {...section('tasks')}>

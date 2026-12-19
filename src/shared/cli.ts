@@ -8,6 +8,7 @@ export type CliInstallation = {
   package?: string
   source: CliInstaller
   update: boolean
+  updateCommand?: string
   uninstall: boolean
   trash?: 'link' | 'file'
   note?: string
@@ -21,7 +22,7 @@ export type CliCandidate = AgentInput & {
   manual?: boolean
   connectPath?: boolean
 }
-export type ProviderCandidate = CliCandidate & { catalogId: string; runner?: 'npx' | 'uvx'; paused?: boolean }
+export type ProviderCandidate = CliCandidate & { catalogId: string; runner?: 'npx' | 'uvx' }
 export type CliAction = 'connect' | 'update' | 'updateAll' | 'uninstall' | 'trash' | 'hide' | 'restore'
 export type CliResult = {
   id: string
@@ -32,6 +33,7 @@ export type CliResult = {
 export type CliActivity = {
   action?: CliAction
   current?: string
+  phase?: string
   total: number
   results: CliResult[]
 }

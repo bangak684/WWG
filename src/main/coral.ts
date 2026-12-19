@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { saveJson } from './json-file'
+import { writePrivateJson, dshCoral } from './harness-keys'
 import type { Vault } from './providers'
 import type { AgentDef } from './agents'
 
@@ -33,11 +33,15 @@ export function ompCoralKey(): Promise<string> {
   })
 }
 
-export function coralBridge(dir: string, vault: Vault, request = fetch, fromOmp = ompCoralKey) {
+const isKey = (s: unknown): s is string => typeof s === 'string' && /^[a-zA-Z0-9_.-]{12,512}$/.test(s)
+
+export function coralBridge(dir: string, vault: Vault, dshHome: string, request = fetch, fromOmp = ompCoralKey) {
+  const dsh = dshCoral(dshHome)
   const file = join(dir, 'coral-key.json')
   const patch = join(dir, 'coral-acp.patch.yml')
   let omp = false
-  let key = ''
+  let legacy = false
+  let ompKey = ''
   let token = ''
   let ids: string[] = []
   let url = ''
@@ -45,10 +49,10 @@ export function coralBridge(dir: string, vault: Vault, request = fetch, fromOmp 
   let queued = 0
   let error = ''
   let active: AbortController | undefined
-  const state = () => ({ connected: !!key, omp, saved: existsSync(file), models: ids.map(id => subscriptionModels.get(id)!), error })
+  const state = () => ({ connected: !!token, omp, legacy, saved: existsSync(file), models: ids.map(id => subscriptionModels.get(id)!), error })
   // The private key never enters a model's environment, project settings or subprocess arguments.
   async function forward(req: IncomingMessage, res: ServerResponse, ticket: string) {
-    if (res.destroyed || !key || ticket !== token) { res.writeHead(403).end(); return }
+    if (res.destroyed || !token || ticket !== token) { res.writeHead(403).end(); return }
     const controller = new AbortController()
     active = controller
     const cancel = () => controller.abort()
@@ -64,6 +68,8 @@ export function coralBridge(dir: string, vault: Vault, request = fetch, fromOmp 
       const body = Buffer.concat(parts)
       const model = JSON.parse(body.toString())?.model
       if (!ids.includes(model) || ticket !== token) { res.writeHead(403).end(); return }
+      const key = omp ? ompKey : await dsh.read()
+      if (!isKey(key) || ticket !== token) throw Error('구독 키를 확인하세요.')
       const r = await request(base + '/chat/completions', {
         method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
         body, redirect: 'error', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_000)]),
@@ -90,7 +96,7 @@ export function coralBridge(dir: string, vault: Vault, request = fetch, fromOmp 
     const ticket = token
     tail = tail.then(() => forward(req, res, ticket)).catch(() => res.destroy()).then(() => { queued-- })
   })
-  async function activate(secret: string, models: string[], save: boolean, linked = false) {
+  async function activate(secret: string, models: string[], source: 'dsh' | 'omp', save: boolean, storeKey = false) {
     if (!server.listening) await new Promise<void>((resolve, reject) => {
       const fail = () => reject(Error('CoralBricks 로컬 연결을 열지 못했습니다.'))
       server.once('error', fail)
@@ -103,13 +109,15 @@ export function coralBridge(dir: string, vault: Vault, request = fetch, fromOmp 
       maxTokens: 131072,
       ...(id === 'deepseek-v4.1-flash-value' && { reasoningEfforts: { off:'none',low:'low',high:'high',max:'max' } }),
       input: id.startsWith('amazon') ? ['text'] : ['text','image'] }))
-    saveJson(patch, [{ id: 'llm-pi-ai', config: { providers: { [route]: {
+    writePrivateJson(patch, [{ id: 'llm-pi-ai', config: { providers: { [route]: {
       displayName: label, api: 'openai-completions', apiKeyEnv: credential, baseURL, models: list,
     } } } }])
-    if (save) saveJson(file, linked ? {source:'omp', models} : { encrypted: (await vault.encrypt(JSON.stringify({ secret, models }))).toString('base64') })
+    if (storeKey) await dsh.write(secret)
+    if (save) writePrivateJson(file, { source, models })
     active?.abort()
-    omp = linked
-    key = secret
+    legacy = false
+    omp = source === 'omp'
+    ompKey = omp ? secret : ''
     ids = models
     token = randomBytes(32).toString('hex')
     url = baseURL
@@ -118,7 +126,8 @@ export function coralBridge(dir: string, vault: Vault, request = fetch, fromOmp 
   function close() {
     active?.abort()
     omp = false
-    key = token = url = error = ''
+    legacy = false
+    ompKey = token = url = error = ''
     ids = []
     server.closeAllConnections()
     if (server.listening) server.close()
@@ -126,7 +135,7 @@ export function coralBridge(dir: string, vault: Vault, request = fetch, fromOmp 
   const launch: CoralLaunch = (def, env) => {
     const args = def.args
     const same = (id:string, name:string) => def.id === id && def.command === name && args.length === 1 && args[0] === 'acp'
-    if (!key) return { args, env }
+    if (!token) return { args, env }
     if (same('deepseek','dsh')) return { args: [...args, '--patch', patch], env: { ...env, [credential]: token } }
     if (!same('opencode','opencode')) return { args, env }
     let config
@@ -145,34 +154,50 @@ export function coralBridge(dir: string, vault: Vault, request = fetch, fromOmp 
       if (!existsSync(file)) return
       try {
         const { encrypted, source, models } = JSON.parse(readFileSync(file, 'utf8'))
-        if (source === 'omp') {
-          omp = true
-          await activate(await fromOmp(), [...subscriptionModels.keys()].filter(id => models.includes(id)), false, true)
+        if (typeof encrypted === 'string') {
+          legacy = true
           return
         }
-        const data = JSON.parse(await vault.decrypt(Buffer.from(encrypted,'base64')))
-        await activate(data.secret, data.models.filter((id:string) => subscriptionModels.has(id)), false)
-      } catch { error = omp ? 'OMP의 CoralBricks 구독 키를 확인하고 다시 연결하세요.' : '키체인 접근을 확인하고 다시 연결하세요.' }
+        if (source !== 'omp' && source !== 'dsh' || !Array.isArray(models)) throw Error()
+        omp = source === 'omp'
+        const secret = omp ? await fromOmp() : await dsh.read()
+        if (!isKey(secret)) throw Error()
+        await activate(secret, [...subscriptionModels.keys()].filter(id => models.includes(id)), source, false)
+      } catch { error = omp ? 'OMP의 CoralBricks 구독 키를 확인하고 다시 연결하세요.' : 'DeepSeek Harness의 구독 키를 확인하고 다시 연결하세요.' }
     },
-    async connect(input: unknown) {
+    async connect(input: unknown, confirmReplace?: () => Promise<boolean>) {
       if (queued) throw Error('진행 중인 CoralBricks 요청이 끝나면 변경하세요.')
       if (input === null) {
         if (existsSync(file)) unlinkSync(file)
         close()
         return state()
       }
-      const linked = !!input && typeof input === 'object' && 'source' in input && input.source === 'omp'
+      const source = input && typeof input === 'object' && 'source' in input ? input.source : undefined
+      const linked = source === 'omp'
       if (linked) input = await fromOmp()
-      if (typeof input !== 'string' || !/^[a-zA-Z0-9_.-]{12,512}$/.test(input.trim())) throw Error('구독 전용 키를 확인하세요.')
-      const secret = input.trim()
-      if (!linked && !await vault.available(true)) throw Error('키체인 접근이 필요합니다.')
+      if (source === 'dsh') input = await dsh.read()
+      if (source === 'legacy') {
+        if (!legacy || !await vault.available(true)) throw Error('이전 키와 키체인 접근을 확인하세요.')
+        try {
+          const { encrypted } = JSON.parse(readFileSync(file, 'utf8'))
+          input = JSON.parse(await vault.decrypt(Buffer.from(encrypted, 'base64'))).secret
+        } catch { throw Error('이전 키를 열지 못했습니다. 기존 설정은 보존했습니다.') }
+        const other = await dsh.read()
+        if (other && other !== input) throw Error('DeepSeek Harness에 다른 구독 키가 있습니다. 기존 키를 보존했습니다.')
+      }
+      const secret = typeof input === 'string' ? input.trim() : ''
+      if (!isKey(secret)) throw Error('구독 전용 키를 확인하세요.')
+      if (!source) {
+        const existing = await dsh.read()
+        if (existing && existing !== secret && !await confirmReplace?.()) return state()
+      }
       const response = await request(base + '/models', { headers: { Authorization: 'Bearer ' + secret }, redirect: 'error', signal: AbortSignal.timeout(12000) })
         .catch(() => { throw Error('CoralBricks에 연결하지 못했습니다. 네트워크를 확인하세요.') })
       if (!response.ok) throw Error('모델 조회 실패 (HTTP ' + response.status + '). 구독 키를 확인하세요.')
       const records = (await response.json().catch(() => null) as {data?:unknown} | null)?.data
       const models = [...subscriptionModels.keys()].filter(id => Array.isArray(records) && records.some(m => m?.id === id))
       if (!models.length) throw Error('이 키에 구독용 Value 모델이 없습니다.')
-      await activate(secret, models, true, linked)
+      await activate(secret, models, linked ? 'omp' : 'dsh', true, !linked && source !== 'dsh')
       return state()
     },
   }

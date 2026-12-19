@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { writeFileSync, readFileSync, readdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -14,6 +14,7 @@ const fake = {
 const session = { kind: 'session', id: '../임시', agent: 'codex', title: '제목', at: 123, dir: '/test', session: null, text: '작성 중에 종료' }
 function temp() {
   const root = mkdtempSync(join(tmpdir(), 'draft-'))
+  writeFileSync(join(root, '.encrypted'), '')
   paths.push(root)
   return root
 }
@@ -24,14 +25,14 @@ test('초안은 마지막 글만 남고, 첨부와 파일명에 원문이 남지
   const saving = [shelf.write(session), shelf.write({ ...session, text: '마지막 글', files: ['secret.txt'] })]
   await shelf.drain()
   await Promise.all(saving)
-  const files = readdirSync(root)
+  const files = readdirSync(root).filter(name => name !== '.encrypted')
   expect(files).toHaveLength(1)
   expect(files[0]).toMatch(/^[0-9a-f]{64}\.draft$/)
   expect(readFileSync(join(root, files[0]), 'utf8')).not.toContain('마지막 글')
   const reload = new DraftStore(root, fake)
   expect(await reload.read()).toEqual({ items: [{ ...session, text: '마지막 글' }], failed: false })
   await reload.write({ ...session, text: '' })
-  expect(readdirSync(root)).toHaveLength(0)
+  expect(readdirSync(root).filter(name => name !== '.encrypted')).toHaveLength(0)
 })
 
 test('삭제와 저장이 겹쳐도 보낸 글을 복구하지 않고, 키체인 오류 시 기존 원본을 보존한다', async () => {
@@ -42,7 +43,7 @@ test('삭제와 저장이 겹쳐도 보낸 글을 복구하지 않고, 키체인
   await new Promise((r) => setTimeout(r, 2))
   await Promise.all([first, shelf.write({ ...session, text: '' })])
   expect(shelf.busy).toBe(false)
-  expect(readdirSync(root)).toHaveLength(0)
+  expect(readdirSync(root).filter(name => name !== '.encrypted')).toHaveLength(0)
   await shelf.write(session)
   const locked = new DraftStore(root, { ...fake, available: async () => false, decrypt: async () => { throw new Error() } })
   await expect(locked.write({ ...session, text: '잘못된 변경' })).rejects.toThrow('키체인')
@@ -82,7 +83,7 @@ test('대기 메시지는 일반 초안과 따로 암호화하고 첨부 바이�
   expect(records).toHaveLength(3)
   expect(records).toContainEqual(expect.objectContaining({kind:'queued',text:a.text,images:1,effort:'high',session:'old'}))
   expect(JSON.stringify(records)).not.toContain('WWG_image_data')
-  for (const name of readdirSync(root)) expect(readFileSync(join(root,name),'utf8')).not.toContain(a.text)
+  for (const name of readdirSync(root).filter(name => name !== '.encrypted')) expect(readFileSync(join(root,name),'utf8')).not.toContain(a.text)
   q.remove(a)
   q.remove(b)
   await shelf.drain()

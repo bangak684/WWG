@@ -4,8 +4,8 @@ export function isEffort(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 32 && !!value.trim() && !/[\r\n\u0000\u2028\u2029]/.test(value)
 }
 
-// bypassPermissions와 dontAsk는 일부러 뺐다
-export const MODES = ['default', 'acceptEdits', 'plan', 'auto'] as const
+// SDK의 원시 모드는 받지 않는다. 높은 권한은 SessionManager에서 대상 확인을 거친다.
+export const MODES = ['default', 'acceptEdits', 'plan', 'auto', 'readOnly', 'autoApprove', 'fullAccess', 'allowAll'] as const
 
 export function isMode(v: unknown): v is PermissionModeChoice {
   return (MODES as readonly unknown[]).includes(v)

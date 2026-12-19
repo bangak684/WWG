@@ -44,7 +44,7 @@ export function MultiSettingsForm({ settings, saving, preview, onChange }: { set
           <input type="checkbox" checked={settings.fileCheckpoints !== false} onChange={(e) => set({ fileCheckpoints: e.target.checked })} />
           질문마다 파일 복원 지점 남기기
         </label>
-        <small>로컬 주 대화에서 전송 전후의 텍스트 파일을 비교해 변경 전 내용을 이 Mac에 암호화해 저장합니다. 큰 프로젝트에서 전송이 느리면 끌 수 있습니다. 설정을 끄면 다음 질문부터 파일을 읽지 않습니다.</small>
+        <small>로컬 주 대화에서 전송 전후의 텍스트 파일을 비교해 변경 전 내용을 이 Mac에 저장합니다. 암호화는 데이터 보관에서 설정합니다. 큰 프로젝트에서 전송이 느리면 끌 수 있습니다. 설정을 끄면 다음 질문부터 파일을 읽지 않습니다.</small>
         <label>
           <span>쓰지 않는 세션 자동 보관</span>
           <select value={days ?? settings.archiveDays ?? ''} onChange={(e) => {

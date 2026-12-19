@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
@@ -18,7 +18,7 @@ const fakeVault = (available = true): Vault => ({
 
 function files() {
   const dir = mkdtempSync(join(tmpdir(), 'wwg-providers-'))
-  return { file: join(dir, 'providers.json'), secretsFile: join(dir, 'provider-secrets.json') }
+  return { claudeHome: join(dir, '.claude'), file: join(dir, 'providers.json'), secretsFile: join(dir, 'provider-secrets.json') }
 }
 
 let n = 0
@@ -67,7 +67,7 @@ test('검사는 빠진 칸과 틀린 모양을 거부하고 그 종류가 쓰지
   expect(validateConfig({ name: ' A ', kind: 'anthropic', baseUrl: 'https://x.example', region: 'us-east-1', model: 'claude-sonnet-5-5' }, 'p')).toEqual({ id: 'p', name: 'A', kind: 'anthropic', model: 'claude-sonnet-5-5' })
 })
 
-test('키는 암호화해서만 파일에 쓰고 화면 상태에는 있는지만 담는다', async () => {
+test('키는 Claude Code 프로필에만 두고 화면 상태에는 유무만 담는다', async () => {
   const f = files()
   const store = await make(f)
   const state = await store.save({ name: '회사 키', kind: 'anthropic', secret: KEY })
@@ -75,11 +75,13 @@ test('키는 암호화해서만 파일에 쓰고 화면 상태에는 있는지�
   expect(saved).toEqual({ id: saved.id, name: '회사 키', kind: 'anthropic', hasSecret: true })
   expect(JSON.stringify(state)).not.toContain(KEY)
   expect(readFileSync(f.file, 'utf8')).not.toContain(KEY)
-  expect(readFileSync(f.secretsFile, 'utf8')).not.toContain(KEY)
-  expect(statSync(f.secretsFile).mode & 0o777).toBe(0o600)
+  expect(existsSync(f.secretsFile)).toBe(false)
+  const path = join(f.claudeHome, 'wwg-profiles', saved.id + '.json')
+  expect(statSync(path).mode & 0o777).toBe(0o600)
+  expect(JSON.parse(readFileSync(path,'utf8'))).toEqual({ env: { ANTHROPIC_API_KEY: KEY } })
   expect(store.env(saved.id, {}).ANTHROPIC_API_KEY).toBe(KEY)
 
-  // 다시 띄우면 키체인으로 풀어 쓴다
+  // 다시 띄우면 연결별 프로필에서 읽는다
   const again = await make(f)
   expect(again.env(saved.id, {}).ANTHROPIC_API_KEY).toBe(KEY)
   expect(again.state().providers[0]).toEqual({ ...LOGIN_CONFIG, hasSecret: false })
@@ -92,16 +94,16 @@ test('편집할 때 키를 비우면 그대로 두고 null이면 지운다', asy
   expect(store.env(id, {}).ANTHROPIC_AUTH_TOKEN).toBe('or-secret-token')
   await store.save({ id, name: 'OpenRouter', kind: 'custom', baseUrl: 'https://openrouter.ai/api', secret: null })
   expect(store.env(id, {}).ANTHROPIC_AUTH_TOKEN).toBe(NO_KEY)
-  await expect(store.save({ id, name: 'A', kind: 'anthropic' })).rejects.toThrow('키를 넣어 주세요')
+  await expect(store.save({ name: 'A', kind: 'anthropic' })).rejects.toThrow('키를 넣어 주세요')
 })
 
-test('키체인을 쓸 수 없으면 키를 저장하지 않는다', async () => {
+test('키체인을 쓸 수 없어도 CLI 연결과 프로필 저장이 된다', async () => {
   const store = await make(files(), fakeVault(false))
-  await expect(store.save({ name: 'A', kind: 'anthropic', secret: KEY })).rejects.toThrow('안전하게 보관할 수 없어')
-  expect(store.state()).toMatchObject({ secretsAvailable: false, providers: [LOGIN_CONFIG] })
+  await store.save({ name: 'A', kind: 'anthropic', secret: KEY })
+  expect(store.state().providers[1].hasSecret).toBe(true)
   // 키가 없어도 되는 종류는 저장한다
   await store.save({ name: 'Bedrock', kind: 'bedrock', region: 'us-east-1', profile: 'default' })
-  expect(store.state().providers).toHaveLength(2)
+  expect(store.state().providers).toHaveLength(3)
 })
 
 test('제어 문자가 섞인 키와 모르는 id는 거부한다', async () => {
@@ -135,14 +137,45 @@ test('폴더 기본값과 세션별 기억, 지우면 함께 정리한다', asyn
 test('오류 글에 섞인 키를 가린다', async () => {
   const store = await make()
   await store.save({ name: 'A', kind: 'anthropic', secret: KEY })
-  expect(store.redact(`401 invalid x-api-key ${KEY}`)).toBe('401 invalid x-api-key ••••')
+  expect(store.redact(`401 invalid x-api-key ${KEY}`, store.state().providers[1].id)).toBe('401 invalid x-api-key ••••')
 })
 
 test('손으로 틀리게 고친 파일은 그 항목만 건너뛴다', async () => {
   const f = files()
-  const { writeFileSync } = await import('node:fs')
   writeFileSync(f.file, JSON.stringify({ providers: [{ id: 'ok', name: 'B', kind: 'bedrock', region: 'us-east-1' }, { id: 'bad', name: 'C', kind: 'custom', baseUrl: 'http://evil.example' }, { id: LOGIN_PROVIDER, name: 'X', kind: 'anthropic' }], folders: { '/a': 'bad' } }))
   writeFileSync(f.secretsFile, JSON.stringify({ secrets: { ok: 'not-locked' } }))
   const store = await make(f)
-  expect(store.state()).toEqual({ providers: [{ ...LOGIN_CONFIG, hasSecret: false }, { id: 'ok', name: 'B', kind: 'bedrock', region: 'us-east-1', hasSecret: false }], folders: {}, secretsAvailable: true })
+  expect(store.state()).toEqual({ providers: [{ ...LOGIN_CONFIG, hasSecret: false }, { id: 'ok', name: 'B', kind: 'bedrock', region: 'us-east-1', hasSecret: false, legacySecret: true }], folders: {} })
+})
+
+test('키체인 호출 없이 시작하고 사용자가 선택한 이전 키만 옮긴다', async () => {
+  const f = files()
+  const vault = fakeVault()
+  const sealed = (await vault.encrypt(KEY)).toString('base64')
+  writeFileSync(f.file, JSON.stringify({providers: [{id:'p-1',kind:'anthropic',name:'A'},{id:'p-2',kind:'anthropic',name:'B'}]}))
+  writeFileSync(f.secretsFile, JSON.stringify({secrets:{'p-1':sealed,'p-2':sealed}}))
+  const blocked = await make(f, fakeVault(false))
+  expect(blocked.state().providers[1].legacySecret).toBe(true)
+  expect(() => blocked.env('p-1',{})).toThrow('이전 키')
+  await expect(blocked.migrateKey('p-1')).rejects.toThrow('키체인')
+  const store = await make(f, vault)
+  const state = await store.migrateKey('p-1')
+  expect(state.providers[1].hasSecret).toBe(true)
+  expect(JSON.stringify(state)).not.toContain(KEY)
+  expect(JSON.parse(readFileSync(f.secretsFile,'utf8'))).toEqual({secrets:{'p-2':sealed}})
+  expect(store.env('p-1',{}).ANTHROPIC_API_KEY).toBe(KEY)
+  await store.migrateKey('p-2')
+  expect(existsSync(f.secretsFile)).toBe(false)
+})
+test('호환 주소 변경 때 기존 토큰이 다른 서버로 넘어가지 않고 프로필 교체를 즉시 반영한다', async () => {
+  const f = files()
+  const store = await make(f)
+  const def = {name:'test',kind:'custom',baseUrl:'https://one.example'}
+  const { id } = (await store.save({...def,secret:KEY})).providers[1]
+  await expect(store.save({...def,id,baseUrl:'https://other.example'})).rejects.toThrow('주소')
+  const path = join(f.claudeHome,'wwg-profiles',id+'.json')
+  writeFileSync(path, JSON.stringify({env:{ANTHROPIC_AUTH_TOKEN:'changed',ANTHROPIC_BASE_URL:def.baseUrl}}))
+  expect(store.env(id,{}).ANTHROPIC_AUTH_TOKEN).toBe('changed')
+  store.remove(id)
+  expect(existsSync(path)).toBe(false)
 })

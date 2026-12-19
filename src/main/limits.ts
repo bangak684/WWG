@@ -99,10 +99,10 @@ function codex(env: Record<string, string>): Promise<Parsed> {
   ).finally(() => proc.kill())
 }
 
-export function cliSources(deps: { query: QueryFn; env: Record<string, string>; cwd: string; claudePath?: string }): LimitSource[] {
+export function cliSources(deps: { query: QueryFn; env: Record<string, string>; cwd: string }): LimitSource[] {
   const { env } = deps
   return [
-    { id: 'claude', name: 'Claude Code', read: () => claude(deps.query, { cwd: deps.cwd, env, ...(deps.claudePath ? { pathToClaudeCodeExecutable: deps.claudePath } : {}) }) },
+    { id: 'claude', name: 'Claude Code', read: () => claude(deps.query, { cwd: deps.cwd, env }) },
     { id: 'codex', name: 'Codex', read: () => codex(env) },
     { id: 'antigravity', name: 'Antigravity', read: async () => agyLimits(await json('agy', ['usage', '--json'], env)) },
     { id: 'muse', name: 'Muse Code', read: async () => museLimits(await json('muse', ['usage', '--json'], env)) },

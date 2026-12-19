@@ -22,7 +22,7 @@ function setup(existing?: unknown[]) {
   if (existing) writeFileSync(file, JSON.stringify({ agents: existing }))
   const index = createSessionIndex(join(dir, 'sessions.json'))
   const path = [join(dir, '없는 폴더'), dir].join(delimiter)
-  const agents = createAgentStore(file, path, index)
+  const agents = createAgentStore(file, path, index, { roots: { home: dir, prefixes: [] } })
   const manager = new SessionManager({
     sdk: {} as Sdk, get agents() { return agents.sdks }, env: { PATH: path }, emit: vi.fn(),
     readGit: async () => ({ isRepo: false, branch: null, changes: [] }),
@@ -71,6 +71,31 @@ test('기존 agents.json의 덮어쓰기와 직접 고른 쓰기를 다시 켜�
   await call('setAgentEnabled', 'muse', true)
   expect(loadAgents(file)).toContainEqual(old)
   expect(createAgentStore(file, path, index).enabled.map((a) => a.id)).toEqual(['muse'])
+})
+
+test('Claude는 다른 CLI처럼 기본 꺼짐이고 스위치로 켜고 끈다', async () => {
+  const { dir, call, agents } = setup()
+  expect(agents.claudePath()).toBeUndefined()
+  expect(await call('agentSettings')).toContainEqual(expect.objectContaining({ id: 'claude', installed: false, enabled: false }))
+  await expect(call('setAgentEnabled', 'claude', true)).rejects.toThrow('Claude Code 실행 파일')
+  const file = join(dir, 'claude')
+  writeFileSync(file, '실행하지 않는 파일', { mode: 0o644 })
+  expect(agents.claudePath()).toBeUndefined()
+  chmodSync(file, 0o755)
+  expect(agents.claudePath()).toBe(file)
+  const settings = await call('agentSettings') as Array<{ id: string; preset: boolean; installed: boolean; enabled: boolean; login?: string }>
+  expect(settings.find((c) => c.id === 'claude')).toMatchObject({ preset: true, installed: true, enabled: false, login: 'claude' })
+  expect(await call('agents')).toEqual([])
+  await call('setAgentEnabled', 'claude', true)
+  expect(await call('agents')).toMatchObject([{ id: 'claude', name: 'Claude' }])
+  chmodSync(file, 0o644)
+  await call('agentSettings')
+  expect(await call('agents')).toEqual([])
+  chmodSync(file, 0o755)
+  await call('agentSettings')
+  expect(await call('agents')).toMatchObject([{ id: 'claude' }])
+  await call('setAgentEnabled', 'claude', false)
+  expect(await call('agents')).toEqual([])
 })
 
 test('더하기와 고치기의 잘못된 입력, 프리셋 변경과 모르는 id를 확인 전에 거절한다', async () => {

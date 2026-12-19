@@ -1,8 +1,13 @@
+import { isSafeExternalUrl } from '../../shared/links'
 import { isPicturePath, pictureDataUrl } from '../../shared/pictures'
 
 export type Source =
   | { type: 'inline' | 'local'; ref: string; name: string }
   | { type: 'remote'; ref: string; name: string; host: string }
+
+function displayName(value: string) {
+  try { return decodeURIComponent(value) } catch { return value }
+}
 
 export function pictureSource(src: string): Source | null {
   if (!src || /[\u0000-\u001f\u007f]/.test(src)) return null
@@ -10,18 +15,19 @@ export function pictureSource(src: string): Source | null {
     const ref = pictureDataUrl(src)
     return ref ? { type: 'inline', ref, name: '첨부 이미지' } : null
   }
-  if (src.length > 4096 || src.startsWith('//') || src.includes('\\')) return null
+  if (src.length > (/^https:\/\//i.test(src) ? 8192 : 4096) || src.startsWith('//') || src.includes('\\')) return null
   if (/^attachment:[0-9a-f-]{36}$/.test(src)) return { type: 'local', ref: src, name: '첨부 이미지' }
   try {
     if (/^https?:\/\//i.test(src)) {
+      if (!isSafeExternalUrl(src)) return null
       const url = new URL(src)
-      if (url.password || url.username) return null
-      return { type: 'remote', ref: url.href, name: decodeURIComponent(url.pathname.split('/').pop() || '이미지'), host: url.host }
+      return { type: 'remote', ref: url.href, name: displayName(url.pathname.split('/').pop() || '이미지'), host: url.host }
     }
     if (!isPicturePath(src) || (/^[a-z][\w+.-]*:/i.test(src) && !/^file:\/\/\//i.test(src))) return null
-    const path = src.split(/[?#]/, 1)[0]
-    const name = decodeURIComponent(path.split('/').pop() ?? '')
-    return { type: 'local', ref: /^file:/i.test(path) ? path : decodeURIComponent(path), name }
+    const bare = src.split(/[?#]/, 1)[0]
+    const path = isPicturePath(bare) ? bare : src
+    const name = displayName(path.split('/').pop() ?? '')
+    return { type: 'local', ref: /^file:/i.test(path) ? path : displayName(path), name }
   } catch { return null }
 }
 
@@ -43,7 +49,7 @@ export function writtenPictures(text: string): string[] {
     }
     if (!/[<>[\]()\x60]/.test(plain) && (/^(?:\.{0,2}\/|file:\/\/\/)/.test(plain) || !/\s/.test(plain))) add(plain)
     for (const match of line.matchAll(/\x60([^\x60\n]+)\x60/g)) add(match[1])
-    for (const match of line.matchAll(/(?:^|\s)((?:file:\/\/\/|\.{0,2}\/)[^\s\x60<>()\[\]]+?\.(?:png|jpe?g|webp|gif))(?=[.,!?\s]|$)/gi)) add(match[1])
+    for (const match of line.matchAll(/(?:^|\s)((?:file:\/\/\/|\.{0,2}\/)[^\s\x60<>()\[\]]+?\.(?:png|jpe?g|webp|gif|avif|tiff?))(?=[.,!?\s]|$)/gi)) add(match[1])
     if (paths.size >= 12) break
   }
   return [...paths].slice(0, 12)

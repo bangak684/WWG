@@ -437,3 +437,23 @@
   .list-nav { margin-bottom: 6px; }
   .list-foot-links .quiet { height: 25px; }
 }
+
+.brand-version:hover { color: var(--accent); text-decoration: underline; }
+.list .update-shortcut {
+  margin: 0 4px 8px;
+  padding: 0 8px;
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+.update-shortcut span { margin-left: auto; font: 500 11px var(--mono); }
+.app-update { display: grid; gap: 16px; color: var(--muted); font-size: var(--text-s); }
+.app-update header, .update-actions, .update-actions a { display: flex; align-items: center; gap: 10px; }
+.app-update header { padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+.app-update strong { font-size: 14px; color: var(--ink); font-weight: 600; }
+.app-update header strong { font-size: 16px; }
+.app-update [role='status'] div { margin-top: 4px; }
+.app-update p { margin: 0; line-height: 1.65; }
+.update-actions { flex-wrap: wrap; gap: 8px; }
+.update-actions a { margin-left: auto; gap: 3px; text-decoration: none; color: var(--accent); }
+.update-actions a:hover { text-decoration: underline; }

@@ -5,7 +5,6 @@ import { catalogMatch } from '../shared/agent-catalog'
 import { WWG_VERSION } from '../shared/version'
 import { promptTokens, type TurnTokens } from '../shared/turn-tokens'
 import { compactReason } from '../shared/compaction'
-import { PAUSED_MESSAGE, pausedModel } from '../shared/types'
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { AgentDef, SessionIndex } from './agents'
 import { autoGate, recordApproval, type Gate } from './approval'
@@ -14,7 +13,9 @@ import type { Sdk } from './sessions'
 import { pictureOf } from '../shared/pictures'
 import { outputPictures, toolPicturePath, toolPictures } from '../shared/toolPictures'
 import { resourceLink } from '../shared/links'
-import { isEffort } from './validate'
+import { isEffort, isMode } from './validate'
+import { AcpPermissions } from './acp-modes'
+import type { PermissionModeChoice } from '../shared/types'
 
 // ACP(Agent Client Protocol) 에이전트를 Claude SDK와 같은 모양으로 보이게 한다.
 // 세션 관리와 화면은 Claude SDK 메시지 모양만 알고, 여기서 ACP의 JSON-RPC(한 줄에 하나)를 그 모양으로 바꾼다.
@@ -341,7 +342,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
     deleteSession: async (sessionId) => index.remove(def.id, sessionId),
     // 기록 파일을 직접 읽지 않는다. 세션을 열면 에이전트가 session/load로 기록을 다시 보내 준다
     getSessionMessages: async () => [],
-    query({ prompt, options, acpEffort, delegated: child, compact, pauseClaude, onContext, onUsage }) {
+    query({ prompt, options, acpEffort, acpMode, delegated: child, compact, onContext, onUsage, initialPrompt, ephemeral, reviewOnly }) {
       const cwd = options.cwd ?? process.cwd()
       const out = createQueue<SDKMessage>()
       const aborter = new AbortController()
@@ -357,10 +358,26 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
       let stderr = ''
       let model: ModelOption | null = null // 에이전트가 모델을 고를 수 있다고 알려 준 경우에만 있다
       let effort: ModelOption | null = null
+      const permissions = new AcpPermissions(def.id, gate)
       const defaultEfforts = new Map<string | null, string>()
       const sp = options.systemPrompt
       let intro = !options.resume && typeof sp === 'object' && !Array.isArray(sp) && sp.type === 'preset' ? (sp.append ?? '') : ''
+      // 하위 에이전트 세션: 부모 맥락은 새 세션의 첫 글에 보이지 않게 앞에 붙인다
+      if (initialPrompt && !options.resume) intro = [intro, initialPrompt].filter(Boolean).join('\n\n')
       const tr = createTranslator((m) => out.push(m), () => live, onContext, onUsage)
+      let lastMode = ''
+      let settingMode = false
+      const modeState = () => ({
+        permissionMode: permissions.current, permissionChoices: permissions.choices, planMode: permissions.plan,
+      })
+      const modeChanged = () => {
+        if (!live || settingMode) return
+        const state = modeState()
+        const next = JSON.stringify(state)
+        if (next === lastMode) return
+        lastMode = next
+        out.push({ type: 'system', subtype: 'session_mode', ...state } as unknown as SDKMessage)
+      }
 
       const env = acpEnv(def, options.env as NodeJS.ProcessEnv, compact?.().maxTokens)
       const prepared = launch?.(def, env)
@@ -420,14 +437,17 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
 
       const decide = async (params: Json): Promise<Json> => {
         // 모델 목록만 묻는 임시 실행에는 도구를 쓸 권한이 필요 없다.
-        if (options.persistSession === false) return { outcome: 'cancelled' }
+        if (options.persistSession === false || ephemeral || (params.sessionId && params.sessionId !== sessionId)) return { outcome: 'cancelled' }
         const asked = isObj(params.toolCall) ? params.toolCall : {}
         const id = typeof asked.toolCallId === 'string' ? asked.toolCallId : `permission:${nextId++}`
         const call = { ...tr.call(id), ...asked }
         const tool = toolOf(call)
         let input = tool.input
-        if (gate) {
-          const verdict = await gate({ call, cwd, signal: aborter.signal }).catch((err: unknown) => ({ decision: 'ask' as const, note: `자동 판단 실패: ${err instanceof Error ? err.message : String(err)}` }))
+        // 검토자는 ACP가 명시적으로 읽기/검색으로 알린 요청만 사용자에게 전달한다.
+        if (reviewOnly && call.kind !== 'read' && call.kind !== 'search') return { outcome: 'cancelled' }
+        const activeGate = delegated ? gate : permissions.gate
+        if (live && activeGate && !reviewOnly && !settingMode && call.kind !== 'ask' && !Array.isArray(input.questions)) {
+          const verdict = await activeGate({ call, cwd, signal: aborter.signal }).catch((err: unknown) => ({ decision: 'ask' as const, note: `자동 판단 실패: ${err instanceof Error ? err.message : String(err)}` }))
           // 고를 선택지가 없으면(예: '이번 한 번'이 없음) 넓히지 않고 사용자에게 묻는다
           const optionId = verdict.decision === 'ask' ? undefined : pickOption(params.options, verdict.decision === 'allow')
           recordApproval({ agent: def.id, sessionId, dir: cwd, tool: `${tool.name} ${String(call.title ?? '')}`.trim(), decision: optionId === undefined ? 'ask' : verdict.decision, by: 'by' in verdict ? verdict.by : 'rule', note: verdict.note })
@@ -465,6 +485,10 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
             if (isObj(params.update) && params.update.sessionUpdate === 'config_option_update' && Array.isArray(params.update.configOptions)) {
               readConfig(params.update, model)
             }
+            if (isObj(params.update) && params.update.sessionUpdate === 'current_mode_update' && typeof params.update.currentModeId === 'string') {
+              permissions.changed(params.update.currentModeId)
+              modeChanged()
+            }
             tr.update(params.update)
           } catch (err) {
             console.error('WWG: ACP 알림 처리 실패', err)
@@ -484,9 +508,21 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
       const readConfig = (result: unknown, fallback: ModelOption | null = null) => {
         model = modelOption(result) ?? fallback
         effort = effortOption(result)
+        permissions.read(result)
+        modeChanged()
         // shortcut: ACP는 모델별 첫 현재 값을 기본으로 본다, 기본값을 따로 알려 주면 그 값을 쓴다.
         const key = model?.current ?? null
         if (effort?.current && !defaultEfforts.has(key)) defaultEfforts.set(key, effort.current)
+      }
+      const setAcpMode = async (value: PermissionModeChoice) => {
+        if (settingMode) throw new Error('권한 모드를 변경하고 있습니다.')
+        settingMode = true
+        try {
+          await permissions.set(value, (method, params) => request(method, { sessionId, ...params }))
+        } finally {
+          settingMode = false
+          modeChanged()
+        }
       }
       const setEffort = async (level: string | null) => {
         const value = level ?? defaultEfforts.get(model?.current ?? null)
@@ -518,8 +554,15 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
           readConfig(created)
         }
         if (acpEffort && effort?.choices.some((c) => c.value === acpEffort)) await setEffort(acpEffort)
+        // 재연결 시 첫 프롬프트보다 먼저 적용한다. 다른 대화의 풀 액세스는 상속하지 않는다.
+        const limited = reviewOnly || ephemeral || options.persistSession === false
+        if (limited && permissions.choices.includes('readOnly')) await setAcpMode('readOnly')
+        else if (!limited && acpMode) await setAcpMode(acpMode)
+        else if (permissions.current === 'fullAccess') await setAcpMode(permissions.choices.includes('default') ? 'default' : 'readOnly')
+        else if (options.permissionMode === 'plan' && permissions.plan) await setAcpMode('plan')
         live = true
-        out.push({ type: 'system', subtype: 'init', session_id: sessionId, resumedWithoutHistory, supportsReplay: caps.loadSession === true, imageInput, model: model?.current ?? null, permissionMode: null } as unknown as SDKMessage)
+        lastMode = JSON.stringify(modeState())
+        out.push({ type: 'system', subtype: 'init', session_id: sessionId, resumedWithoutHistory, supportsReplay: caps.loadSession === true, imageInput, model: model?.current ?? null, ...modeState() } as unknown as SDKMessage)
         out.push(state('idle'))
         let floor: number | null = null
         let lastTurn = Date.now()
@@ -529,14 +572,15 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
           const text = typeof content === 'string' ? content : blocks.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n')
           const pictures = blocks.flatMap(b => b.type === 'image' && b.source.type === 'base64'
             ? [{ type: 'image', data: b.source.data, mimeType: b.source.media_type }] : [])
-          try {
-            index.touch({ ...(delegated || child ? { subagent: true } : {}), agent: def.id, sessionId, dir: cwd, title: withoutLibrary(text).trim().slice(0, 60) || (pictures.length ? '이미지' : ''), lastModified: Date.now() })
-          } catch (err) {
-            console.error('WWG: 세션 목록 저장 실패', err) // 목록에 안 보일 뿐 대화는 계속한다
+          if (!ephemeral) {
+            try {
+              index.touch({ ...(delegated || child ? { subagent: true } : {}), agent: def.id, sessionId, dir: cwd, title: withoutLibrary(text).trim().slice(0, 60) || (pictures.length ? '이미지' : ''), lastModified: Date.now() })
+            } catch (err) {
+              console.error('WWG: 세션 목록 저장 실패', err) // 목록에 안 보일 뿐 대화는 계속한다
+            }
           }
           out.push(state('running'))
           try {
-            if (pauseClaude && model?.current && pausedModel(model.current)) throw new Error(PAUSED_MESSAGE)
             if (pictures.length && !imageInput) throw new Error('이미지 첨부 방식을 확인하지 못했습니다. 다시 보내세요.')
             // ACP는 실제로 compact 명령과 사용량을 보낸 세션에만 요청한다.
             // 명령을 따로 보내야 사용자 글이나 스킬 안내가 명령에 섞이지 않는다.
@@ -596,11 +640,10 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
           write({ method: 'session/cancel', params: { sessionId } })
           return undefined
         },
-        // 모델은 에이전트가 고를 수 있다고 알려 준 경우(OpenCode 등)에만 바꾼다. 권한 모드는 각 에이전트의 자기 설정을 따른다
+        // 모델은 에이전트가 고를 수 있다고 알려 준 경우(OpenCode 등)에만 바꾼다. 권한은 세션에서 제공한 모드와 WWG의 승인 규칙을 쓴다
         supportedModels: async () => model?.choices ?? [],
         setModel: async (value?: string) => {
           if (!model || !value) throw new Error(`${def.name}의 모델은 그 에이전트의 설정에서 바꿉니다`)
-          if (pauseClaude && pausedModel(value)) throw new Error(PAUSED_MESSAGE)
           const before = tr.currentContext()
           const changing = model.current !== value
           const result = model.legacy
@@ -611,8 +654,10 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
         },
         acpEffort: () => effort,
         setEffort,
-        setPermissionMode: async () => {
-          throw new Error(`${def.name}의 권한 모드는 그 에이전트의 설정에서 바꿉니다`)
+        setAcpMode,
+        setPermissionMode: async (value?: string) => {
+          if (!isMode(value)) throw new Error('잘못된 권한 모드입니다.')
+          await setAcpMode(value)
         },
         getContextUsage: tr.getContextUsage,
         close() {

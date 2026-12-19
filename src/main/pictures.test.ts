@@ -76,3 +76,14 @@ test('자동 표시할 그림도 원본과 같은 프로젝트 경계를 검사�
     expect(await readPicture(dir, path, undefined, true)).toEqual({ problem: 'outside' })
   }
 })
+
+test('사진 앱에서 가져온 TIFF는 프로젝트 밖 접근 승인 후 PNG로 표시한다', async () => {
+  const sharp = (await import('sharp')).default
+  const dir = setup()
+  const external = join(dir, '..', '100% 원본 #2.tiff')
+  const bytes = await sharp({ create: { width: 18, height: 28, channels: 3, background: '#aabbcc' } }).tiff().toBuffer()
+  writeFileSync(external, bytes)
+  expect(await readPicture(dir, external)).toEqual({ problem: 'outside' })
+  const result = await readPicture(dir, external, async () => true)
+  expect(result).toMatchObject({ data: expect.stringMatching(/^data:image\/png;base64,/) })
+})

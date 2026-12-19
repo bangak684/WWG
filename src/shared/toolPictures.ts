@@ -9,9 +9,9 @@ const CHILD_KEYS = ['content', 'result', 'output', 'structuredContent', 'stdout'
 const OUTPUT = /^(?:screenshot|image|output|saved(?:\s+image)?|file saved|result|created|캡처|스크린샷|이미지|출력(?: 파일)?|결과(?: 파일)?|저장(?: 위치| 경로| 완료)?)(?:\s+(?:saved|written|created))?(?:\s+(?:to|as|at))?(?:\s*[:：=]\s*|\s+)(.+)$/i
 
 export function toolPicturePath(raw: string, explicit = false) {
-  if (raw.length > 4100) return
+  if (raw.length > 8196) return
   const path = raw.trim().replace(/^(?:<(.+)>|`(.+)`|"(.+)"|'(.+)')$/, '$1$2$3$4')
-  if (!path || /^!?\[.*?\]\(/.test(path) || path.length > 4096 || !isPicturePath(path) || /[<>"`\n\r]/.test(path)) return
+  if (!path || /^!?\[.*?\]\(/.test(path) || path.length > (/^https:\/\//i.test(path) ? 8192 : 4096) || !isPicturePath(path) || /[<>"`\n\r]/.test(path)) return
   if (isSafeExternalUrl(path)) return path
   if (!isLocalLink(path)) return
   if (!explicit && /\s/.test(path) && !/^(?:file:\/\/\/|\.{0,2}\/|[^\s/]+\/)/i.test(path)) return

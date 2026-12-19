@@ -135,7 +135,7 @@ export function reducer(state: AppState, action: Action): AppState {
       // shortcut: 목록에서 읽는 필드만 비교한다, 행에 새 정보를 표시할 때 비교 대상도 함께 늘린다
       const changed = e.type === 'patch' && (view.sessionId !== next.sessionId || view.agent !== next.agent ||
         view.teamId !== next.teamId || view.title !== next.title || view.state !== next.state || view.pending !== next.pending ||
-        view.dir !== next.dir || view.workspace !== next.workspace || view.worktree !== next.worktree)
+        view.dir !== next.dir || view.workspace !== next.workspace || view.worktree !== next.worktree || view.subagent !== next.subagent)
       return { ...state, rowVersion: changed ? state.rowVersion + 1 : state.rowVersion, views: { ...state.views, [e.key]: next }, unread: finished ? { ...state.unread, [e.key]: true } : state.unread }
     }
   }
@@ -172,32 +172,55 @@ export function newSessionTarget(state: AppState, picked: string | null, worktre
   return dir ? { dir, options: worktree ? { worktree: true } : undefined } : null
 }
 
+function workspaceViews(state: AppState) {
+  const groups = new Map<string, SessionView[]>()
+  for (const view of Object.values(state.views)) {
+    const dir = workspaceOf(view)
+    const group = groups.get(dir)
+    if (group) group.push(view)
+    else groups.set(dir, [view])
+  }
+  return groups
+}
+
 // 아직 목록에 없는 열린 세션(새 세션)을 위에, 목록의 세션을 아래에 둔다
-export function rowsFor(state: AppState, dir: string): Row[] {
+export function rowsFor(state: AppState, dir: string, groups = workspaceViews(state)): Row[] {
   const list = state.lists[dir] ?? []
-  const listed = new Set(list.map((m) => m.sessionId))
-  const views = Object.values(state.views).filter((v) => workspaceOf(v) === dir)
+  const views = groups.get(dir) ?? []
   const opened = new Map<string, SessionView>()
   for (const view of views) {
     if (view.sessionId !== null && !opened.has(view.sessionId)) opened.set(view.sessionId, view)
   }
-  const fresh = views.filter((v) => v.sessionId === null || !listed.has(v.sessionId)).reverse()
-  return [
-    ...fresh.map((v) => toRow(v, state.unread[v.key] === true)),
-    ...list.map((m) => {
-      const open = opened.get(m.sessionId)
-      return open ? { ...toRow(open, state.unread[open.key] === true, m.title), lastModified: m.lastModified } : { ...(m.subagent ? { subagent: true } : {}), opening: state.opening[openId(dir, m.sessionId)], key: null, sessionId: m.sessionId, agent: m.agent, title: m.title, state: 'idle' as const, needsAnswer: false, unread: false, lastModified: m.lastModified, ...withWorktree(m.worktree?.branch) }
-    }),
-  ]
+  const rows = list.map((m): Row => {
+    const open = opened.get(m.sessionId)
+    return open ? { ...toRow(open, state.unread[open.key] === true, m.title), lastModified: m.lastModified } : { ...(m.subagent ? { subagent: true } : {}), opening: state.opening[openId(dir, m.sessionId)], key: null, sessionId: m.sessionId, agent: m.agent, title: m.title, state: 'idle', needsAnswer: false, unread: false, lastModified: m.lastModified, ...withWorktree(m.worktree?.branch) }
+  })
+  if (!views.length) return rows
+  const listed = new Set(list.map(m => m.sessionId))
+  const fresh = views.filter(v => v.sessionId === null || !listed.has(v.sessionId)).reverse()
+  return fresh.length ? fresh.map(v => toRow(v, state.unread[v.key] === true)).concat(rows) : rows
 }
 
 export type Found = { dir: string; row: Row }
-export const allRows = (state: AppState): Found[] => [...(state.remoteRows ?? []), ...state.workspaces.flatMap((dir) => rowsFor(state, dir).map((row) => ({ dir, row })))]
+export function allRows(state: AppState): Found[] {
+  const groups = workspaceViews(state)
+  const all = [...(state.remoteRows ?? [])]
+  for (const dir of state.workspaces) {
+    for (const row of rowsFor(state, dir, groups)) all.push({ dir, row })
+  }
+  return all
+}
 
 // 고정한 세션을 고정한 순서대로. 지웠거나 보관해서 목록에 없는 것은 빠진다
-export function pinnedRows(all: Found[], pins: string[]): Found[] {
+export function pinnedRows(all: Found[], pins: string[], wanted = new Set(pins)): Found[] {
   if (!pins.length) return []
-  return pins.flatMap((id) => all.find((f) => f.row.sessionId === id) ?? [])
+  const byId = new Map<string, Found>()
+  for (const item of all) {
+    const id = item.row.sessionId
+    if (id !== null && wanted.has(id) && !byId.has(id)) byId.set(id, item)
+    if (byId.size === wanted.size) break
+  }
+  return pins.flatMap(id => byId.get(id) ?? [])
 }
 
 // 목록 맨 위에 모아 보일 세션. waiting: 승인·질문을 기다리거나 보지 않은 결과가 있다. working: 실행 중
@@ -221,15 +244,17 @@ export function sortRows(rows: Row[], sort: Sort): Row[] {
 
 export function sessionList(state: AppState, pins: string[], sort: Sort) {
   const all: Found[] = []
+  const groups = workspaceViews(state)
+  const pinned = new Set(pins)
   const folders = state.workspaces.map((dir) => {
-    const rows = rowsFor(state, dir)
+    const rows = rowsFor(state, dir, groups)
     for (const row of rows) all.push({ dir, row })
-    const unpinned = rows.filter((r) => !r.sessionId || !pins.includes(r.sessionId))
+    const unpinned = pinned.size ? rows.filter((r) => !r.sessionId || !pinned.has(r.sessionId)) : rows
     const empty = state.lists[dir] !== undefined && rows.length === 0
     return { dir, empty, rows: sortRows(unpinned, sort), waiting: unpinned.filter((r) => r.needsAnswer || r.unread).length }
   })
   const remote = sortRows((state.remoteRows ?? []).map((item) => item.row), sort).map((row) => ({ dir: '원격 대화', row }))
-  return { folders, remote, pinned: pinnedRows(all, pins), ...attention([...remote, ...all]) }
+  return { folders, remote, pinned: pinnedRows(all, pins, pinned), ...attention(remote.length ? [...remote, ...all] : all) }
 }
 
 export function rowDetails(row: Row, agents: AgentChoice[], folder?: string) {

@@ -40,6 +40,7 @@ test('폴더, CLI, 세션을 구별하고 암호화 저장하고, 훼손된 기�
   const store = new TurnStore(root, {
     available: async()=>true, encrypt:async text => Buffer.from(text).reverse(), decrypt:async bytes => bytes.reverse().toString(),
   })
+  await store.files.setEncrypted(true)
   const ref = { dir: '/프로젝트',agent:'deepseek',sessionId:'s/../../foo' }
   const view = users('민감한 질문')
   const book:Book = { points:[] }
@@ -48,12 +49,12 @@ test('폴더, CLI, 세션을 구별하고 암호화 저장하고, 훼손된 기�
   expect(await store.read(ref)).toEqual(book)
   expect(await store.read({...ref,dir:'/다른 프로젝트'})).toEqual({ points:[] })
   expect(await store.read({...ref,agent:'codex'})).toEqual({ points:[] })
-  const file = join(root, (await readdir(root))[0])
+  const file = join(root, (await readdir(root)).find(n => n.endsWith('.wwg'))!)
   expect((await stat(file)).mode & 0o777).toBe(0o600)
   expect((await readFile(file)).includes('기존 내용')).toBe(false)
   await writeFile(file,'corrupt')
   await expect(store.read(ref)).rejects.toThrow('기존 파일')
   expect(await readFile(file,'utf8')).toBe('corrupt')
   await store.remove(ref)
-  expect(await readdir(root)).toHaveLength(0)
+  expect(await readdir(root)).toEqual(['.encrypted'])
 })

@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncE
 import type { ProviderState } from '../../shared/providers'
 import { DEFAULT_MODELS } from '../../shared/models'
 import { DEFAULT_MULTI, type MultiSettings, type SleepMode } from '../../shared/multi'
-import type { AgentChoice, LibraryItem, OpenOptions, SessionView } from '../../shared/types'
+import type { AgentChoice, LibraryItem, OpenOptions, SessionView, SubagentRun } from '../../shared/types'
+import { librarySkills } from '../../shared/skills'
 import { totalOf, type Usage } from '../../shared/usage'
+import { useAppUpdate } from './AppUpdate'
 import { ActiveSessions } from './ActiveSessions'
 import { Inbox } from './Inbox'
 import { useDraftIssue, useRecoveredCount } from './draftShelf'
@@ -19,7 +21,7 @@ import { cliChoices, cliValue, needsNewSession, switchCli, type CliChoice } from
 import { Batch, type BatchRequest } from './Batch'
 import { ChatTasks } from './TaskDesk'
 import { Tabs } from './Tabs'
-import { prepareTabs, tabStep } from './workspace'
+import { agentName, prepareTabs, tabStep } from './workspace'
 import { Home } from './Home'
 import { hiddenModels } from './models'
 import { Palette } from './Palette'
@@ -27,6 +29,8 @@ import { Rail, useModels, type RailMode } from './Rail'
 import { Recover } from './Recover'
 import { focusRequest, requestCard } from './RequestCard'
 import { SessionList } from './SessionList'
+import { LeadBoard, LeadPlans, plansFor } from './LeadBoard'
+import { SubagentPanel } from './SubagentPanel'
 import { SessionSheet } from './SessionSheet'
 import { Settings, type Section } from './Settings'
 import { applyLook, onSystemChange } from './applyLook'
@@ -52,17 +56,19 @@ export function App() {
   const dismiss = useCallback((item: Notice) => setNotices((old) => old.filter((n) => n !== item)), [])
   const notice = notices[0] && <NoticeBar item={notices[0]} onClose={dismiss} />
   const [agents, setAgents] = useState<AgentChoice[]>([])
-  const [providers, setProviders] = useState<ProviderState>({ providers: [], folders: {}, secretsAvailable: false })
+  const [providers, setProviders] = useState<ProviderState>({ providers: [], folders: {} })
   const [settingsAt, setSettingsAt] = useState<Section | 'last' | null>(null) // 설정 화면과 처음 보일 구획
   const [models, setModels] = useState(DEFAULT_MODELS)
   const [savingModels, setSavingModels] = useState(true)
+  const update = useAppUpdate()
   const [awake, setAwake] = useState<SleepMode>('off')
   const [taskPage, setTaskPage] = useState<'compose' | 'jobs' | 'team' | null>(null)
   useEffect(() => setTaskPage(old => old === 'team' ? null : old), [rawState.selected])
   const [pendingJob, setPendingJob] = useState<{ id: string; from: string }>()
   const deskVisible = !!taskPage || settingsAt === 'desktop'
   const [inbox, setInbox] = useState(false)
-  const { desk, accept } = useDesk(deskVisible, notify)
+  const [subagentKey, setSubagentKey] = useState<string | null>(null) // 오른쪽 패널에 보는 하위 에이전트 세션
+  const { desk, accept } = useDesk(deskVisible || !!(rawState.selected && rawState.views[rawState.selected]?.teamId), notify)
   // 기존 ChatGPT 앱과 이미지 대화의 읽음 표시를 유지한다.
   const [seen, mark] = useStored<Record<string, number>>('wwg.dotSeen', {})
   const remote = useMemo(() => remoteSessions(desk, seen), [desk, seen])
@@ -239,6 +245,29 @@ export function App() {
     })
   }, [requestOpen, refreshList, notify])
 
+  // 사이드바·요약에서 하위 에이전트를 누르면 그 대화를 오른쪽 패널에 연다
+  const openSubagentView = useCallback((sub: SubagentRun) => {
+    const existing = latestRaw.current.views[sub.key]
+    if (existing) { setSubagentKey(existing.key); return }
+    const parent = latestRaw.current.selected ? latestRaw.current.views[latestRaw.current.selected] : undefined
+    if (!sub.sessionId || !parent) return
+    run(window.wwg.open(parent.dir, sub.sessionId).then((view) => {
+      dispatch({ type: 'opened', view })
+      setSubagentKey(view.key)
+    }))
+  }, [run])
+  const startSubagent = useCallback((parentKey: string, agent: string, title: string, task: string) => {
+    run(window.wwg.openSubagent({ parent: parentKey, agent, title, task }).then((view) => {
+      dispatch({ type: 'opened', view })
+      setSubagentKey(view.key)
+    }))
+  }, [run])
+  useEffect(() => {
+    if (subagentKey && !rawState.views[subagentKey]) setSubagentKey(null)
+  }, [subagentKey, rawState.views])
+  const subagentView = subagentKey ? rawState.views[subagentKey] : undefined
+  const skillRefs = useMemo(() => librarySkills(library), [library])
+
   const pickSession = useCallback(({ dir, row }: Found) => {
     if (row.key) dispatch({ type: 'select', key: row.key })
     else open(dir, row.sessionId)
@@ -386,7 +415,11 @@ export function App() {
   }
   useEffect(() => { if (!view) setFocused(false) }, [view?.key])
   const listOpen = (list && !focused) || !view // 세션을 고르기 전에는 목록이 있어야 한다
-  const railOpen = !!view && !focused && railVisible(state, rail)
+  const leadPlans = useMemo(() => plansFor(desk?.jobs ?? [], view?.key ?? '', view?.sessionId ?? null), [desk?.jobs, view?.key, view?.sessionId])
+  const boardRoot = view?.teamId && desk?.jobs.find(j => j.id === view.teamId && j.key === view.key && j.team?.board)
+  const viewport = useSyncExternalStore(subscribeResize, () => window.innerWidth)
+  const railOpen = !!view && !focused && railVisible(state, rail) &&
+    (!subagentView || viewport >= (listOpen ? listWidth : 0) + CHAT_MIN + 300 + RAIL_MIN[railMode])
   const goHome = () => dispatch({ type: 'select', key: null })
   const hideTab = (key: string) => {
     setTabs((old) => old.filter((k) => k !== key))
@@ -394,7 +427,7 @@ export function App() {
   }
   // 창을 줄여도 사용자가 저장한 목록 폭은 그대로 둔다.
   const shownRail = chat ? 'summary' : railMode
-  const limit = useSyncExternalStore(subscribeResize, () => listLimit(window.innerWidth, railOpen ? shownRail : null))
+  const limit = listLimit(viewport - (subagentView ? 300 : 0), railOpen ? shownRail : null)
   const width = Math.min(listWidth, limit)
   const railWidth = shownRail === 'diff' ? 'clamp(380px, 42vw, 760px)' : '316px'
   const refreshAll = () => state.workspaces.forEach(refreshList)
@@ -430,8 +463,9 @@ export function App() {
   const folderProvider = (dir: string, id: string) => run(window.wwg.setFolderProvider(dir, id).then(setProviders))
 
   return (
-    <div className={listOpen ? 'app' : 'app app-nolist'} style={{ gridTemplateColumns: `${listOpen ? `${width}px ` : ''}minmax(${CHAT_MIN}px, 1fr)${railOpen ? ` minmax(${RAIL_MIN[shownRail]}px, ${railWidth})` : ''}` }}>
+    <div className={listOpen ? 'app' : 'app app-nolist'} style={{ gridTemplateColumns: `${listOpen ? `${width}px ` : ''}minmax(${CHAT_MIN}px, 1fr)${subagentView ? ' minmax(300px, 380px)' : ''}${railOpen ? ` minmax(${RAIL_MIN[shownRail]}px, ${railWidth})` : ''}` }}>
       <SessionList
+        update={update} onShowUpdate={() => setSettingsAt('update')}
         awake={awake}
         state={state}
         rows={rows}
@@ -462,17 +496,32 @@ export function App() {
         onSelect={select}
         onAddWorkspace={addWorkspace}
         onRemoveWorkspace={removeWorkspace}
+        subagents={view?.subagents ?? []}
+        selectedSubagent={subagentKey}
+        onOpenSubagent={openSubagentView}
       />
       {!view && <Home notice={!settingsAt && notice} state={state} agents={agents} today={usage?.today} pins={pins}
         agent={launchAgent} onAgent={setPreferred} folder={target?.dir} onPickFolder={setPicked} onWorktree={setWorktree}
         onBatch={() => target && setBatch({ dir: target.dir, first: chatAgent(launchAgent) ? agents[0]?.id ?? '' : launchAgent, worktree })}
         onTools={setSettingsAt} onOpen={open} options={target?.options} onSelect={select} onAddWorkspace={addWorkspace} />}
-      {view && <Chat remote={chat} tasks={<ChatTasks openImage={() => newChat(IMAGE)} data={desk} onData={accept} connect={setSettingsAt} sessionKey={view.key}
+      {view && <LeadPlans.Provider value={leadPlans}><Chat remote={chat} tasks={<ChatTasks openImage={() => newChat(IMAGE)} data={desk} onData={accept} connect={setSettingsAt} sessionKey={view.key}
         mainOnly={mainOnly} page={taskPage} setPage={setTaskPage} folders={state.workspaces} dir={target?.dir} agents={agents}
-        first={view.agent} worktree={worktree} views={rawState.views} go={goJob} />} tabs={<Tabs state={state} keys={tabs} onHome={goHome} onSelect={select} onHide={hideTab} />} onDiagnostics={() => setSettingsAt('diagnostics')} model={startModel(view, modelState.models)} cli={chat ? remoteName(chat.info.agent) : cli?.label ?? view.agent} picker={{ clis, onManage: () => setSettingsAt('providers'), onRemote: newChat, settings: models, models: modelState.models, onPick: pickCli }} notice={!settingsAt && notice} view={view} opening={state.opening} title={title} findAt={findAt} onCloseFind={closeFind} list={listOpen} onToggleList={toggleList} rail={railOpen} onToggleRail={toggleRail} focused={focused} onToggleFocus={toggleFocus} onOrigin={goOrigin} onRewind={rewind} onFork={fork} />}
+        first={view.agent} worktree={worktree} views={rawState.views} go={goJob} />} tabs={<Tabs state={state} keys={tabs} onHome={goHome} onSelect={select} onHide={hideTab} />} onDiagnostics={() => setSettingsAt('diagnostics')} model={startModel(view, modelState.models)} cli={chat ? remoteName(chat.info.agent) : cli?.label ?? view.agent} picker={{ clis, onManage: () => setSettingsAt('providers'), onRemote: newChat, settings: models, models: modelState.models, onPick: pickCli }} notice={!settingsAt && notice} view={view} opening={state.opening} title={title} findAt={findAt} onCloseFind={closeFind} list={listOpen} onToggleList={toggleList} rail={railOpen} onToggleRail={toggleRail} focused={focused} onToggleFocus={toggleFocus} onOrigin={goOrigin} onRewind={rewind} onFork={fork} skills={skillRefs} /></LeadPlans.Provider>}
+      {subagentView && (
+        <SubagentPanel
+          key={subagentView.key}
+          view={subagentView}
+          cli={agentName(subagentView.agent, agents)}
+          onClose={() => setSubagentKey(null)}
+          onOpenMain={() => { if (subagentView.subagent) setMainOnly(false); select(subagentView.key); setSubagentKey(null) }}
+        />
+      )}
       <aside className="rail" aria-label="세션 요약" hidden={!railOpen}>
         <Recover key={view?.key} title="오른쪽 칸을 그리지 못했습니다">
-          {chat?.info.agent === IMAGE ? <ImageRail remote={chat} /> : chat ? <RemoteRail remote={chat} /> : <Rail compactAt={compactAt} view={view} clis={clis} hidden={view ? hiddenModels(models, cliValue(view)) : []} modelState={modelState} mode={railMode} onMode={setRailMode} onResult={report} />}
+          {boardRoot && desk && <LeadBoard root={boardRoot} jobs={desk.jobs} views={rawState.views} rail open={job => {
+            if (job.key && rawState.views[job.key]) setSubagentKey(job.key)
+          }} />}
+          {chat?.info.agent === IMAGE ? <ImageRail remote={chat} /> : chat ? <RemoteRail remote={chat} /> : <Rail compactAt={compactAt} view={view} clis={clis} hidden={view ? hiddenModels(models, cliValue(view)) : []} modelState={modelState} mode={railMode} onMode={setRailMode} onResult={report} agents={agents} onOpenSubagent={openSubagentView} onStartSubagent={(agent, title, task) => { if (view) startSubagent(view.key, agent, title, task) }} />}
           <ActiveSessions state={state} onSelect={select} />
         </Recover>
       </aside>
@@ -521,7 +570,7 @@ export function App() {
         subagent={roles.child(managing.sessionId)} onRole={(value) => setRoles((old) => ({ ...old, [managing.sessionId]: value }))}
         pinned={pins.includes(managing.sessionId)} onTogglePin={() => setPins(toggle(managing.sessionId))} onChanged={refreshAll} onClose={() => setManaging(null)} />}
       {settingsAt && (
-        <Settings desk={desk} onDeskData={accept}
+        <Settings update={update} desk={desk} onDeskData={accept}
           start={settingsAt === 'last' ? undefined : settingsAt}
           models={{
             clis,

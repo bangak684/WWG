@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { IMAGE_LIMIT } from '../../shared/attachments'
 import { DesktopConnect } from './DesktopConnect'
 import { ResultFile } from './RemoteChat'
-import { DESKTOP, receiver, type Role, MAX_JOBS, STATUSES, ended, type DeskAction, type DeskFile, type DeskSnapshot, type Job } from '../../shared/desk'
+import { DESKTOP, receiver, type Role, MAX_JOBS, STATUSES, TEAM_LEVELS, ended, type DeskAction, type DeskFile, type DeskSnapshot, type Job } from '../../shared/desk'
 import { CLAUDE, type AgentChoice, type SessionView } from '../../shared/types'
 import { LOGIN_PROVIDER } from '../../shared/providers'
 import { errorText } from './chatLogic'
@@ -271,7 +271,7 @@ export function ChatTasks({ openImage, data, onData, mainOnly, page, setPage, co
     {!page && lastTeam && lastTeam.id !== dismissed && <div className="team-outcome" role="status">
       <button className="quiet" title={lastTeam.error || lastTeam.prompt} onClick={() => openRecord(lastTeam.id)}>
         <span className={'desk-status is-' + lastTeam.status}>{teamLabel(lastTeam)}</span>
-        <span>자동 협업 · 재수정 {lastTeam.team?.round}회</span><Glyph name="chevronRight" size={12} /></button>
+        <span>{lastTeam.team?.board ? '리드 + 팀' : '자동 협업'} · {TEAM_LEVELS[lastTeam.team?.level ?? 'standard'].name} · 재수정 {lastTeam.team?.round}회</span><Glyph name="chevronRight" size={12} /></button>
       <button className="icon-button" aria-label="협업 결과 닫기" onClick={() => dismiss(lastTeam.id)}><Glyph name="close" size={12} /></button>
     </div>}
     {page && <div className="task-desk inline-tasks">

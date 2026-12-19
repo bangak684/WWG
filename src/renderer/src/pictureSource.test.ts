@@ -44,3 +44,13 @@ test('도구 실행이 끝나 접혀 있어도 이미지와 경로는 대화의 
   expect(parts.map(item => item.kind)).toEqual(['work', 'entry', 'entry', 'work'])
   expect(parts.slice(1, 3)).toMatchObject([{ entry: { picture: 'out/demo.png' } }, { entry: { picture: 'out/second.jpg' } }])
 })
+
+test('서명된 CDN 주소·확장자 없는 이미지 응답과 특수문자가 포함된 로컬 파일을 인식한다', () => {
+  const url = 'https://cdn.example.org/image?signature=' + 'abc'.repeat(1540)
+  expect(pictureSource(url)).toMatchObject({ type: 'remote', ref: url })
+  expect(pictureOf({ type: 'resource_link', mimeType: 'image/jpeg', uri: url })).toBe(url)
+  expect(pictureOf({ type: 'image', url })).toBe(url)
+  expect(pictureSource('/tmp/100% 완료 #2.tiff')).toMatchObject({ type: 'local', ref: '/tmp/100% 완료 #2.tiff' })
+  expect(pictureSource('~/Downloads/one.avif')).toMatchObject({ type: 'local', ref: '~/Downloads/one.avif' })
+  expect(pictureSource('img/one%23two.png')).toMatchObject({ type: 'local', ref: 'img/one#two.png' })
+})

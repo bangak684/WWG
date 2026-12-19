@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import type { DeskFile } from '../../shared/desk'
+import { imageMessage } from '../../shared/image-import'
+import { isSafeExternalUrl } from '../../shared/links'
 import { pictureDataUrl } from '../../shared/pictures'
 import { Glyph } from './Mark'
 
@@ -25,11 +27,13 @@ export function pictureFile(src: string, name = '이미지') {
   const bytes = new Uint8Array(raw.length)
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
   const stem = name.split(/[\\/]/).pop()?.trim().slice(0, 100) || '이미지'
-  const filename = /\.(?:jpe?g|png|webp|gif)$/i.test(stem) ? stem : stem + '.' + type.slice(6).replace('jpeg', 'jpg')
+  const extension = type.slice(6).replace('jpeg', 'jpg')
+  const filename = stem.replace(/\.(?:jpe?g|png|webp|gif|avif|tiff?)$/i, '') + '.' + extension
   return new File([bytes], filename, { type })
 }
 
-export type Dropped = { files: File[]; result?: ResultRef; loadFile?: () => Promise<File> }
+type LoadFile = () => Promise<File | null>
+export type Dropped = { files: File[]; result?: ResultRef; loadFile?: LoadFile; fallback?: LoadFile }
 export function dropped(dt: DataTransfer, thread?: string): Dropped | null {
   if (dt.types.includes(marker)) {
     const item = picture
@@ -47,16 +51,43 @@ export function dropped(dt: DataTransfer, thread?: string): Dropped | null {
       if (file) files.push(file)
     }
   }
-  if (files.length) return { files }
-  // 브라우저가 이미지 원본 대신 URL만 넘기는 경우 임의로 다운로드하지 않는다.
-  const uri = dt.getData('text/uri-list').split(/\r?\n/).find(s => s && !s.startsWith('#')) ?? ''
+  if (files.length > 1) return { files }
+  // 드래그 중에는 주소만 해석한다. 실제 요청은 첨부할 대화와 사용자 확인이 끝난 후 시작한다.
+  const uri = dt.getData('text/uri-list').split(/\r?\n/).map(s => s.trim()).find(s => s && !s.startsWith('#')) ?? ''
   const html = dt.getData('text/html')
-  const embedded = /^\s*data:image\//i.test(uri) ? uri.trim() : /<img\b[^>]*?\bsrc\s*=\s*["'](data:image\/[^"']+)["']/i.exec(html)?.[1]
-  if (embedded) return { files: [pictureFile(embedded)] }
-  if (dt.types.includes('Files') || /<img\b/i.test(html) || /\.(?:jpe?g|webp|png|gif)(?:[?#]|$)/i.test(uri)) {
+  const tag = /<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(html)
+  const src = (tag?.[1] ?? tag?.[2] ?? tag?.[3] ?? '').replace(/&(?:amp|#38|#x26);/gi, '&')
+  const embedded = [src, uri].find(v => /^data:image\//i.test(v))
+  if (embedded && !files[0]?.size) return { files: [pictureFile(embedded)] }
+  const url = [src, /\.(?:jpe?g|webp|png|gif|avif|tiff?)(?:[?#]|$)/i.test(uri) ? uri : '']
+    .find(v => /^https:\/\//i.test(v) && isSafeExternalUrl(v))
+  if (url) {
+    const loadFile = async () => {
+      const reply = await window.wwg.importPicture(url, 'attach')
+      if ('problem' in reply) {
+        if (reply.problem === 'cancelled') return null
+        throw new Error(imageMessage(reply.problem))
+      }
+      return pictureFile(reply.data, '웹 이미지')
+    }
+    if (files[0]?.size) return { files, fallback: loadFile }
+    return { files: [], loadFile }
+  }
+  if (files.length) return { files }
+  if (dt.types.includes('Files') || /<img\b/i.test(html) || /\.(?:jpe?g|webp|png|gif|avif|tiff?)(?:[?#]|$)/i.test(uri)) {
     throw new Error('이미지 원본이 전달되지 않았습니다. 이미지를 복사해 붙여넣거나 Finder에서 파일을 끌어 놓으세요.')
   }
   return null
+}
+
+// 일반 텍스트와 링크를 붙여넣는 동작은 유지한다. 브라우저가 그림 태그만 준 경우에만 주소를 제안한다.
+export function pasted(dt: DataTransfer): Dropped | null {
+  if (dt.files.length || Array.from(dt.items).some(item => item.kind === 'file')) return dropped(dt)
+  const plain = dt.getData('text/plain').trim()
+  if (plain && !isSafeExternalUrl(plain)) return null
+  const html = dt.getData('text/html')
+  if (!/<img\b/i.test(html) || (html.match(/<img\b/gi)?.length ?? 0) !== 1) return null
+  return dropped(dt)
 }
 
 type Destination = { title: string; hint: string; thread?: string; add: (data: Dropped) => void; error: (message: string) => void }

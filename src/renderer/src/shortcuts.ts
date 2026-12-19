@@ -1,4 +1,4 @@
-import { matchesSession } from './workspace'
+import { searchLabel, searchTerms } from './workspace'
 import type { AgentChoice, PendingRequest } from '../../shared/types'
 import { allRows, type AppState, type Found } from './store'
 
@@ -78,15 +78,33 @@ export const KEYS: Array<[keys: string, does: string]> = [
   ['⌘,', '설정'],
 ]
 
-// 모든 폴더의 세션에서 찾는다. 낱말을 모두 가진 것만, 왼쪽 목록에 보이는 순서대로
+// 검색창을 연 동안 목록이 그대로면 제목과 폴더 이름을 한 번만 정규화한다.
+export function createSessionSearch(state: AppState, agents: AgentChoice[] = []) {
+  const rows = allRows(state)
+  let labels: string[] | undefined
+  const bodies = new Map<string, string>()
+  return (query: string): Found[] => {
+    const terms = searchTerms(query)
+    if (!terms.length) return rows
+    const index = labels ??= rows.map(item => searchLabel(item, agents))
+    return rows.filter(({ row }, i) => {
+      const label = index[i]
+      if (terms.every(q => label.includes(q))) return true
+      const key = row.key
+      if (!key?.startsWith('chat:')) return false
+      // 원격 대화만 본문까지 검색한다. 제목으로 찾을 수 있으면 긴 본문은 읽지 않는다.
+      let body = bodies.get(key)
+      if (body === undefined) {
+        body = state.views[key]?.entries.map(e => 'text' in e ? e.text : '').join(' ').normalize('NFC').toLowerCase() ?? ''
+        bodies.set(key, body)
+      }
+      return terms.every(q => label.includes(q) || body.includes(q))
+    })
+  }
+}
+
 export function findSessions(state: AppState, query: string, agents: AgentChoice[] = []): Found[] {
-  return allRows(state).filter((item) => {
-    if (matchesSession(item, query, agents)) return true
-    const key = item.row.key
-    if (!key?.startsWith('chat:')) return false
-    const text = state.views[key]?.entries.map((e) => 'text' in e ? e.text : '').join(' ') ?? ''
-    return matchesSession({ ...item, row: { ...item.row, title: item.row.title + ' ' + text } }, query, agents)
-  })
+  return createSessionSearch(state, agents)(query)
 }
 
 export const PALETTE_PAGE = 50

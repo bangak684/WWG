@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { readFileSync, unlinkSync } from 'node:fs'
+import { claudeProfiles, writePrivateJson } from './harness-keys'
+import { redactCredentials } from './redact'
 import { FIELD_LABEL, KINDS, LOGIN_CONFIG, LOGIN_PROVIDER, type Field, type ProviderConfig, type ProviderInput, type ProviderKind, type ProviderState } from '../shared/providers'
 
 // 비밀을 OS 키체인으로 잠그는 것. 앱에서는 Electron의 safeStorage다
@@ -110,12 +111,6 @@ export function providerEnv(base: Record<string, string>, config: ProviderConfig
   return env
 }
 
-function writeJson(file: string, value: unknown, mode?: number): void {
-  mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 2), mode === undefined ? undefined : { mode })
-  renameSync(`${file}.tmp`, file)
-}
-
 function readJson(file: string): Record<string, unknown> {
   try {
     const v = JSON.parse(readFileSync(file, 'utf8')) as unknown
@@ -132,9 +127,9 @@ export type ProviderStore = Awaited<ReturnType<typeof createProviderStore>>
 
 // file: {"providers": [...], "folders": {폴더: id}, "sessions": {세션 id: id}} — 비밀은 없다
 // secretsFile: {"secrets": {id: OS 키체인으로 암호화한 base64}}
-export async function createProviderStore(opts: { file: string; secretsFile: string; vault: Vault; paused?: boolean; newId?: () => string }) {
+export async function createProviderStore(opts: { file: string; secretsFile: string; claudeHome: string; vault: Vault; newId?: () => string }) {
   const { file, secretsFile, vault } = opts
-  const newId = opts.newId ?? (() => `p-${randomUUID().slice(0, 8)}`)
+  const newId = opts.newId ?? (() => `p-${randomUUID()}`)
   const data = readJson(file)
   const providers: ProviderConfig[] = []
   for (const raw of Array.isArray(data.providers) ? data.providers : []) {
@@ -150,36 +145,46 @@ export async function createProviderStore(opts: { file: string; secretsFile: str
   const folders = Object.fromEntries(Object.entries(stringMap(data.folders)).filter(([, id]) => known(id)))
   const sessions = Object.fromEntries(Object.entries(stringMap(data.sessions)).filter(([, id]) => known(id)))
 
-  const secretsAvailable = !opts.paused && await vault.available().catch(() => false)
-  const sealed = new Map<string, string>() // 암호화한 것. 파일에 그대로 쓴다
-  const plain = new Map<string, string>() // 세션을 띄울 때 쓴다. 메인 프로세스의 메모리에만 있다
-  for (const [id, b64] of Object.entries(stringMap(readJson(secretsFile).secrets))) {
-    if (!known(id)) continue
-    sealed.set(id, b64)
-    if (!secretsAvailable) continue
-    try {
-      plain.set(id, await vault.decrypt(Buffer.from(b64, 'base64')))
-    } catch {
-      // 풀 수 없는 키는 없는 것으로 본다. 다시 넣으면 된다
-    }
-  }
-
+  // 이전 앱의 암호문은 사용자가 이관을 요청할 때만 연다.
+  const profiles = claudeProfiles(opts.claudeHome)
+  const sealed = new Map(Object.entries(stringMap(readJson(secretsFile).secrets)))
   const config = (id: string): ProviderConfig => (id === LOGIN_PROVIDER ? LOGIN_CONFIG : (providers.find((p) => p.id === id) ?? fail('모르는 사용 CLI입니다')))
-  const saveConfig = () => writeJson(file, { providers, folders, sessions })
-  const saveSecrets = () => writeJson(secretsFile, { secrets: Object.fromEntries(sealed) }, 0o600)
+  const saveConfig = () => writePrivateJson(file, { providers, folders, sessions })
   const folderOf = (dir: string) => folders[dir] ?? LOGIN_PROVIDER
-
+  function forgetLegacy(id: string) {
+    if (!sealed.has(id)) return
+    const rest = new Map(sealed)
+    rest.delete(id)
+    if (rest.size) writePrivateJson(secretsFile, { secrets: Object.fromEntries(rest) })
+    else unlinkSync(secretsFile)
+    sealed.delete(id)
+  }
   const state = (): ProviderState => ({
-    providers: [LOGIN_CONFIG, ...providers].map((p) => ({ ...p, hasSecret: plain.has(p.id) })),
+    providers: [LOGIN_CONFIG, ...providers].map(p => {
+      try {
+        return { ...p, hasSecret: p.kind !== 'login' && profiles.has(p.id), ...(sealed.has(p.id) && { legacySecret: true }) }
+      } catch { return { ...p, hasSecret: false, keyError: true } }
+    }),
     folders: { ...folders },
-    secretsAvailable,
   })
 
   return {
     state,
+    async migrateKey(id: string) {
+      const p = config(id)
+      const old = sealed.get(id)
+      if (!old || p.kind === 'login' || p.kind === 'vertex') fail('이전 키가 없습니다.')
+      if (!await vault.available(true)) fail('키체인 접근을 확인하세요.')
+      const secret = validateSecret(await vault.decrypt(Buffer.from(old, 'base64')))
+      if (!secret || config(id) !== p || sealed.get(id) !== old) fail('연결이 변경되었습니다. 다시 시도하세요.')
+      if (profiles.has(id) && profiles.read(p) !== secret) fail('Claude Code에 다른 키가 있어 이전 키를 보존했습니다.')
+      profiles.write(p, providerEnv({}, p, secret))
+      if (profiles.read(p) !== secret) fail('이전 키를 보존했습니다. 저장한 키를 확인하세요.')
+      forgetLegacy(id)
+      return state()
+    },
 
     async save(input: unknown): Promise<ProviderState> {
-      if (opts.paused) fail('Claude 연결 설정은 현재 사용 중지 상태입니다.')
       const o = (typeof input === 'object' && input !== null ? input : fail('잘못된 요청')) as Record<string, unknown>
       const editing = o.id === undefined ? null : typeof o.id === 'string' && o.id !== LOGIN_PROVIDER && providers.some((p) => p.id === o.id) ? o.id : fail('모르는 사용 CLI입니다')
       const id = editing ?? newId()
@@ -188,33 +193,35 @@ export async function createProviderStore(opts: { file: string; secretsFile: str
       const spec = KINDS[next.kind as Exclude<ProviderKind, 'login'>]
       const takesSecret = spec.required.includes('secret') || spec.optional.includes('secret')
       if (typeof secret === 'string' && !takesSecret) fail('이 종류는 키를 쓰지 않습니다')
-      if (typeof secret === 'string' && !secretsAvailable) fail('이 Mac에서 키를 안전하게 보관할 수 없어 저장하지 않았습니다')
-      const willHave = typeof secret === 'string' || (secret === undefined && takesSecret && plain.has(id))
-      if (spec.required.includes('secret') && !willHave) fail('키를 넣어 주세요')
-
+      if (editing && config(id).kind !== next.kind) fail('연결 종류를 바꿀 수 없습니다.')
+      const previous = editing ? config(id) : undefined
+      if (!editing && (known(id) || profiles.has(id) || sealed.has(id))) fail('연결 ID가 겹칩니다. 다시 시도하세요.')
+      const retained = secret === undefined && takesSecret && previous && (profiles.has(id) || sealed.has(id))
+      if (retained && previous.baseUrl !== next.baseUrl) fail('주소를 바꾸려면 키를 다시 입력하거나 저장된 키를 지워 주세요.')
+      if (spec.required.includes('secret') && !retained && typeof secret !== 'string') fail('키를 넣어 주세요')
       if (typeof secret === 'string') {
-        sealed.set(id, (await vault.encrypt(secret)).toString('base64'))
-        plain.set(id, secret)
-      } else if (!willHave) {
-        sealed.delete(id)
-        plain.delete(id)
+        profiles.write(next, providerEnv({}, next, secret))
+        forgetLegacy(id)
+      } else if (retained && previous && profiles.has(id)) {
+        const existing = profiles.read(previous)
+        if (existing) profiles.write(next, providerEnv({}, next, existing))
+      } else if (secret === null) {
+        profiles.remove(id)
+        forgetLegacy(id)
       }
       const at = providers.findIndex((p) => p.id === id)
       if (at >= 0) providers[at] = next
       else providers.push(next)
-      saveSecrets()
       saveConfig()
       return state()
     },
 
     remove(id: string): ProviderState {
-      if (opts.paused) fail('Claude 연결 설정은 현재 사용 중지 상태입니다.')
       if (id === LOGIN_PROVIDER || !providers.some((p) => p.id === id)) fail('지울 수 없는 사용 CLI입니다')
+      profiles.remove(id)
+      forgetLegacy(id)
       providers.splice(providers.findIndex((p) => p.id === id), 1)
       for (const map of [folders, sessions]) for (const [k, v] of Object.entries(map)) if (v === id) delete map[k]
-      sealed.delete(id)
-      plain.delete(id)
-      saveSecrets()
       saveConfig()
       return state()
     },
@@ -245,13 +252,20 @@ export async function createProviderStore(opts: { file: string; secretsFile: str
     has: known,
     kind: (id: string): ProviderKind => config(id).kind,
     name: (id: string): string => config(id).name,
-    env: (id: string, base: Record<string, string>): Record<string, string> => providerEnv(base, config(id), plain.get(id)),
-
-    // 오류 글에 키가 섞여 나와도 화면에 보이지 않게 가린다
-    redact(text: string): string {
-      let out = text
-      for (const secret of plain.values()) if (secret.length >= 8) out = out.split(secret).join('••••')
-      return out
+    env(id: string, base: Record<string, string>): Record<string, string> {
+      const p = config(id)
+      const secret = profiles.read(p)
+      if (!secret && sealed.has(id)) fail('설정 → 사용 CLI에서 이전 키를 Claude Code로 옮기거나 새 키를 입력하세요.')
+      return providerEnv(base, p, secret)
+    },
+    redact(text: string, id?: string | null): string {
+      if (id && known(id)) {
+        try {
+          const secret = profiles.read(config(id))
+          if (secret) text = text.split(secret).join('••••')
+        } catch { /* 읽지 못한 키는 아래의 일반 형식으로 가린다. */ }
+      }
+      return redactCredentials(text)
     },
   }
 }

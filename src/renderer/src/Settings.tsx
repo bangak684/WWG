@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { CLAUDE_PAUSED } from '../../shared/types'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
 import type { Look } from '../../shared/themes'
 import type { MultiSettings } from '../../shared/multi'
 import type { AgentChoice, LibraryItem, SessionMeta } from '../../shared/types'
+import type { AppUpdate } from '../../shared/app-update'
+import { StorageSettings } from './StorageSettings'
+import { AppUpdateSettings } from './AppUpdate'
 import { ArchiveList } from './Archive'
 import { CompactSettingsForm } from './Compact'
 import { Diagnostics } from './Diagnostics'
@@ -20,8 +22,9 @@ import type { DeskSnapshot } from '../../shared/desk'
 import { RoleSettings } from './RoleSettings'
 import { KEYS } from './shortcuts'
 import { CoralSettings, UsageReportView } from './Usage'
+import { useBackdropClose } from './useBackdropClose'
 
-const SECTIONS = [['look', '모양'], ['providers', '사용 CLI'], ['desktop', 'ChatGPT 앱 연결'], ['models', '모델'], ['folders', '폴더'], ['multi', '여러 세션'], ['subagents', '하위 에이전트'], ['library', '스킬·플러그인'], ['archive', '보관함'], ['compact', '자동 압축'], ['usage', '사용량'], ['diagnostics', '오류 기록'], ['keys', '단축키']] as const
+const SECTIONS = [['look', '모양'], ['providers', '사용 CLI'], ['desktop', 'ChatGPT 앱 연결'], ['models', '모델'], ['folders', '폴더'], ['multi', '여러 세션'], ['subagents', '하위 에이전트'], ['library', '스킬·플러그인'], ['storage', '데이터 보관'], ['archive', '보관함'], ['compact', '자동 압축'], ['usage', '사용량'], ['update', '앱 업데이트'], ['diagnostics', '오류 기록'], ['keys', '단축키']] as const
 export type Section = (typeof SECTIONS)[number][0]
 let lastSection: Section = 'look' // 다시 열면 보던 구획부터 보인다
 
@@ -34,9 +37,11 @@ const SECTION_ICON: Record<Section, GlyphName> = {
   multi: 'layers',
   subagents: 'users',
   library: 'sliders',
+  storage: 'folder',
   archive: 'archive',
   compact: 'compress',
   usage: 'bars',
+  update: 'downloadCli',
   diagnostics: 'activity',
   keys: 'keyboard',
 }
@@ -48,6 +53,7 @@ export function Gear() {
 }
 
 type Props = {
+  update: AppUpdate
   look: Look
   onLook: (look: Look) => void
   agents: AgentChoice[]
@@ -76,15 +82,16 @@ type Props = {
 }
 
 // 설정 화면. 창 전체를 덮고, 왼쪽에서 구획을 고른다. 모달 대화 상자라 Esc로 돌아가고 뒤의 화면은 그대로 남는다
-export function Settings({ desk, onDeskData, look, onLook, agents, onAgents, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, library, onInstallLibrary, onRemoveLibrary, onSessionsChanged, models, multi, savingMulti, archivePreview, onMulti, start, notice, run, onClose }: Props) {
+export function Settings({ update, desk, onDeskData, look, onLook, agents, onAgents, providers, onProviders, workspaces, onAddWorkspace, onRemoveWorkspace, onFolderProvider, library, onInstallLibrary, onRemoveLibrary, onSessionsChanged, models, multi, savingMulti, archivePreview, onMulti, start, notice, run, onClose }: Props) {
   const box = useRef<HTMLDialogElement>(null)
+  const backdrop = useBackdropClose()
   const [section, setSection] = useState<Section>(start ?? lastSection)
   lastSection = section
   useEffect(() => {
     box.current?.showModal()
   }, [])
   return (
-    <dialog ref={box} className="settings" aria-label="설정" onClose={onClose}>
+    <dialog ref={box} className="settings" aria-label="설정" onClose={onClose} {...backdrop}>
       <nav className="settings-nav" aria-label="설정 구획">
         <div className="drag" />
         <button className="quiet settings-back" onClick={() => box.current?.close()}>
@@ -107,10 +114,12 @@ export function Settings({ desk, onDeskData, look, onLook, agents, onAgents, pro
         <div className="settings-page">
           <h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1>
           {notice}
+          {section === 'storage' && <StorageSettings />}
+          {section === 'update' && <AppUpdateSettings state={update} run={run} />}
           {section === 'look' && <LookPicker look={look} onChange={onLook} />}
           {section === 'providers' && (
             <>
-              {!CLAUDE_PAUSED && <ProviderSettings state={providers} onChange={onProviders} />}
+              <ProviderSettings state={providers} onChange={onProviders} />
               <CoralSettings />
               <CliManager onAgents={onAgents} onRemoved={onSessionsChanged} run={run} />
             </>
@@ -127,7 +136,7 @@ export function Settings({ desk, onDeskData, look, onLook, agents, onAgents, pro
                     <li key={dir}>
                       <span className="item-name">{name}</span>
                       <span className="item-meta" title={dir}>{dir}</span>
-                      {!CLAUDE_PAUSED && providers.providers.length > 1 && (
+                      {providers.providers.length > 1 && (
                         <select className="settings-select" aria-label={`${name}의 기본 사용 CLI`} title="이 폴더에서 새로 여는 Claude Code 세션의 연결" value={providers.folders[dir] ?? LOGIN_PROVIDER} onChange={(e) => onFolderProvider(dir, e.target.value)}>
                           {providers.providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                         </select>

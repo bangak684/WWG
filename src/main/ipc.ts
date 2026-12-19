@@ -1,6 +1,8 @@
 import { revealFileLink } from './file-links'
+import { importImage, imageUrl } from './image-import'
+import type { ImageIssue } from '../shared/image-import'
 import { ImageUploads } from './image-uploads'
-import { isImages, MAX_IMAGES } from '../shared/attachments'
+import { isImages, MAX_IMAGES, MAX_IMAGE_BYTES } from '../shared/attachments'
 import type { AgentChoice, FileDiff } from '../shared/types'
 import type { UsageReport } from '../shared/usage'
 import type { Library } from './library'
@@ -22,8 +24,9 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : bad())
 // 화면에서 온 값은 믿지 않는다. 모든 핸들러가 자료형을 먼저 검사한다.
 export function registerIpc(deps: {
   uploads?: ImageUploads
+  imageIssue?: (issue: ImageIssue) => void
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void // ipcMain.handle에서 event 인자를 뗀 것
-  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'removeAllowRule' | 'models' | 'setModel' | 'setEffort' | 'setPermissionMode' | 'setProvider' | 'setAgent' | 'dirOf' | 'picture'> & Partial<Pick<SessionManager, 'followup'>>
+  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'openSubagent' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'removeAllowRule' | 'models' | 'setModel' | 'setEffort' | 'setPermissionMode' | 'setFastMode' | 'setProvider' | 'setAgent' | 'dirOf' | 'picture'> & Partial<Pick<SessionManager, 'followup'>>
   providers: Pick<ProviderStore, 'state' | 'save' | 'remove' | 'setFolder'>
   agents: AgentChoice[] // 새 세션에 고를 수 있는 에이전트. 꺼 둔 CLI는 제외
   getWorkspaces: () => string[]
@@ -66,7 +69,10 @@ export function registerIpc(deps: {
     }
     // Claude의 세션 id는 UUID다. 다른 에이전트의 id는 모양이 제각각이라 목록에 나온 것만 받는다
     const id = str(sessionId)
-    return manager.open(d, SESSION_ID.test(id) || manager.knows(id) ? id : bad())
+    if (SESSION_ID.test(id) || manager.knows(id)) return manager.open(d, id)
+    // 아직 목록을 읽지 않았으면 한 번 읽고 확인한다(하위 에이전트처럼 방금 생긴 세션)
+    await manager.list(d)
+    return manager.open(d, manager.knows(id) ? id : bad())
   })
   on('stageImage', async (bytes) => uploads.stage(bytes))
   const ids = (list: unknown, max: number): string[] => {
@@ -120,6 +126,17 @@ export function registerIpc(deps: {
     return deps.library.list()
   })
   on('setPermissionMode', async (key, mode) => manager.setPermissionMode(str(key), isMode(mode) ? mode : bad()))
+  on('setFastMode', async (key, enabled) => {
+    if (typeof enabled !== 'boolean') bad()
+    return manager.setFastMode(str(key), enabled)
+  })
+  on('openSubagent', async (input) => {
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) bad()
+    const { parent, title, agent, task } = input as Record<string, unknown>
+    if (typeof parent !== 'string' || typeof title !== 'string' || typeof agent !== 'string' || typeof task !== 'string') bad()
+    if (!task.trim() || task.length > 32_000 || title.length > 200) bad()
+    return manager.openSubagent({ parent, title, agent, task })
+  })
   // 키는 화면으로 다시 나가지 않는다. 상태에는 키가 있는지만 담긴다
   on('providers', async () => deps.providers.state())
   on('saveProvider', async (input) => deps.providers.save(input)) // 모양 검사는 저장소가 한다
@@ -130,6 +147,21 @@ export function registerIpc(deps: {
   on('usage', async () => deps.usage())
   on('revealLink', async (key, ref) => revealFileLink(manager.dirOf(str(key)), str(ref),
     (file) => deps.confirm(`프로젝트 폴더 밖의 항목입니다. Finder에서 볼까요?\n\n${file}`), deps.reveal))
+  on('importPicture', async (input, mode) => {
+    if (typeof input === 'string') {
+      if (mode !== 'view' && mode !== 'attach') return bad()
+      const url = imageUrl(input)
+      if (!url) {
+        deps.imageIssue?.('imageAddress')
+        return { problem: 'imageAddress' }
+      }
+      if (mode === 'attach' && !(await deps.confirm(url.host + '에서 이미지를 받아 이 대화의 초안에 첨부할까요?\n전송 전 미리 확인할 수 있습니다.')))
+        return { problem: 'cancelled' }
+    } else if (mode !== 'file' || !(input instanceof Uint8Array) || !input.byteLength || input.byteLength > MAX_IMAGE_BYTES) return bad()
+    const result = await importImage(input)
+    if ('problem' in result && result.problem !== 'cancelled') deps.imageIssue?.(result.problem)
+    return result
+  })
   on('picture', async (key, ref, manual) => {
     if (manual !== undefined && typeof manual !== 'boolean' && manual !== 'thumbnail') bad()
     if (!str(ref).length || str(ref).length > 4096) bad()

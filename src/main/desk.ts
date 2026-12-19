@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { DESKTOP, ended, receiver, MAX_JOBS, type Job, type Update, type Receiver, type Role } from '../shared/desk'
-import { CLAUDE, CLAUDE_PAUSED, pausedModel, PAUSED_MESSAGE, type SessionView, type WwgEvent } from '../shared/types'
+import { DESKTOP, ended, receiver, MAX_JOBS, MAX_WORKERS, teamSlots, type Job, type Update, type Receiver, type Role, type TeamPlan } from '../shared/desk'
+import { CLAUDE, type SessionView, type WwgEvent } from '../shared/types'
 import { IMAGE, RATIOS, RATIO_NAMES, type GenerationRequest } from '../shared/image-generation'
 import { IMAGE_LIMIT, MAX_IMAGE_BYTES } from '../shared/attachments'
 import { PREVIEW_LIMIT } from '../shared/pictures'
@@ -20,14 +20,24 @@ export const jobRows = z.array(z.object({
   environment: name, files: z.array(z.string().uuid()).max(6), worktree: z.boolean(),
 })).min(1).max(MAX_JOBS)
 const roleKey = z.string().regex(/^[a-z0-9-]{1,64}$/)
+const teamLevel = z.enum(['quick', 'standard', 'thorough'])
+const rolePlan = z.strictObject({
+  id: roleKey, name: name.min(1).max(48), instructions: z.string().trim().min(1).max(4000),
+  agent: name.min(1), model: name, effort: name.max(32),
+})
 export const teamRequest = z.strictObject({
   type: z.literal('team'), key: z.string().min(1).max(2048), prompt: z.string().trim().min(1).max(16000),
   build: roleKey, review: roleKey, test: roleKey, limit: z.number().int().min(0).max(2),
+  level: teamLevel.optional(),
+  roles: z.strictObject({ build: rolePlan, review: rolePlan, test: rolePlan }).optional(),
+  routing: z.strictObject({
+    parallel: z.number().int().min(1).max(MAX_WORKERS),
+    front: rolePlan, heavy: rolePlan, writer: rolePlan, advisor: rolePlan.optional(),
+    fallback: rolePlan.pick({ agent: true, model: true, effort: true }).optional(),
+  }).optional(),
 })
-export const roleList = z.array(z.object({
-  id: roleKey, name: name.min(1).max(48), instructions: z.string().trim().min(1).max(4000),
-  agent: name.min(1), model: name, effort: name.max(32),
-})).max(32).refine((rows) => new Set(rows.map((r) => r.id)).size === rows.length &&
+export const teamPlanRequest = z.strictObject({ key: z.string().min(1).max(2048), prompt: z.string().trim().min(1).max(16000), level: teamLevel.optional() })
+export const roleList = z.array(rolePlan).max(32).refine((rows) => new Set(rows.map((r) => r.id)).size === rows.length &&
   new Set(rows.map((r) => r.name.toLowerCase())).size === rows.length)
 function presetRoles(agent: string): Role[] {
   return [
@@ -44,6 +54,7 @@ type Deps = {
   root: string; manager: Pick<SessionManager, 'open' | 'models' | 'setModel' | 'setEffort' | 'send' | 'interrupt'> &
     Partial<Pick<SessionManager, 'teamView' | 'holdForTeam' | 'releaseTeam'>>
   agents: () => string[]; folders: () => string[]; emit: (e: WwgEvent) => void
+  agentNames?: () => Record<string, string> // CLI id별 표시 이름. AI 팀 구성 안내에 쓴다
   notify: () => void; now?: () => number
 }
 const message = (err: unknown) => err instanceof Error ? err.message : String(err)
@@ -65,6 +76,7 @@ export class Desk {
     this.files = new DeskFiles(join(deps.root, 'files'))
     this.cooperation = new Cooperation({
       manager: deps.manager, now: this.now, roles: () => this.roles, agents: deps.agents, folders: deps.folders,
+      agentNames: deps.agentNames ?? (() => ({})),
       change: (j, status, reason) => this.change(j, status, reason),
       opened: (view) => deps.emit({ type: 'opened', view }),
       track: (job, view) => this.live.set(view.key, { job, view, pending: [], finished: false, first: view.entries.length }),
@@ -103,14 +115,20 @@ export class Desk {
   collaborate(raw: unknown) {
     const req = teamRequest.safeParse(raw)
     if (!req.success) throw new Error('목표와 세 역할, 재수정 횟수를 확인하세요.')
-    if (this.active + 2 > MAX_JOBS) throw new Error('코드 검토와 테스트를 위해 두 자리가 필요합니다.')
+    const slots = teamSlots(req.data.routing)
+    if (this.active + slots > MAX_JOBS) throw new Error(`협업에 필요한 ${slots}자리가 비면 시작할 수 있습니다.`)
     return this.cooperation.start(req.data)
+  }
+  // 협업 전에 AI가 역할과 모델을 제안한다
+  async planTeam(raw: unknown): Promise<TeamPlan> {
+    const req = teamPlanRequest.safeParse(raw)
+    if (!req.success) throw new Error('목표를 확인해 주세요.')
+    return this.cooperation.plan(req.data)
   }
   saveRoles(raw: unknown) {
     const v = roleList.safeParse(raw)
     if (!v.success) throw new Error('역할 이름과 지침을 입력하고 중복 이름을 확인하세요.')
     for (const role of v.data) {
-      if (CLAUDE_PAUSED && (role.agent === CLAUDE || pausedModel(role.model))) throw new Error(PAUSED_MESSAGE)
       if (!this.deps.agents().includes(role.agent) && !this.roles.some((r) => r.id === role.id && r.agent === role.agent))
         throw new Error('사용 가능한 CLI를 선택하세요.')
     }
@@ -307,7 +325,6 @@ export class Desk {
         const role = input.role ? this.roles.find((r) => r.id === input.role) : undefined
         if (input.role && (!role || role.agent !== input.agent || role.model !== input.model || role.effort !== input.effort))
           throw new Error('역할 설정이 바뀌었습니다. 역할을 다시 선택하세요.')
-        if (CLAUDE_PAUSED && (input.agent === CLAUDE || pausedModel(input.model))) throw new Error(PAUSED_MESSAGE)
         if (source === 'desktop' && receiver(input.agent) ||
           !receiver(input.agent) && !this.deps.agents().includes(input.agent)) throw new Error('사용할 수 없는 CLI입니다.')
         if (source !== 'app' && input.files.length) throw new Error('첨부 요청 오류')

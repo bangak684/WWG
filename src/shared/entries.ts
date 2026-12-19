@@ -63,7 +63,7 @@ export function toOps(raw: RawMessage, seq: number, keep?: (source: string) => s
     if (typeof content === 'string') return hidden || !content.trim() || COMMAND_TRACE.test(content) ? [] : [{ op: 'add', entry: { kind: 'user', id, text: content } }]
     if (!Array.isArray(content)) return []
     const ops: EntryOp[] = []
-    const text = joinText(content)
+    const text = said
     const images = content.filter((b) => isBlock(b) && b.type === 'image').length
     if (!hidden && !COMMAND_TRACE.test(text) && (text.trim() || images)) {
       const previews = images && keep ? content.filter((b) => isBlock(b) && b.type === 'image')
@@ -97,13 +97,37 @@ export function toOps(raw: RawMessage, seq: number, keep?: (source: string) => s
 }
 
 export function applyOps(entries: Entry[], ops: EntryOp[]): Entry[] {
+  // 기록을 한꺼번에 받거나 여러 묶음으로 받을 때 id별로 한 번만 색인한다.
+  if (entries.length ? ops.length >= 8 : ops.length > 1) {
+    const byId = new Map<string, Entry>()
+    for (const e of entries) byId.set(e.id, e)
+    // 기존 갈래에 같은 id가 여럿이면 아래의 순차 처리로 각 항목을 보존한다.
+    if (byId.size === entries.length) {
+      for (const op of ops) {
+        if (op.op === 'add') byId.set(op.entry.id, op.entry)
+        else {
+          const tool = byId.get(op.toolId)
+          if (tool?.kind === 'tool') byId.set(op.toolId, { ...tool, result: op.result, isError: op.isError })
+        }
+      }
+      return Array.from(byId.values())
+    }
+  }
+  // 실시간 변경은 보통 한두 건이다. 필요한 경우에만 배열을 한 번 복사한다.
   let next = entries
   for (const op of ops) {
     if (op.op === 'add') {
       const i = next.findIndex((e) => e.id === op.entry.id)
-      next = i < 0 ? [...next, op.entry] : next.map((e, j) => (j === i ? op.entry : e))
+      if (next === entries) next = entries.slice()
+      if (i < 0) next.push(op.entry)
+      else next[i] = op.entry
     } else {
-      next = next.map((e) => (e.kind === 'tool' && e.id === op.toolId ? { ...e, result: op.result, isError: op.isError } : e))
+      for (let i = 0; i < next.length; i++) {
+        const e = next[i]
+        if (e.kind !== 'tool' || e.id !== op.toolId) continue
+        if (next === entries) next = entries.slice()
+        next[i] = { ...e, result: op.result, isError: op.isError }
+      }
     }
   }
   return next

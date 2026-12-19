@@ -130,7 +130,8 @@ test('저장한 역할은 같은 CLI에서도 별도 지침으로 위임하고 �
     expect(batch[i].roleName).toBe(role.name)
   }
   expect(() => board.saveRoles([plan, plan])).toThrow()
-  expect(() => board.saveRoles([{ ...plan, model: 'anthropic/claude' }])).toThrow()
+  // Claude도 다른 CLI처럼 역할 모델로 지정할 수 있다
+  expect(() => board.saveRoles([{ ...plan, model: 'anthropic/claude' }])).not.toThrow()
   expect(() => board.dispatch(root, [{ ...incomingRow, role: 'plan' }])).toThrow()
 })
 

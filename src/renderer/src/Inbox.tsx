@@ -10,6 +10,7 @@ import { retryDraftWrites, useDraftIssue, useDrafts, useFailedDraftCount } from 
 import { folderName } from './workspace'
 import { errorText } from './chatLogic'
 import { eraseDraft } from './Chat'
+import { useBackdropClose } from './useBackdropClose'
 
 function Reply({ job }: { job: Job }) {
   const [answer, set] = useState('')
@@ -53,8 +54,9 @@ export function Inbox({ views, questions, restore, select, close }: {
   }
   const find = (s: string) => s.toLowerCase().normalize('NFC').includes(search.toLowerCase().normalize('NFC').trim())
   const box = useRef<HTMLDialogElement>(null)
+  const backdrop = useBackdropClose(!busy)
   useLayoutEffect(() => { box.current?.showModal() }, [])
-  return <dialog className="task-desk inbox" ref={box} aria-label="작업함" onClose={close}>
+  return <dialog className="task-desk inbox" ref={box} aria-label="작업함" onClose={close} {...backdrop}>
     <header><h2><Glyph name="inbox" size={16} />작업함</h2><nav>
       <button aria-pressed={tab === 'pending'} onClick={() => setTab('pending')}>확인 대기 · {count}</button>
       <button aria-pressed={tab === 'queued'} onClick={() => setTab('queued')}>전송 대기 · {queuedCount}</button>

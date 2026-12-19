@@ -1,6 +1,6 @@
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { attachmentProblem, mediaOf } from './dropFiles'
-import { dropped, endPictureDrag, startPictureDrag } from './imageDrop'
+import { dropped, pasted, endPictureDrag, startPictureDrag } from './imageDrop'
 
 const src = 'data:image/png;base64,iVBORw0KGgo='
 const file = (name = '원본.png', type = 'image/png') => new File(['image'], name, { type })
@@ -15,7 +15,7 @@ function transfer(files: File[] = [], items: File[] = []): DataTransfer {
   } as unknown as DataTransfer
 }
 
-afterEach(endPictureDrag)
+afterEach(() => { endPictureDrag(); vi.unstubAllGlobals() })
 
 test('Finder의 파일을 순서대로 받고 파일 목록이 비어 있으면 항목에서 원본을 읽는다', () => {
   const files = [file(), file('두 번째.webp', 'image/webp')]
@@ -44,12 +44,17 @@ test('외부에서 임의로 지정한 작업 참조를 신뢰하지 않는다',
   expect(() => dropped(dt, 'one')).toThrow('다시')
 })
 
-test('웹 이미지의 실제 데이터는 받고 외부 주소만 있으면 다운로드하지 않는다', () => {
+test('웹 이미지가 주소뿐이면 첨부할 때만 다운로드를 요청한다', async () => {
+  const importPicture = vi.fn(async () => ({ data: src }))
+  vi.stubGlobal('window', { wwg: { importPicture } })
   const dt = transfer()
   dt.setData('text/html', '<img src="' + src + '">')
   expect(dropped(dt)?.files[0].type).toBe('image/png')
   dt.setData('text/html', '<img src="https://example.test/pic.png">')
-  expect(() => dropped(dt)).toThrow('Finder')
+  const web = dropped(dt)
+  expect(importPicture).not.toHaveBeenCalled()
+  expect(await web?.loadFile?.()).toMatchObject({ name: '웹 이미지.png', type: 'image/png' })
+  expect(importPicture).toHaveBeenCalledWith('https://example.test/pic.png', 'attach')
   dt.clearData()
   dt.setData('text/uri-list', '# comment\r\n' + src)
   expect(dropped(dt)?.files[0].name).toBe('이미지.png')
@@ -96,4 +101,35 @@ test('미리보기를 끌어 놓을 때만 원본을 읽고, 축소된 WebP 파�
   expect(await item?.loadFile?.()).toMatchObject({ name: '원본.png', type: 'image/png', size: 8 })
   expect(reads).toBe(1)
   expect(() => dropped(dt)).toThrow('다시')
+})
+
+test('드롭과 붙여넣기는 이미지 주소와 일반 텍스트를 구분하고 취소 시 첨부하지 않는다', async () => {
+  const importPicture = vi.fn(async () => ({ problem: 'cancelled' }))
+  vi.stubGlobal('window', { wwg: { importPicture } })
+  const dt = transfer()
+  dt.setData('text/html', '<a href="https://shop.test"><img src="https://img.test/file?id=1&amp;size=full"></a>')
+  dt.setData('text/uri-list', 'https://shop.test')
+  expect(await pasted(dt)?.loadFile?.()).toBeNull()
+  expect(importPicture).toHaveBeenCalledWith('https://img.test/file?id=1&size=full', 'attach')
+  dt.setData('text/plain', '설명이 있는 일반 글')
+  expect(pasted(dt)).toBeNull()
+  const only = transfer()
+  only.setData('text/uri-list', 'https://img.test/one.avif?how=1')
+  importPicture.mockResolvedValue({ problem: 'imageGone' })
+  await expect(dropped(only)?.loadFile?.()).rejects.toThrow('만료')
+  expect(pasted(only)).toBeNull()
+  const direct = transfer([file()])
+  direct.setData('text/uri-list', 'https://img.test/one.jpg')
+  expect(pasted(direct)?.files[0].name).toBe('원본.png')
+  expect(importPicture).toHaveBeenCalledTimes(2)
+})
+
+test('내용이 비어 있는 외부 파일은 원본을 확인하고 AVIF와 TIFF에는 변환 경로를 허용한다', () => {
+  const dt = transfer([new File([], 'photo.png', { type: 'image/png' })])
+  dt.setData('text/html', '<img src="https://example.test/original">')
+  expect(dropped(dt)?.loadFile).toBeTypeOf('function')
+  for (const name of ['photo.tiff', 'photo.avif']) {
+    expect(attachmentProblem([file(name, '')], 'image', 0)).toBeNull()
+    expect(attachmentProblem([file(name, '')], 'chat', 0)).toBeNull()
+  }
 })

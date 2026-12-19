@@ -9,7 +9,7 @@ export function acceptsEffort(view: SessionView, effort: unknown) {
   return effort === null || (isEffort(effort) && view.effortChoices.some(c => c.value === effort))
 }
 
-// 본문만 별도 암호화 초안으로 보관한다. 첨부 원본은 메모리에만 두고 화면에는 미리보기와 개수만 보낸다.
+// 본문만 별도 초안으로 보관한다. 첨부 원본은 메모리에만 두고 화면에는 미리보기와 개수만 보낸다.
 export class Followups {
   constructor(private write?: Backup) {}
   readonly items: Followup[] = []

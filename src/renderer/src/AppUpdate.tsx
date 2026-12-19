@@ -1,0 +1,71 @@
+import { useEffect, useState } from 'react'
+import type { AppUpdate } from '../../shared/app-update'
+import { WWG_VERSION } from '../../shared/version'
+import { Glyph, Mark } from './Mark'
+
+export function useAppUpdate() {
+  const [state, set] = useState<AppUpdate>({ phase: 'idle' })
+  useEffect(() => {
+    let initial = true
+    const off = window.wwg.onAppUpdate(next => { initial = false; set(next) })
+    void window.wwg.appUpdate().then(next => { if (initial) set(next) }, () => {
+      if (initial) set({ phase: 'error', issue: '업데이트 상태를 읽지 못했습니다.' })
+    })
+    return () => { initial = false; off() }
+  }, [])
+  return state
+}
+
+export function UpdateShortcut({ state, onOpen }: { state: AppUpdate; onOpen: () => void }) {
+  const { phase, version } = state
+  if (!version || !['available', 'downloading', 'ready', 'restarting', 'error'].includes(phase)) return null
+  return <button className="button update-shortcut" onClick={onOpen}>
+    <Glyph name={phase === 'ready' ? 'refreshCli' : 'downloadCli'} size={13} />
+    {phase === 'ready' ? '다시 시작하여 적용' : phase === 'downloading' ? '다운로드 중…' :
+      phase === 'restarting' ? '다시 시작 중…' : phase === 'error' ? '업데이트 오류' : '앱 업데이트'}
+    <span>{version}</span>
+  </button>
+}
+
+export function AppUpdateSettings({ state, run }: { state: AppUpdate; run: (work: Promise<unknown>) => void }) {
+  const { phase, version, size, issue, checkedAt } = state
+  const status = {
+    disabled: 'Apple Silicon용 WWG 배포 앱에서 업데이트할 수 있습니다.',
+    idle: '업데이트 확인 전입니다.',
+    checking: 'GitHub에서 새 버전을 확인하고 있습니다…',
+    current: '최신 버전을 사용 중입니다.',
+    available: 'WWG ' + version + ' 버전을 사용할 수 있습니다.',
+    downloading: '새 버전을 다운로드하고 서명을 확인하고 있습니다…',
+    ready: 'WWG ' + version + ' 설치 준비가 끝났습니다.',
+    restarting: 'WWG를 다시 시작할 준비를 하고 있습니다…',
+    error: '업데이트를 완료하지 못했습니다.',
+  }[phase]
+  const ready = phase === 'ready'
+  return <section className="app-update">
+    <header>
+      <Mark size={40} />
+      <div><strong>WWG {WWG_VERSION}</strong><div>macOS · Apple Silicon</div></div>
+    </header>
+    <div role="status">
+      <strong>{status}</strong>
+      {phase === 'available' && size && <span> · {(size / 1_000_000).toFixed(1)} MB</span>}
+      {checkedAt && <div>마지막 확인 {new Date(checkedAt).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' })}</div>}
+    </div>
+    {issue && <p role="alert" className="notice">{issue}</p>}
+    <div className="update-actions">
+      <button className="button button-primary" disabled={phase !== 'available' && !ready}
+        onClick={() => run(ready ? window.wwg.restartForUpdate() : window.wwg.downloadAppUpdate())}>
+        <Glyph name={ready ? 'refreshCli' : 'downloadCli'} size={14} />
+        {ready ? '다시 시작하여 적용' : phase === 'downloading' ? '다운로드 중…' : '업데이트'}
+      </button>
+      {!ready && <button className="button" disabled={!['current', 'available', 'idle', 'error'].includes(phase)}
+        onClick={() => run(window.wwg.checkAppUpdate())}>
+        <Glyph name="refreshCli" size={13} />{phase === 'checking' ? '확인 중…' : phase === 'error' ? '다시 확인' : '업데이트 확인'}
+      </button>}
+      <a href="https://github.com/bangak684/WWG/releases/latest" target="_blank" rel="noreferrer">릴리스 노트 <Glyph name="arrowUpRight" size={12} /></a>
+    </div>
+    <p>{ready || phase === 'downloading'
+      ? '다운로드가 끝나면 작업을 마친 뒤 다시 시작하세요. 앱을 종료해도 다음 실행 시 새 버전이 적용됩니다.'
+      : '앱을 열 때와 이후 4시간마다 GitHub 정식 릴리스를 확인합니다. 업데이트를 누르면 새 버전을 다운로드하고 다음 실행 시 적용합니다.'}</p>
+  </section>
+}

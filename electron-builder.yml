@@ -6,13 +6,11 @@ directories:
 files:
   - out/**
   - package.json
-  # 중지한 Claude Code 실행 파일은 배포하지 않는다. 이전 대화는 별도 JS SDK로 읽는다.
-  - '!node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/**'
-# 다시 활성화할 때 위 제외 규칙을 빼면 실행 파일을 asar 바깥에 놓는다.
+  # SDK의 JavaScript API만 사용하고 각 플랫폼용 Claude 실행 파일은 배포하지 않는다.
+  - '!node_modules/@anthropic-ai/claude-agent-sdk-*/**'
 asarUnpack:
   # 이미지 축소용 네이티브 모듈과 libvips가 서로의 실제 파일을 찾을 수 있게 둔다.
   - node_modules/@img/sharp-*/**
-  - node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/**
 mac:
   icon: build/icon.icns
   target:

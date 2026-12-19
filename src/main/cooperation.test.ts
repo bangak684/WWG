@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Desk } from './desk'
-import type { SessionView } from '../shared/types'
+import type { ModelChoice, SessionView } from '../shared/types'
 import type { Stage } from '../shared/desk'
 
 const dirs: string[] = []
@@ -24,11 +24,14 @@ function setup() {
   const manager = {
     teamView: () => leader, holdForTeam: vi.fn(), releaseTeam: vi.fn(async () => {}),
     open: vi.fn(async (_dir: string, _session: unknown, _agent: string, _opts: unknown) => view('k' + views.size)),
-    models: vi.fn(async () => []), setModel: vi.fn(async () => {}), setEffort: vi.fn(async () => {}),
+    models: vi.fn(async () => [] as ModelChoice[]),
+    setModel: vi.fn(async (_key: string, _model: string) => {}), setEffort: vi.fn(async (_key: string, _effort: string | null) => {}),
+    ask: vi.fn(async (_prompt: string, _opts?: unknown): Promise<string> => ''),
+    cliModels: vi.fn(async (_id: string, _force?: boolean, _dir?: string): Promise<ModelChoice[]> => []),
     send: vi.fn(async (key, _text, _images, _auto, step) => {
       prompts.push({ key, stage: step.stage, instructions: step.instructions })
       views.get(key)!.state = 'running'
-    }), interrupt: vi.fn(async () => {}),
+    }), interrupt: vi.fn(async (_key: string, _fromTeam?: boolean) => {}),
   }
   const deps = { root, manager, agents: () => ['codex','deepseek'], folders: () => [root], notify: vi.fn(), emit: vi.fn() }
   const desk = new Desk(deps)
@@ -128,4 +131,233 @@ test('CLI가 초기 모델 설정 중 응답하지 않아도 취소하면 자리
   resume()
   await wait()
   expect(prompts).toHaveLength(0)
+})
+
+test('AI 팀 구성은 설치된 CLI와 모델 목록을 보고 역할과 모델을 제안받아 검사한다', async () => {
+  const { desk, manager, deps } = setup()
+  manager.cliModels.mockImplementation(async (id: string) => id === 'codex'
+    ? [{ value: 'gpt-5-codex', displayName: 'GPT-5 Codex', supportsAutoMode: false, effortChoices: [{ value: 'high', displayName: 'High' }] }]
+    : [{ value: 'deepseek-chat', displayName: 'DeepSeek Chat', supportsAutoMode: false }])
+  manager.ask.mockResolvedValue('설명\n```json\n' + JSON.stringify({
+    summary: '구현과 검증을 나눕니다',
+    limit: 5,
+    build: { name: ' 구현 ', instructions: ' 코드를 구현하세요 ', agent: 'codex', model: 'GPT-5 Codex', effort: 'high' },
+    review: { name: '검토', instructions: '검토하세요', agent: 'deepseek', model: 'deepseek-chat', effort: 'nope' },
+    test: { name: '테스트', instructions: '테스트하세요', agent: 'deepseek', model: '', effort: '' },
+  }) + '\n```')
+  const plan = await desk.planTeam({ key: 'main', prompt: '결제 버그를 고쳐줘' })
+  expect(plan).toEqual({
+    summary: '구현과 검증을 나눕니다', limit: 2,
+    build: { id: 'ai-build', name: '구현', instructions: '코드를 구현하세요', agent: 'codex', model: 'gpt-5-codex', effort: 'high' },
+    review: { id: 'ai-review', name: '검토', instructions: '검토하세요', agent: 'deepseek', model: 'deepseek-chat', effort: '' },
+    test: { id: 'ai-test', name: '테스트', instructions: '테스트하세요', agent: 'deepseek', model: '', effort: '' },
+  })
+  const [prompt, opts] = manager.ask.mock.calls[0] as unknown as [string, { dir: string; agent: string }]
+  expect(prompt).toContain('결제 버그를 고쳐줘')
+  expect(prompt).toContain('gpt-5-codex')
+  expect(prompt).toContain('deepseek-chat')
+  expect(opts).toMatchObject({ dir: join(deps.root, 'branch'), agent: 'codex' })
+})
+
+test('AI 팀 구성이 형식이나 CLI·모델을 벗어나면 거절한다', async () => {
+  const { desk, manager } = setup()
+  manager.cliModels.mockResolvedValue([{ value: 'm', displayName: 'M', supportsAutoMode: false }])
+  const base = {
+    summary: '', limit: 1,
+    build: { name: '구현', instructions: 'x', agent: 'codex', model: '', effort: '' },
+    review: { name: '검토', instructions: 'x', agent: 'codex', model: '', effort: '' },
+    test: { name: '테스트', instructions: 'x', agent: 'codex', model: '', effort: '' },
+  }
+  manager.ask.mockResolvedValue('설명만 있고 JSON이 없습니다')
+  await expect(desk.planTeam({ key: 'main', prompt: '목표' })).rejects.toThrow('JSON')
+  manager.ask.mockResolvedValue(JSON.stringify({ ...base, build: { ...base.build, agent: 'unknown' } }))
+  await expect(desk.planTeam({ key: 'main', prompt: '목표' })).rejects.toThrow('쓸 수 없는 CLI')
+  manager.ask.mockResolvedValue(JSON.stringify({ ...base, build: { ...base.build, model: 'nope' } }))
+  await expect(desk.planTeam({ key: 'main', prompt: '목표' })).rejects.toThrow('찾지 못했습니다')
+  await expect(desk.planTeam({ key: 'main', prompt: '  ' })).rejects.toThrow()
+})
+
+test('AI가 정한 역할과 모델로 협업을 시작하면 그 이름과 지침, 모델을 쓴다', async () => {
+  const { req, desk, manager, prompts, answer } = setup()
+  const roles = {
+    build: { id: 'ai-build', name: '백엔드 구현', instructions: '서버 코드를 구현하세요', agent: 'codex', model: 'gpt-5', effort: 'high' },
+    review: { id: 'ai-review', name: '보안 검토', instructions: '보안을 검토하세요', agent: 'deepseek', model: 'ds', effort: '' },
+    test: { id: 'ai-test', name: '회귀 테스트', instructions: '테스트를 작성하세요', agent: 'codex', model: 'gpt-5-mini', effort: '' },
+  }
+  const job = desk.collaborate({ ...req, build: 'ai-build', review: 'ai-review', test: 'ai-test', roles, limit: 0 })
+  await wait()
+  await answer('main', '계획')
+  expect(prompts[1].instructions).toContain('담당 역할 · 백엔드 구현')
+  expect(prompts[1].instructions).toContain('서버 코드를 구현하세요')
+  expect(manager.setModel).toHaveBeenCalledWith('k1', 'gpt-5')
+  expect(manager.setEffort).toHaveBeenCalledWith('k1', 'high')
+  expect(desk.jobs.find(j => j.step?.stage === 'build')?.roleName).toBe('백엔드 구현')
+  await answer('k1', '구현 끝')
+  expect(manager.setModel.mock.calls.map(c => c[1])).toEqual(expect.arrayContaining(['gpt-5', 'ds', 'gpt-5-mini']))
+  expect(prompts.slice(2).map(p => p.instructions).join('\n')).toContain('보안을 검토하세요')
+  await desk.control(job.id, 'cancel')
+  await wait()
+  expect(job.status).toBe('canceled')
+})
+
+test('AI 역할의 id나 CLI가 맞지 않으면 협업을 시작하지 않는다', () => {
+  const { req, desk } = setup()
+  const roles = {
+    build: { id: 'ai-build', name: '구현', instructions: '구현하세요', agent: 'codex', model: '', effort: '' },
+    review: { id: 'ai-review', name: '검토', instructions: '검토하세요', agent: 'codex', model: '', effort: '' },
+    test: { id: 'ai-test', name: '테스트', instructions: '테스트하세요', agent: 'codex', model: '', effort: '' },
+  }
+  expect(() => desk.collaborate({ ...req, build: 'ai-build', review: 'ai-review', test: 'ai-test', roles: { ...roles, review: { ...roles.review, id: 'ai-build' } } })).toThrow('역할을 다시 선택하세요')
+  expect(() => desk.collaborate({ ...req, build: 'ai-build', review: 'ai-review', test: 'ai-test', roles: { ...roles, build: { ...roles.build, agent: 'unknown' } } })).toThrow('사용 가능한 CLI')
+  expect(desk.jobs).toHaveLength(0)
+})
+
+test('빠름 수준은 코드 검토를 건너뛰고 재수정 횟수를 0으로 맞춘다', async () => {
+  const { req, desk, manager, prompts, answer } = setup()
+  const job = desk.collaborate({ ...req, level: 'quick', limit: 2 })
+  await wait()
+  expect(job.team).toMatchObject({ limit: 0, level: 'quick' })
+  await answer('main', '계획')
+  await answer('k1', '구현 끝')
+  expect(prompts.map((p) => p.stage)).toEqual(['plan', 'build', 'test'])
+  expect(manager.open).toHaveBeenCalledTimes(2)
+  await answer('k2', passed)
+  expect(prompts.at(-1)).toMatchObject({ stage: 'report', key: 'main' })
+  await answer('main', '요약')
+  expect(job).toMatchObject({ status: 'done', team: { outcome: 'pass', level: 'quick', limit: 0 } })
+})
+
+test('정밀 수준은 구현 전에 계획 검토 단계를 한 번 더 실행한다', async () => {
+  const { req, desk, prompts, answer } = setup()
+  const job = desk.collaborate({ ...req, level: 'thorough', limit: 0 })
+  await wait()
+  await answer('main', '계획')
+  expect(prompts[1]).toMatchObject({ stage: 'check', key: 'k1' })
+  expect(prompts[1].instructions).toContain('담당 역할 · 코드 검토')
+  expect(desk.jobs.find((j) => j.step?.stage === 'check')).toMatchObject({ roleName: '코드 검토' })
+  await answer('k1', '계획 보완 의견')
+  await answer('k2', '구현 끝')
+  expect(prompts.map((p) => p.stage)).toEqual(['plan', 'check', 'build', 'review', 'test'])
+  await answer('k3', passed)
+  await answer('k4', passed)
+  await answer('main', '요약')
+  expect(job).toMatchObject({ status: 'done', team: { outcome: 'pass', level: 'thorough' } })
+})
+
+test('AI 팀 구성에도 협업 수준을 알려 주고 빠름이면 재수정 횟수를 0으로 맞춘다', async () => {
+  const { desk, manager } = setup()
+  manager.cliModels.mockResolvedValue([{ value: 'm', displayName: 'M', supportsAutoMode: false }])
+  const role = { name: '역할', instructions: '지침', agent: 'codex', model: '', effort: '' }
+  manager.ask.mockResolvedValue(JSON.stringify({ summary: '', limit: 2, build: role, review: role, test: role }))
+  const plan = await desk.planTeam({ key: 'main', prompt: '목표', level: 'quick' })
+  expect(plan.limit).toBe(0)
+  expect(manager.ask.mock.calls[0][0]).toContain('협업 수준: 빠름')
+  const thorough = await desk.planTeam({ key: 'main', prompt: '목표', level: 'thorough' })
+  expect(thorough.limit).toBe(2)
+  expect(manager.ask.mock.calls[1][0]).toContain('협업 수준: 정밀')
+})
+
+const routedRole = (id: string, agent = 'codex') => ({ id, name: id, instructions: id + ' 전담', agent, model: '', effort: '' })
+const routing = {
+  parallel: 2, heavy: routedRole('heavy'), writer: routedRole('writer'),
+  front: { ...routedRole('front', 'deepseek'), model: 'front-model', effort: 'high' },
+}
+const split = JSON.stringify({ tasks: [
+  { kind: 'heavy', title: '검색', task: '쿼리 작성', scope: ['api'] },
+  { kind: 'front', title: '검색창', task: '폼 구현', scope: ['ui'] },
+  { kind: 'writer', title: '인터페이스', task: '문서화', scope: ['api/README.md'] },
+] })
+
+test('리드가 역할별 워커를 배정하고 검토자가 지정한 담당자만 재수정한 뒤 새 검증 세션을 연다', async () => {
+  const { req, desk, manager, prompts, answer, state, deps } = setup()
+  const root = desk.collaborate({ ...req, routing })
+  await wait()
+  expect(prompts[0].instructions).toContain('리드')
+  await answer('main', split)
+  await vi.waitFor(() => expect(prompts).toHaveLength(3))
+  expect(root.team?.board?.tasks.map(t => t.after)).toEqual([[], [], [1]])
+  expect(manager.open.mock.calls.map(c => c[2])).toEqual(['codex', 'deepseek'])
+  expect(manager.setModel).toHaveBeenCalledWith('k2', 'front-model')
+  expect(manager.setEffort).toHaveBeenCalledWith('k2', 'high')
+  expect(prompts[1].instructions).toContain('heavy 전담')
+  expect(prompts[2].instructions).toContain('수정 범위 · ui')
+  state('k2', 'requires_action')
+  await answer('k1', '쿼리 구현 완료')
+  expect(root.status).toBe('waiting')
+  expect(prompts[3]).toMatchObject({ key: 'k3', stage: 'build' })
+  expect(prompts[3].instructions).toContain('쿼리 구현 완료')
+  await answer('k3', '문서 수정 완료')
+  expect(prompts).toHaveLength(4)
+  await answer('k2', '폼 구현 완료')
+  expect(prompts.slice(4).map(p => p.stage)).toEqual(['review', 'test'])
+  expect(prompts[4].instructions).not.toContain('폼 구현 완료')
+  expect(manager.open.mock.calls[3][3]).toEqual({ worktreeOf: 'main', delegated: true, reviewOnly: true })
+  expect(manager.open.mock.calls[4][3]).not.toHaveProperty('reviewOnly')
+  await answer('k4', '폼 레이블이 없음\nWWG_FIX: 2\nWWG_VERDICT: FIX')
+  await answer('k5', passed)
+  expect(prompts.slice(6)).toMatchObject([{ key: 'k2', stage: 'fix' }])
+  expect(prompts[6].instructions).toContain('폼 레이블이 없음')
+  await answer('k2', '레이블 수정 완료')
+  await answer('k6', passed)
+  await answer('k7', passed)
+  expect(prompts[9]).toMatchObject({ stage: 'report', key: 'main' })
+  expect(prompts[9].instructions).toContain('레이블 수정 완료')
+  await answer('main', '정리 완료')
+  expect(desk.active).toBe(0)
+  expect(root).toMatchObject({ status: 'done', team: { outcome: 'pass', round: 1 } })
+  expect(new Desk(deps).get(root.id).team?.board).toEqual(root.team?.board)
+})
+
+test('선택한 대체 CLI는 사용 한도 오류에서만 한 번 동작하고 다시 실패하면 다른 워커도 멈춘다', async () => {
+  for (const quota of [true, false]) {
+    const { desk, req, manager, answer, prompts } = setup()
+    const root = desk.collaborate({ ...req, routing: { ...routing, fallback: { agent: 'deepseek', model: 'backup', effort: '' } } })
+    await wait()
+    await answer('main', split)
+    await vi.waitFor(() => expect(prompts).toHaveLength(3))
+    await answer('k1', '', quota ? 'HTTP 429 rate limit' : '요청 거부')
+    if (quota) {
+      expect(prompts[3]).toMatchObject({ key: 'k3', stage: 'build' })
+      expect(prompts[3].instructions).toContain('남은 작업만')
+      expect(desk.jobs.at(-1)).toMatchObject({ agent: 'deepseek', model: 'backup', step: { taskId: 1, fallback: true } })
+      await answer('k3', '', 'quota exceeded')
+    }
+    expect(prompts).toHaveLength(quota ? 4 : 3)
+    expect(manager.interrupt).toHaveBeenCalledWith('k2', true)
+    expect(root.status).toBe('failed')
+    expect(desk.active).toBe(0)
+  }
+})
+
+test('계획 검토가 끝나기 전에는 워커를 시작하지 않으며 취소는 대기 중인 배정에도 적용된다', async () => {
+  const { req, desk, manager, answer, prompts } = setup()
+  const root = desk.collaborate({ ...req, routing: { ...routing, advisor: routedRole('advisor') } })
+  await wait()
+  await answer('main', split)
+  expect(manager.open.mock.calls[0][3]).toMatchObject({ reviewOnly: true })
+  expect(prompts.slice(1)).toMatchObject([{ stage: 'check' }])
+  await answer('k1', '검색어가 없을 때도 확인')
+  await vi.waitFor(() => expect(prompts).toHaveLength(4))
+  expect(prompts[2].instructions).toContain('검색어가 없을 때도 확인')
+  await desk.control(root.id, 'cancel')
+  await wait()
+  expect(manager.interrupt.mock.calls.map(c => c[0])).toEqual(['k2', 'k3'])
+  await answer('k2', '늦은 응답')
+  expect(prompts).toHaveLength(4)
+  expect(root.status).toBe('canceled')
+})
+
+test('알 수 없는 CLI와 의도하지 않은 권한, 병렬도 초과, 같은 폴더의 중복 실행을 거절한다', async () => {
+  const { req, desk } = setup()
+  for (const bad of [{ parallel: 0 }, { parallel: 5 }, { writer: routedRole('writer', 'disabled') }, { allow: true },
+    { fallback: { agent: 'disabled', model: '', effort: '' } }]) {
+    expect(() => desk.collaborate({ ...req, routing: { ...routing, ...bad } })).toThrow()
+  }
+  const root = desk.collaborate({ ...req, routing: { ...routing, parallel: 4 } })
+  expect(desk.active).toBe(4)
+  expect(() => desk.collaborate({ ...req, routing })).toThrow('이미 협업')
+  expect(() => desk.collaborate({ ...req, routing: { ...routing, parallel: 3 } })).toThrow('3자리')
+  await desk.control(root.id, 'cancel')
+  await wait()
+  expect(desk.active).toBe(0)
 })
