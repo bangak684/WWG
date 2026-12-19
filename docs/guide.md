@@ -1,8 +1,10 @@
-# WWG 0.0.1 사용 설명서
+# WWG 0.0.2 사용 설명서
 
 [설치와 다운로드](../README.md) · [에이전트 연결](#에이전트-연결) · [작업 공간](#작업-공간) · [병렬 작업](#병렬-작업과-역할) · [이미지와 파일](#이미지와-파일) · [사용량](#사용량과-자동-압축) · [ChatGPT 연결](#chatgpt-연결) · [권한과 저장 위치](#권한과-저장-위치) · [문제 해결](#문제-해결)
 
 ## WWG 앱 업데이트
+
+0.0.1 공개판에는 앱 업데이트 메뉴가 없다. [0.0.2 ZIP](https://github.com/bangak684/WWG/releases/download/v0.0.2/WWG-0.0.2-mac-arm64.zip)을 내려받고 기존 앱에서 작업을 마친 뒤 ⌘Q로 종료하고 앱을 교체한다. 이전 암호화 기록은 [데이터 보관](#개인용-데이터-보관)에서 옮긴다. 업데이트 메뉴가 이미 있는 로컬 빌드에서는 다음 절차를 사용할 수 있다.
 
 Apple Silicon용 배포 앱은 시작할 때와 이후 4시간마다 [GitHub 정식 릴리스](https://github.com/bangak684/WWG/releases/latest)를 확인한다. 왼쪽 위 WWG 버전 번호, **설정 → 앱 업데이트** 또는 ⌘K의 `>앱 업데이트`로 직접 확인할 수 있다.
 
@@ -330,7 +332,7 @@ WWG가 사용하는 기본 폴더는 `~/Library/Application Support/WWG/`다. �
 
 ## 개발과 서명
 
-앱 내 업데이트를 배포하려면 버전 번호를 올리고 기존 앱과 같은 인증서로 서명한다. 예를 들어 0.0.2는 `npm run package` 후 `ditto -c -k --keepParent release/mac-arm64/WWG.app release/WWG-0.0.2-mac-arm64.zip`으로 압축한다. GitHub에 `v0.0.2` 태그로 정식 릴리스를 만들고 이 ZIP을 첨부해 최신 릴리스로 지정한다. GitHub가 제공하는 파일의 SHA-256과 용량을 사용한다. 사전 릴리스와 임시 서명 빌드는 배포에 사용하지 않는다.
+앱 내 업데이트를 배포하려면 버전 번호를 올리고 기존 앱과 같은 인증서로 서명한다. 예를 들어 0.0.3은 `npm run package` 후 `ditto -c -k --keepParent release/mac-arm64/WWG.app release/WWG-0.0.3-mac-arm64.zip`으로 압축한다. GitHub에 `v0.0.3` 태그로 정식 릴리스를 만들고 이 ZIP을 첨부해 최신 릴리스로 지정한다. GitHub가 제공하는 파일의 SHA-256과 용량을 사용한다. 사전 릴리스와 임시 서명 빌드는 배포에 사용하지 않는다.
 
 [README의 실행 절차](../README.md#소스에서-실행하기)를 따른다. `src/main`은 Electron 메인 프로세스와 CLI 통신, `src/preload`는 창에 노출하는 기능, `src/renderer`는 화면, `src/shared`는 공통 타입과 검증 규칙을 담는다. `package.json`에서 앱 버전을 읽어 화면과 연결 도구에 함께 적용한다. 버전을 바꿀 때는 `package-lock.json`의 루트 버전도 함께 갱신한다.
 
