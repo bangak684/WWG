@@ -2,9 +2,9 @@
 
 여러 프로젝트에서 코딩 에이전트와 나눈 대화, 승인 요청, 코드 변경을 한 창에서 관리하는 **Apple Silicon용 macOS 앱**입니다. 에이전트는 Mac에 설치한 CLI를 사용합니다.
 
-**[WWG 0.0.2 다운로드 · macOS arm64 ZIP](https://github.com/bangak684/WWG/releases/download/v0.0.2/WWG-0.0.2-mac-arm64.zip)**　·　[릴리스와 SHA-256](https://github.com/bangak684/WWG/releases/tag/v0.0.2)　·　[사용 설명서](docs/guide.md)　·　[변경 사항](CHANGELOG.md)
+**[WWG 0.0.3 다운로드 · macOS arm64 ZIP](https://github.com/bangak684/WWG/releases/download/v0.0.3/WWG-0.0.3-mac-arm64.zip)**　·　[릴리스와 SHA-256](https://github.com/bangak684/WWG/releases/tag/v0.0.3)　·　[사용 설명서](docs/guide.md)　·　[변경 사항](CHANGELOG.md)
 
-> **0.0.1에서 업데이트하는 경우** 앱에 **설정 → 앱 업데이트**가 있으면 **업데이트 확인**을 누르세요. 이 메뉴가 없는 0.0.1 공개판은 위 ZIP을 내려받아 앱을 교체하세요. 이전 암호화 기록은 새 대화를 시작하기 전에 [설정 → 데이터 보관](docs/guide.md#개인용-데이터-보관)에서 옮길 수 있습니다.
+> **이전 버전에서 업데이트하는 경우** 0.0.2에서는 **설정 → 앱 업데이트 → 업데이트 확인**을 누르세요. 이 메뉴가 없는 0.0.1 공개판은 위 ZIP을 내려받아 앱을 교체하세요. 이전 암호화 기록은 새 대화를 시작하기 전에 [설정 → 데이터 보관](docs/guide.md#개인용-데이터-보관)에서 옮길 수 있습니다.
 
 ![WWG에서 주문 처리 버그를 검토하는 화면. 왼쪽은 프로젝트별 대화, 가운데는 에이전트의 답변, 오른쪽은 진행 상황과 변경 파일입니다.](docs/images/wwg.png)
 
