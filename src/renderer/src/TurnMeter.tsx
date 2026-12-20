@@ -1,3 +1,4 @@
+import { outputSpeed } from '../../shared/output-speed'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { tokenNumber, tokenSummary, type TurnTokens } from '../../shared/turn-tokens'
 import type { Entry, SessionView } from '../../shared/types'
@@ -16,43 +17,11 @@ export function visibleTurn(entries: Entry[], id: string) {
   return { prompt: user.kind === 'user' ? user.text : '', output: answers.join('\n\n') }
 }
 
-type Sample = { at: number; tokens: number }
-export function recentRate(samples: Sample[], at: number) {
-  const end = samples.at(-1)
-  const start = samples.find(s => at - s.at <= 3000)
-  if (!start || !end || at - end.at > 1400 || end.at - start.at < 450 || end.tokens <= start.tokens) return null
-  return Math.round((end.tokens - start.tokens) * 10000 / (end.at - start.at)) / 10
-}
-
-// 조각이 도착한 시각으로 잰다. 대기나 도구 실행 뒤 첫 조각을 긴 구간의 속도로 환산하지 않는다.
-export function outputSpeed() {
-  let samples: Sample[] = []
-  let trend: number[] = []
-  let duration = 0
-  let delta = 0
-  return (tokens: number, at: number) => {
-    const prev = samples.at(-1)
-    if (prev && (at <= prev.at || tokens === prev.tokens)) return null
-    if (!prev || at - prev.at > 1400 || tokens < prev.tokens) {
-      samples = []
-      trend = []
-    } else {
-      delta += tokens - prev.tokens
-      duration += at - prev.at
-    }
-    samples = samples.filter(s => at - s.at <= 3000)
-    samples.push({ at, tokens })
-    const rate = recentRate(samples, at)
-    if (rate !== null) trend = [...trend.slice(-15), rate]
-    return { rate, trend, average: duration < 450 ? null : Math.round(delta * 10000 / duration) / 10 }
-  }
-}
-
 type Reading = NonNullable<ReturnType<ReturnType<typeof outputSpeed>>>
 type TextSample = { prompt: string; output: string; at: number }
-type MeterView = Pick<SessionView, 'state' | 'turnUsage' | 'turnUsageInterim'>
-export const measuring = (view: MeterView) => view.state === 'running' || view.state === 'requires_action' ||
-  !!view.turnUsageInterim || view.turnUsage?.outputTokens == null
+type MeterView = Pick<SessionView, 'state' | 'turnUsage' | 'turnUsageInterim' | 'turnLive'>
+export const measuring = (view: MeterView) => !view.turnLive && (view.state === 'running' || view.state === 'requires_action' ||
+  !!view.turnUsageInterim || view.turnUsage?.outputTokens == null)
 
 function useVisibleCount(view: SessionView, id: string) {
   // 입력만 먼저 도착하거나 중간 usage_update가 와도 글자 스트림은 계속 센다.
@@ -130,6 +99,44 @@ function useVisibleCount(view: SessionView, id: string) {
 
 const estimate = '이 Mac에서 화면의 질문·답변 텍스트를 o200k_base로 셉니다. 대화 이력, 도구, 이미지, 추론과 모델별 차이로 실제 사용량과 다를 수 있습니다.'
 const rateLabel = (n: number) => n.toLocaleString('ko-KR', { maximumFractionDigits: 1 }) + ' 토큰/초'
+
+export function completedSpeed(view: MeterView) {
+  const live = view.turnLive
+  if (live?.phase !== 'done' || live.average == null) return null
+  const request = live.averageScope === 'request'
+  return {
+    label: (request ? '요청 평균 약 ' : '평균 약 ') + rateLabel(live.average),
+    title: request ? '응답이 짧아 출력 토큰을 요청부터 완료까지 걸린 시간으로 나눴습니다. 첫 응답 대기와 도구 실행 시간도 포함합니다.'
+      : live.source === 'codex' ? 'Codex에서 답변 조각을 연속으로 받은 구간의 평균입니다. 첫 응답 대기와 도구 실행 시간은 제외합니다.'
+      : '하네스에서 출력을 생성한 구간의 평균 속도입니다.',
+  }
+}
+
+// 하네스가 보내는 출력에는 이번 요청에서 완료된 단계의 출력도 포함된다.
+export function liveReading(view: MeterView) {
+  const stream = view.turnLive
+  if (!stream) return null
+  const active = view.state === 'running' || view.state === 'requires_action'
+  const finished = !active || stream.phase === 'done'
+  if (finished && !view.turnUsageInterim && view.turnUsage?.outputTokens != null) return null
+  const codex = stream.source === 'codex'
+  const phases = {
+    reasoning: '추론 중', answer: '답변 작성 중', tool: codex ? '도구 실행 중' : '도구 호출 준비 중',
+    waiting: stream.outputTokens ? '다음 단계 대기' : '응답 준비 중', done: '이번 요청',
+  }
+  const generating = !finished && view.state === 'running' && stream.phase !== 'waiting'
+  return {
+    phase: view.state === 'requires_action' ? '승인 대기' : finished ? '이번 요청' : phases[stream.phase],
+    output: '출력 ' + (stream.estimated ? '약 ' : '') + tokenNumber(stream.outputTokens) + ' 토큰',
+    rate: generating && stream.rate != null ? rateLabel(stream.rate)
+      : codex && !finished && stream.average != null ? '평균 약 ' + rateLabel(stream.average) : null,
+    source: codex ? 'Codex 답변 추정' : stream.estimated ? '하네스 추정' : '하네스 보고',
+    title: codex ? 'Codex에서 받은 답변 텍스트만 o200k_base로 셉니다. 최근 3초 동안의 수신 속도이며, 출력이 멈추면 답변 구간의 평균을 표시합니다.'
+      : '추론과 도구 호출을 포함한 이번 요청의 출력입니다. 완료된 단계의 출력도 포함됩니다.' +
+      (stream.estimated ? ' 생성 중 추정치는 최종 사용량과 다를 수 있습니다.' : ''),
+  }
+}
+
 function Trend({ samples }: { samples: number[] }) {
   if (samples.length < 2) return null
   const high = Math.max(1, ...samples)
@@ -148,13 +155,27 @@ export function TurnMeter({ view, id, compact = false }: { view: SessionView; id
   const running = view.state === 'running'
   const waiting = view.state === 'requires_action'
   const live = running || waiting
-  const showOutput = (live || !!view.turnUsageInterim || reported?.outputTokens === null) && !failed
+  const stream = liveReading(view)
+  const showOutput = !view.turnLive && (live || !!view.turnUsageInterim || reported?.outputTokens === null) && !failed
+  const showSummary = !!reported || (!stream && (!compact || !showOutput))
   const rate = speed?.rate
-  const average = speed?.average
-  const t = reported || count
-  const label = live ? (waiting ? '승인 대기' : '실시간') : '이번 요청'
-  const explanation = reported ? 'CLI가 보고한 요청 사용량입니다. 캐시와 추론은 합계에 한 번만 포함됩니다.' : estimate
+  const average = completedSpeed(view) ?? (!live && !view.turnLive && speed?.average != null
+    ? { label: '평균 약 ' + rateLabel(speed.average), title: '화면에 답변이 이어진 구간의 평균 속도 추정값입니다.' } : null)
+  const finalAverage = average && <span className="turn-average" title={average.title}>{average.label}</span>
+  const t = reported || (!view.turnLive ? count : undefined)
+  const label = live && view.turnLive?.phase !== 'done' ? (waiting ? '승인 대기' : '실시간') : '이번 요청'
+  const subtotal = !!view.turnLive && view.turnLive.source !== 'codex' && view.turnUsageInterim
+  const explanation = subtotal ? '이번 요청에서 완료된 단계만 집계한 사용량입니다.'
+    : reported ? 'CLI가 보고한 요청 사용량입니다. 캐시와 추론은 합계에 한 번만 포함됩니다.' : estimate
   return <div className={'turn-meter' + (running ? ' turn-meter-running' : '') + (compact ? ' turn-compact' : '')}>
+    {stream && <div className="live-output" role="group" aria-label={view.turnLive?.source === 'codex' ? 'Codex 답변 토큰' : '하네스 출력 토큰'} title={stream.title}>
+      <span className="turn-meter-label">{stream.phase}</span>
+      <strong className="output-count">{stream.output}</strong>
+      {stream.rate && <span className="turn-rate">{stream.rate}</span>}
+      {running && view.turnLive?.trend && <Trend samples={view.turnLive.trend} />}
+      {!reported && finalAverage}
+      <span className="turn-source">{stream.source}</span>
+    </div>}
     {showOutput && <div className="live-output" aria-label="화면에 출력된 토큰" title={estimate + ' 속도는 최근 3초간 도착한 답변을 기준으로 합니다.'}>
       <span className="turn-meter-label">{label}</span>
       <strong className="output-count">출력 약 {tokenNumber(count?.outputTokens ?? 0)} 토큰</strong>
@@ -162,13 +183,14 @@ export function TurnMeter({ view, id, compact = false }: { view: SessionView; id
       {running && rate != null && <Trend samples={speed!.trend} />}
       <span className="turn-source">화면 추정</span>
     </div>}
-    {(!compact || !showOutput || !!reported) && <div className="turn-summary" title={[explanation, t && tokenSummary(t)].filter(Boolean).join(' ')}>
-      {!showOutput && <span className="turn-meter-label">{label}</span>}
+    {showSummary && <div className="turn-summary" title={[explanation, t && tokenSummary(t)].filter(Boolean).join(' ')}>
+      {!showOutput && !stream && <span className="turn-meter-label">{label}</span>}
+      {subtotal && <span>완료된 단계</span>}
       {!t || (!reported && failed) ? <span>{failed ? '사용량 미제공' : '토큰 계산 중…'}</span> : <>
         {t.inputTokens != null && <span className="turn-split">입력 {tokenNumber(t.inputTokens)}</span>}
         {(!showOutput || reported) && t.outputTokens != null && <strong className="turn-split turn-output">출력 {tokenNumber(t.outputTokens)}</strong>}
         {t.totalTokens != null && <span className="turn-total">합계 {reported ? '' : '약 '}{tokenNumber(t.totalTokens)} 토큰</span>}
-        {!live && average != null && <span className="turn-average" title="화면에 답변이 이어진 구간의 평균 속도 추정값입니다.">평균 약 {rateLabel(average)}</span>}
+        {finalAverage}
         <span className="turn-source">{reported ? view.turnUsageInterim ? 'CLI 중간 보고' : 'CLI 보고' : '텍스트 추정'}</span>
       </>}
     </div>}

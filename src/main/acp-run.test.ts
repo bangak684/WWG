@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, test, vi } from 'vitest'
+import sharp from 'sharp'
+import { DSH_INLINE_BYTES } from '../shared/attachments'
 import { WWG_VERSION } from '../shared/version'
 import type { GitInfo, SessionView, WwgEvent } from '../shared/types'
 import { DEFAULT_COMPACT } from '../shared/compaction'
@@ -33,7 +35,7 @@ function setup(def: Partial<AgentDef> = {}, confirmAccess?: (message:string, but
     sdk: {} as Sdk,
     compact: () => DEFAULT_COMPACT,
     usage,
-    agents: { fake: acpSdk({ id: 'fake', name: '가짜', command: process.execPath, args: [FAKE], ...def }, index) },
+    agents: { [def.id === 'deepseek' ? 'deepseek' : 'fake']: acpSdk({ id: 'fake', name: '가짜', command: process.execPath, args: [FAKE], ...def }, index) },
     env: Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined)),
     emit: (e) => events.push(e),
     readGit: vi.fn(async () => NO_GIT),
@@ -576,10 +578,168 @@ test('일반 ACP의 자동 승인과 모두 승인은 이번 한 번만 허용�
   }
   expect(confirm).toHaveBeenCalledOnce()
   await manager.setPermissionMode(view.key,'default')
-  await manager.send(view.key,'다시 수정')
+  await manager.send(view.key,'연속 수정')
   await vi.waitFor(()=>expect(view.pending).toHaveLength(1))
-  await expect(manager.setPermissionMode(view.key,'allowAll')).rejects.toThrow('실행 중')
-  expect(view.permissionMode).toBe('default')
+  const pending = view.pending[0]
+  await manager.setPermissionMode(view.key,'allowAll')
+  expect(view.permissionMode).toBe('allowAll')
+  expect(view.pending).toEqual([pending])
   manager.answer(view.key,view.pending[0].id,{kind:'deny'})
   await vi.waitFor(()=>expect(view.state).toBe('idle'))
+  expect(lines(view).join('\n')).toContain('거절됨')
+  expect(lines(view).join('\n')).toContain('두 번째 선택 once')
+})
+
+test('Codex 승인 요청과 대기 메시지가 있어도 다음 권한을 변경하고 다시 낮출 수 있다', async () => {
+  const { manager, dir } = setup({ id: 'codex', args: [FAKE, '', 'codex-modes'] }, async () => true)
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, '수정')
+  await vi.waitFor(() => expect(view.pending).toHaveLength(1))
+  const pending = view.pending[0]
+  await manager.send(view.key, '사용량')
+  await manager.setPermissionMode(view.key, 'fullAccess')
+  expect(view).toMatchObject({ permissionMode: 'fullAccess', turnPermissionMode: 'autoApprove', state: 'requires_action' })
+  await manager.setPermissionMode(view.key, 'readOnly')
+  expect(view).toMatchObject({ permissionMode: 'readOnly', turnPermissionMode: 'autoApprove' })
+  expect(view.pending).toEqual([pending])
+  expect(view.outbox?.items).toHaveLength(1)
+  manager.answer(view.key, pending.id, { kind: 'deny' })
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(view.permissionMode).toBe('readOnly')
+  expect(view.turnPermissionMode).toBeUndefined()
+  expect(view.outbox).toBeUndefined()
+  expect(lines(view)).toContain('user: 사용량')
+})
+
+test.each([true, false])('Codex 확인 도중 작업이 끝나면 사용자 선택(%s)이 끝난 뒤에 대기 메시지를 보낸다', async yes => {
+  let confirm!: (ok: boolean) => void
+  const { manager, dir } = setup({ id: 'codex', args: [FAKE, '', 'codex-modes'] },
+    () => new Promise(resolve => { confirm = resolve }))
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, '수정')
+  await vi.waitFor(() => expect(view.pending).toHaveLength(1))
+  await manager.send(view.key, '사용량')
+  const change = manager.setPermissionMode(view.key, 'fullAccess')
+  manager.answer(view.key, view.pending[0].id, { kind: 'deny' })
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(view.changingMode).toBe(true)
+  expect(lines(view)).not.toContain('user: 사용량')
+  confirm(yes)
+  await change
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(view.permissionMode).toBe(yes ? 'fullAccess' : 'autoApprove')
+  expect(view.turnPermissionMode).toBeUndefined()
+  expect(lines(view).filter(line => line === 'user: 사용량')).toHaveLength(1)
+})
+
+test('Codex가 모드 변경을 거부해도 현재 승인은 남기고 대기열을 일시 정지한다', async () => {
+  const { manager, dir } = setup({ id: 'codex', args: [FAKE, '', 'codex-modes', 'reject-mode'] }, async () => true)
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, '수정')
+  await vi.waitFor(() => expect(view.pending).toHaveLength(1))
+  await manager.send(view.key, '사용량')
+  await expect(manager.setPermissionMode(view.key, 'fullAccess')).rejects.toThrow('확인하지 않았습니다')
+  expect(view.permissionMode).toBe('autoApprove')
+  expect(view.state).toBe('requires_action')
+  expect(view.outbox?.paused).toContain('권한')
+  await expect(manager.followup(view.key, view.outbox!.items[0].id, 'resume')).rejects.toThrow('권한')
+  await expect(manager.send(view.key, '다른 요청')).rejects.toThrow('권한')
+  manager.answer(view.key, view.pending[0].id, { kind: 'deny' })
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(view.permissionMode).toBeNull()
+  expect(lines(view)).toContain('Edit: 거절됨')
+  expect(lines(view)).not.toContain('user: 사용량')
+  await manager.setPermissionMode(view.key, 'default')
+  await manager.followup(view.key, view.outbox!.items[0].id, 'resume')
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(view.outbox).toBeUndefined()
+  expect(view.permissionMode).toBe('default')
+  expect(lines(view)).toContain('user: 사용량')
+})
+
+test('DeepSeek를 하위 에이전트로 부르면 본문보다 먼저 추론·도구·출력을 표시하고 완료 시 보고값으로 바꾼다', async () => {
+  const { dir, index, usage } = setup()
+  const events: WwgEvent[] = []
+  const deepseek = acpSdk({ id: 'deepseek', name: 'dsh', command: process.execPath, args: [FAKE, '', 'dsh-stream'] }, index)
+  const dshMeter = vi.fn(async () => ({ total: { inputTokens: 24, outputTokens: 10, costUsd: null }, last: { inputTokens: 24, outputTokens: 10, costUsd: null } }))
+  const manager = new SessionManager({
+    sdk: {} as Sdk, env: {}, usage, agents: { deepseek }, dshMeter,
+    emit: e => events.push(e), readGit: async () => NO_GIT,
+  })
+  managers.push(manager)
+  const parent = await manager.open(dir, null)
+  const child = await manager.openSubagent({ parent: parent.key, title: '계측', task: '테스트', agent: 'deepseek' })
+  await vi.waitFor(() => expect(child.turnLive?.phase).toBe('done'))
+  await vi.waitFor(() => expect(child.state).toBe('idle'))
+  const before = events.slice(0, events.findIndex(e => e.type === 'delta'))
+  const samples = before.flatMap(e => e.type === 'patch' && e.key === child.key && e.patch.turnLive ? [e.patch.turnLive] : [])
+  expect(samples.map(sample => sample.phase)).toEqual(expect.arrayContaining(['reasoning', 'tool', 'answer']))
+  expect(samples.some(s => s.rate && s.rate > 0)).toBe(true)
+  expect(before.some(e => e.type === 'patch' && e.key === parent.key && e.patch.subagents?.[0]?.turnLive?.phase === 'reasoning')).toBe(true)
+  expect(JSON.stringify(events)).not.toContain('private-')
+  expect(child.turnUsage).toEqual({ inputTokens: 24, outputTokens: 10, totalTokens: 34, cachedTokens: 5, thoughtTokens: 6 })
+  expect(child.turnUsageInterim).toBe(false)
+  expect(child.turnLive).toMatchObject({ outputTokens: 10, estimated: false, average: 14.3 })
+  expect(dshMeter).toHaveBeenCalledWith('fake-1', 8)
+  expect(parent.subagents?.[0]?.turnUsage).toEqual(child.turnUsage)
+  expect(parent.usage).toBeNull()
+  expect(parent.turnUsage).toBeUndefined()
+  expect(child.usage).toEqual({ inputTokens: 24, outputTokens: 10, costUsd: null })
+  expect(child.contextTokens?.used).toBe(4000)
+  await manager.send(child.key, '두 번째')
+  expect(child.turnLive).toBeUndefined()
+  expect(child.turnUsage).toBeNull()
+  await vi.waitFor(() => expect(child.turnLive?.phase).toBe('done'))
+  expect(child.turnUsage?.totalTokens).toBe(34)
+})
+
+test('Codex는 실제 응답 조각으로 속도를 계산하고 컨텍스트와 최종 사용량을 중복 반영하지 않는다', async () => {
+  const { dir, manager, events, usage } = setup({ id: 'codex' })
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, '실시간')
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  const frames = events.flatMap(e => e.type === 'patch' && e.patch.turnLive ? [e.patch.turnLive] : [])
+  expect(frames.some(f => f.phase === 'answer' && f.rate && f.rate > 0)).toBe(true)
+  expect(view.turnLive).toMatchObject({ source: 'codex', phase: 'done', average: expect.any(Number), estimated: false, outputTokens: 8 })
+  expect(view.turnUsage).toMatchObject({ inputTokens: 20, outputTokens: 8, totalTokens: 28 })
+  expect(usage.report(Date.now()).providers[0].today).toMatchObject({ inputTokens: 20, outputTokens: 8 })
+  expect(view.contextTokens?.used).toBe(123456)
+  await manager.send(view.key, '토큰만')
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(view.turnLive?.outputTokens).toBe(2)
+  expect(view.turnLive?.rate).toBeUndefined()
+  expect(view.turnLive?.averageScope === 'request' || view.turnLive?.average == null).toBe(true)
+})
+
+test('DeepSeek에만 큰 이미지 사본을 보내고 원본 미리보기, 여러 장의 순서와 다음 요청을 유지한다', async () => {
+  const { dir, manager } = setup({ id: 'deepseek', args: [FAKE, '', 'images'] })
+  const view = await manager.open(dir, null, 'deepseek')
+  const png = await sharp({ create: { width: 1600, height: 1100, channels: 4, background: '#ff0000aa' } })
+    .png({ compressionLevel: 0 }).toBuffer()
+  expect(png.length).toBeGreaterThan(4 * 1024 * 1024)
+  const large = { mediaType: 'image/png', data: png.toString('base64') }
+  await manager.send(view.key, '이미지', [attachedPng, large])
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  const wire = lines(view)[1]
+  expect(wire).toMatch(/^assistant: 이미지 \| image\/png:\d+:iVBORw0KGg \| image\/webp:\d+:UklGR/)
+  expect(Number(wire.match(/webp:(\d+)/)?.[1]) * 3 / 4).toBeLessThanOrEqual(DSH_INLINE_BYTES)
+  const user = view.entries[0]
+  if (user.kind !== 'user') throw new Error('전송된 메시지 없음')
+  const preview = await manager.picture(view.key, user.previews![1])
+  expect('data' in preview && preview.data === 'data:image/png;base64,' + large.data).toBe(true)
+  await manager.send(view.key, '다음')
+  await vi.waitFor(() => expect(lines(view).at(-1)).toBe('assistant: 다음'))
+})
+
+test('DeepSeek 사본 변환 실패 시 일부만 전송하지 않고 같은 세션을 다시 쓸 수 있다', async () => {
+  const { dir, manager } = setup({ id: 'deepseek', args: [FAKE, '', 'images'] })
+  const view = await manager.open(dir, null, 'deepseek')
+  const invalid = Buffer.alloc(DSH_INLINE_BYTES + 5)
+  Buffer.from(attachedPng.data, 'base64').copy(invalid, 0, 0, 12)
+  await expect(manager.send(view.key, '보내지 말기', [attachedPng, { mediaType: 'image/png', data: invalid.toString('base64') }]))
+    .rejects.toThrow('DeepSeek 전송용')
+  expect(view.entries).toHaveLength(0)
+  expect(view.state).toBe('idle')
+  await manager.send(view.key, '복구')
+  await vi.waitFor(() => expect(lines(view)).toEqual(['user: 복구', 'assistant: 복구']))
 })

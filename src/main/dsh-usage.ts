@@ -4,6 +4,7 @@ import { zstdDecompress } from 'node:zlib'
 import type { AgentSession } from './agents'
 import type { Step, UsageStore } from './usage'
 import { addUsage, NO_USAGE, type Usage, type UsageReport } from '../shared/usage'
+import { dshTokens } from './dsh-stream'
 
 const valid = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
 const frame = (data: Buffer) => new Promise<{ buffer: Buffer; engine: { bytesWritten: number } }>((resolve, reject) => {
@@ -11,7 +12,8 @@ const frame = (data: Buffer) => new Promise<{ buffer: Buffer; engine: { bytesWri
     err ? reject(err) : resolve(result as unknown as { buffer: Buffer; engine: { bytesWritten: number } }))
 })
 const names = new Map([['opencode-go','deepseek/go'], ['deepseek-official','deepseek/official'], ['wwg-coralbricks','deepseek/coral']])
-type Cache = { file: string; inode: number; offset: number; modified: number; seq: number; turn: number; last: Usage }
+type Cache = { file: string; dir: string; inode: number; offset: number; modified: number; seq: number; turn: number; last: Usage; time?: number }
+const eligible = (s: AgentSession) => s.agent === 'deepseek' && /^[0-9a-f-]{36}$/i.test(s.sessionId)
 export function dshUsage(root: string, store: UsageStore, registered: () => AgentSession[]) {
   const cache = new Map<string, Cache>()
   let incomplete = 0
@@ -20,10 +22,10 @@ export function dshUsage(root: string, store: UsageStore, registered: () => Agen
     const stat = await lstat(file)
     if (!stat.isFile()) throw Error()
     const previous = cache.get(id)
-    const resume = previous && previous.file === file && previous.inode === stat.ino
+    const resume = previous && previous.file === file && previous.dir === s.dir && previous.inode === stat.ino
     if (resume && previous.offset === stat.size && previous.modified === stat.mtimeMs) return
-    const state = resume && previous.offset < stat.size ? { ...previous } :
-      { file, inode: stat.ino, offset: 0, modified: 0, seq: -1, turn: -1, last: NO_USAGE }
+    const state: Cache = resume && previous.offset < stat.size ? { ...previous } :
+      { file, dir: s.dir, inode: stat.ino, offset: 0, modified: 0, seq: -1, turn: -1, last: NO_USAGE }
     const steps: Step[] = []
     const fd = await open(file, 'r')
     try {
@@ -50,16 +52,16 @@ export function dshUsage(root: string, store: UsageStore, registered: () => Agen
               state.seq = 0
               continue
             }
-            if (e?.type !== 'assistant/message' || !valid(e.seq) || e.seq <= state.seq) continue
-            const u = e.data?.usage
-            if (!u || !valid(e.time) || e.time > 8.64e15 || !valid(u.inputTokens) || !valid(u.outputTokens)) continue
-            const extra = [u.cacheReadTokens, u.cacheWriteTokens].filter(valid).reduce((sum: number, n: number) => sum + n, 0)
-            const inputTokens = valid(u.totalTokens) && u.totalTokens >= u.inputTokens + u.outputTokens ? u.totalTokens - u.outputTokens : u.inputTokens + extra
-            if (!valid(inputTokens)) continue
-            const usage = { inputTokens, outputTokens: u.outputTokens, costUsd: null }
+            if ((e?.type !== 'assistant/message' && e?.type !== 'assistant/attempt') || !valid(e.seq) || e.seq <= state.seq) continue
+            const stream = e.data?.stream
+            const u = dshTokens(e.data?.usage ?? (Array.isArray(stream)
+              ? stream.findLast(item => item?.type === 'chunk' && item.chunk?.type === 'usage')?.chunk.usage : undefined))
+            if (!u || !valid(e.time) || e.time > 8.64e15) continue
+            const usage = { inputTokens: u.inputTokens, outputTokens: u.outputTokens, costUsd: null }
             const provider = names.get(e.data.message?.source?.provider) ?? 'deepseek'
             steps.push({ seq: e.seq, time: e.time, provider, usage })
             state.seq = e.seq
+            state.time = e.time
             state.last = addUsage(e.data.turn === state.turn ? state.last : NO_USAGE, usage)
             state.turn = e.data.turn
           }
@@ -76,8 +78,27 @@ export function dshUsage(root: string, store: UsageStore, registered: () => Agen
       }
     }
   }
+  // 개별 요청 완료 시 등록된 모든 대화의 압축 기록을 다시 읽지 않는다.
+  const reading = new Map<string, Promise<void>>()
+  function load(file: string, s: AgentSession) {
+    const prior = reading.get(s.sessionId)
+    if (prior) return prior
+    const job = read(file, s).finally(() => reading.delete(s.sessionId))
+    reading.set(s.sessionId, job)
+    return job
+  }
+  async function readOne(s: AgentSession) {
+    const known = cache.get(s.sessionId)
+    if (known?.dir === s.dir) return load(known.file, s)
+    for (const group of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+      if (!group.isDirectory()) continue
+      const folder = join(root, group.name, s.sessionId)
+      if (!(await lstat(folder).catch(() => null))?.isDirectory()) continue
+      return load(join(folder, 'session.v4.jsonl.zstd'), s)
+    }
+  }
   async function scan() {
-    const sessions = registered().filter(s => s.agent === 'deepseek' && /^[0-9a-f-]{36}$/i.test(s.sessionId))
+    const sessions = registered().filter(eligible)
     const wanted = new Map(sessions.map(s => [s.sessionId, s]))
     for (const id of cache.keys()) if (!wanted.has(id)) cache.delete(id)
     if (sessions.length) {
@@ -88,7 +109,7 @@ export function dshUsage(root: string, store: UsageStore, registered: () => Agen
           const s = wanted.get(child.name)
           if (!s || !child.isDirectory()) continue
           try {
-            await read(join(dir, child.name, 'session.v4.jsonl.zstd'), s)
+            await load(join(dir, child.name, 'session.v4.jsonl.zstd'), s)
             wanted.delete(child.name)
           } catch { /* keep the last complete records and show a warning */ }
         }
@@ -99,10 +120,17 @@ export function dshUsage(root: string, store: UsageStore, registered: () => Agen
   let pending: Promise<void> | undefined
   const refresh = () => pending ??= scan().finally(() => { pending = undefined })
   return {
-    async session(id: string) {
-      if (pending) await pending
-      await refresh()
-      return { total: store.of(id), last: cache.get(id)?.last }
+    async session(id: string, expectedSeq?: number) {
+      const s = registered().find(s => s.sessionId === id && eligible(s))
+      if (!s) return { total: null }
+      // 최종 스트림 알림 직후에는 하네스가 마지막 압축 프레임을 아직 쓰고 있을 수 있다.
+      for (const delay of [0, 80, 180]) {
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+        await readOne(s).catch(() => {})
+        if (expectedSeq === undefined || (cache.get(id)?.seq ?? -1) >= expectedSeq) break
+      }
+      const saved = cache.get(id)
+      return { total: store.of(id), last: saved?.last, time: saved?.time }
     },
     async report(now: number): Promise<UsageReport> {
       await refresh()

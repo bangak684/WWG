@@ -71,6 +71,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     case 'session/set_config_option':
       const option = configOptions().find((o) => o.id === p.configId)
       if (!option?.options.flatMap(o=>o.options ?? [o]).some((o) => o.value === p.value)) return send({ id: msg.id, error: { code: -32602, message: '모르는 모델' } })
+      if (p.value === 'agent-full-access' && process.argv[4] === 'reject-mode') return send({ id: msg.id, result: { configOptions: configOptions() } })
       option.currentValue = p.value
       return send({ id: msg.id, result: { configOptions: configOptions() } })
     case 'session/resume':
@@ -91,6 +92,24 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       return send({ id: msg.id, result: process.argv[3] === 'effort' ? { configOptions: configOptions() } : null })
     case 'session/prompt': {
       const said = p.prompt?.[0]?.text ?? ''
+      if (process.argv[3] === 'dsh-stream') {
+        // 하네스의 일시적 이벤트를 실제 WWG 플러그인에 넣고 표준 ACP 본문은 맨 끝에만 보낸다.
+        const { apply } = await import('../../../resources/dsh-meter/meter.mjs')
+        const agent = { session: { id: p.sessionId } }
+        let stream
+        apply({ on(name, handler) { if (name === 'agent/assistant-stream') stream = handler } })
+        let revision = 0
+        const frame = data => stream({ agent, frame: { attemptId: 'first', revision: ++revision, ...data } })
+        frame({ type: 'start', turn: 1, step: 1 })
+        frame({ type: 'chunk', time: 1000, chunk: { type: 'reasoning-delta', text: 'private-sample' } })
+        frame({ type: 'chunk', time: 1400, chunk: { type: 'tool-call-delta', argumentsDelta: 'private-input' } })
+        frame({ type: 'chunk', time: 1700, chunk: { type: 'text-delta', text: '답변' } })
+        frame({ type: 'chunk', time: 1701, chunk: { type: 'usage', usage: { inputTokens: 19, cacheReadTokens: 5, outputTokens: 10, reasoningTokens: 6 } } })
+        frame({ type: 'end', outcome: { kind: 'committed', seq: 8 } })
+        update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text('답변') })
+        update(p.sessionId, { sessionUpdate: 'usage_update', used: 4000, size: 128000 })
+        return send({ id: msg.id, result: { stopReason: 'end_turn' } })
+      }
       if (process.argv[3] === 'team') {
         let result
         if (said.includes('이 세션의 리드')) {
@@ -160,6 +179,13 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       })
       const ok = picked?.outcome?.outcome === 'selected' && picked.outcome.optionId === 'once'
       update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: ok ? 'completed' : 'failed', content: [{ type: 'content', content: text(ok ? `고름: ${picked.outcome.optionId}` : '거절됨') }] })
+      if (said === '연속 수정') {
+        const second = await ask('session/request_permission', {
+          sessionId: p.sessionId, toolCall: { toolCallId: 'c2', title: 'Edit b.txt', kind: 'edit', rawInput: { path: 'b.txt' } },
+          options: [{ optionId: 'once', kind: 'allow_once', name: '한 번' }, { optionId: 'no', kind: 'reject_once', name: '거절' }],
+        })
+        update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text('두 번째 선택 ' + second?.outcome?.optionId) })
+      }
       return send({ id: msg.id, result: { stopReason: 'end_turn' } })
     }
     default:

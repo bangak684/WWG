@@ -139,7 +139,7 @@ export class CliMaintenance {
       !trash && work.some(r => r.def.id === 'codex') ? 'Codex 본체에만 적용합니다. WWG의 ACP 어댑터 버전은 유지됩니다.' : '',
       !uninstall && work.some(r => r.installer?.kind === 'npm') ? 'npm은 최신 버전을 조회하고 필요할 때만 조회한 버전으로 고정해 설치합니다.' : '',
       !uninstall && work.find(r => r.installer?.kind === 'hermes')?.info.note,
-      dsh && !uninstall ? 'DeepSeek Harness 버전이 바뀌면 대용량 이미지 관련 로컬 수정이 덮어써질 수 있습니다.' : '',
+      dsh && !uninstall ? 'DeepSeek Harness 설치 파일을 직접 수정했다면 업데이트로 덮어써질 수 있습니다. WWG의 대용량 이미지 변환은 유지됩니다.' : '',
     ].filter(Boolean).join('\n\n')
     if (!await ask(prompt,trash ? '휴지통으로 이동' : uninstall ? 'Mac에서 제거' : '업데이트')) {
       for (const row of work) this.result(row,'canceled','취소했습니다.')

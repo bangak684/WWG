@@ -5,9 +5,15 @@ directories:
   output: release
 files:
   - out/**
+  - '!out/dsh-meter/**'
   - package.json
   # SDK의 JavaScript API만 사용하고 각 플랫폼용 Claude 실행 파일은 배포하지 않는다.
   - '!node_modules/@anthropic-ai/claude-agent-sdk-*/**'
+extraResources:
+  - from: out/dsh-meter/meter.mjs
+    to: dsh-meter/meter.mjs
+  - from: resources/dsh-meter/patch.json
+    to: dsh-meter/patch.json
 asarUnpack:
   # 이미지 축소용 네이티브 모듈과 libvips가 서로의 실제 파일을 찾을 수 있게 둔다.
   - node_modules/@img/sharp-*/**

@@ -23,7 +23,7 @@ function fakeQuery(params: { prompt: AsyncIterable<{ message: { content: unknown
     interrupt: vi.fn(async () => undefined),
     setModel: vi.fn(async () => {}),
     applyFlagSettings: vi.fn(async () => {}),
-    setPermissionMode: vi.fn(async () => undefined),
+    setPermissionMode: vi.fn(async (): Promise<{ mode: string } | undefined> => undefined),
     supportedModels: vi.fn(async () => [{ value: 'claude-opus-5-5', displayName: 'Opus 5.5', description: '', supportsAutoMode: true }]),
     getContextUsage: vi.fn(async () => context),
     rewindFiles: vi.fn(async (_id: string, _options?: { dryRun?: boolean }): Promise<Record<string, unknown>> => ({ canRewind: true, filesChanged: ['a.ts', 'b.ts'], insertions: 3, deletions: 1 })),
@@ -1116,7 +1116,6 @@ test('풀 액세스는 해당 Claude 대화의 확인 후에만 켜지고 해제
   await manager.setPermissionMode(view.key,'fullAccess')
   await manager.send(view.key,'첫 글')
   expect(runs[0].params.options).toMatchObject({permissionMode:'bypassPermissions',allowDangerouslySkipPermissions:true})
-  await expect(manager.setPermissionMode(view.key,'default')).rejects.toThrow('실행 중')
   runs[0].emit({...init,permissionMode:'bypassPermissions'})
   runs[0].emit({type:'result',subtype:'success',is_error:false,result:'완료'})
   runs[0].emit({type:'system',subtype:'session_state_changed',state:'idle'})
@@ -1130,6 +1129,79 @@ test('풀 액세스는 해당 Claude 대화의 확인 후에만 켜지고 해제
   await manager.send(view.key,'두 번째 글')
   expect(runs[2].params.options).toMatchObject({resume:'s1',permissionMode:'default'})
   expect(runs[2].params.options).not.toHaveProperty('allowDangerouslySkipPermissions')
+  await manager.closeAll()
+})
+
+test('Claude 승인 대기 중 풀 액세스는 현재 요청과 백그라운드 작업을 보존하고 다음 실행부터 적용한다', async () => {
+  const { manager, runs } = setup({ confirmAccess: async () => true })
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '작업')
+  const run = runs[0]
+  const answer = run.params.options.canUseTool('Edit', {}, { signal: new AbortController().signal, toolUseID: 'edit' })
+  await manager.setPermissionMode(view.key, 'fullAccess')
+  run.emit(init)
+  run.emit({ type: 'system', subtype: 'task_started', task_id: 't1', description: '빌드' })
+  await flush()
+  expect(view).toMatchObject({ state: 'requires_action', permissionMode: 'fullAccess', turnPermissionMode: 'default' })
+  expect(view.pending.map(p => p.id)).toEqual(['edit'])
+  expect(run.params.options).not.toHaveProperty('allowDangerouslySkipPermissions')
+  expect(run.setPermissionMode).not.toHaveBeenCalled()
+  manager.answer(view.key, 'edit', { kind: 'deny' })
+  expect(await answer).toMatchObject({ behavior: 'deny' })
+  turnEnd.forEach(run.emit)
+  await flush()
+  expect(run.close).not.toHaveBeenCalled()
+  run.emit({ type: 'system', subtype: 'task_notification', task_id: 't1', status: 'completed' })
+  await flush()
+  expect(run.close).toHaveBeenCalledOnce()
+  expect(view.turnPermissionMode).toBeUndefined()
+  await manager.send(view.key, '이어가기')
+  expect(runs[1].params.options).toMatchObject({ resume: 's1', permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true })
+  await manager.closeAll()
+})
+
+test('Claude 풀 액세스는 답변 도중 낮출 수 있고 다음 프로세스에는 우회 옵션이 남지 않는다', async () => {
+  const { manager, runs } = setup({ confirmAccess: async () => true })
+  const view = await manager.open(DIR, null)
+  await manager.setPermissionMode(view.key, 'fullAccess')
+  await manager.send(view.key, '작업')
+  runs[0].emit({ ...init, permissionMode: 'bypassPermissions' })
+  await flush()
+  await manager.setPermissionMode(view.key, 'default')
+  expect(runs[0].setPermissionMode).toHaveBeenCalledWith('default')
+  expect(view.permissionMode).toBe('default')
+  expect(runs[0].close).not.toHaveBeenCalled()
+  turnEnd.forEach(runs[0].emit)
+  await flush()
+  expect(runs[0].close).toHaveBeenCalledOnce()
+  await manager.send(view.key, '다음 글')
+  expect(runs[1].params.options).not.toHaveProperty('allowDangerouslySkipPermissions')
+  await manager.closeAll()
+})
+
+test('예약한 풀 액세스를 취소할 수 있고 Claude가 다른 모드를 반환하면 실제 모드를 표시한다', async () => {
+  const { manager, runs } = setup({ confirmAccess: async () => true })
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '작업')
+  runs[0].emit(init)
+  await flush()
+  await manager.setPermissionMode(view.key, 'fullAccess')
+  await manager.setPermissionMode(view.key, 'default')
+  expect(view.turnPermissionMode).toBeUndefined()
+  expect(runs[0].setPermissionMode).not.toHaveBeenCalled()
+  await manager.setPermissionMode(view.key, 'fullAccess')
+  runs[0].setPermissionMode.mockRejectedValueOnce(new Error('권한 변경 거부'))
+  await expect(manager.setPermissionMode(view.key, 'auto')).rejects.toThrow('권한 변경 거부')
+  expect(view.permissionMode).toBe('default')
+  expect(view.turnPermissionMode).toBeUndefined()
+  runs[0].setPermissionMode.mockResolvedValueOnce({ mode: 'plan' })
+  await expect(manager.setPermissionMode(view.key, 'auto')).rejects.toThrow('다른 모드')
+  expect(view.permissionMode).toBe('plan')
+  runs[0].emit({ type: 'system', subtype: 'status', status: null, permissionMode: 'acceptEdits' })
+  turnEnd.forEach(runs[0].emit)
+  await flush()
+  expect(view.permissionMode).toBe('acceptEdits')
+  expect(runs[0].close).not.toHaveBeenCalled()
   await manager.closeAll()
 })
 

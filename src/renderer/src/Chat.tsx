@@ -1,7 +1,7 @@
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type ComponentProps } from 'react'
 import Markdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { IMAGE_LIMIT } from '../../shared/attachments'
+import { DSH_INLINE_BYTES, IMAGE_LIMIT } from '../../shared/attachments'
 import { FILE_LIMIT, chatAgent, STATUSES, type Job } from '../../shared/desk'
 import { remoteMessage, type RemoteActions } from './remoteSessions'
 import { chatTranscript } from './deskHelpers'
@@ -30,7 +30,7 @@ import { Copy } from './Copy'
 import { cliModelLabel } from './cli'
 import { CliPicker, type PickerProps } from './CliPicker'
 import { EffortSelect } from './EffortSelect'
-import { PermissionSelect } from './PermissionSelect'
+import { PermissionSelect, permissionLocked, permissionTiming } from './PermissionSelect'
 import { Outline, Quoted, SelectionMenu } from './ConversationTools'
 import { questionWindow, quoteText, readQuotes, writeQuotes, type QuestionRow } from './conversation'
 import { FindBar } from './Find'
@@ -729,6 +729,7 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
   const buttonLabel = hasEffort ? cliModelLabel(cli, view.model, choices.models) : fullLabel
   // 계획 모드와 패스트 모드. 모델·CLI가 지원할 때만 입력창에 토글로 보인다
   const plan = view.permissionMode === 'plan'
+  const modeTiming = !remote && !image && permissionTiming(view)
   const canPlan = !remote && !image && (view.agent === CLAUDE || view.planMode === true)
   const canFast = !remote && !image && view.agent === CLAUDE && findModel(choices.models, view.model)?.supportsFastMode === true
   const togglePlan = () => {
@@ -819,6 +820,7 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
     >
       {error ? <NoticeBar item={{ kind: 'error', text: error }} onClose={() => setError(null)} /> : notice}
       {(!remote || (image && view.turnUsage)) && view.turnId && <TurnMeter key={view.turnId} id={view.turnId} view={view} />}
+      {modeTiming && <p className="hint" role="status">{modeTiming}</p>}
       {canQueue && <FollowupQueue view={view} locked={!!(text || images.length || reading || sending)} onError={setError}
         onEdit={(value, level) => {
           const previous = current()
@@ -854,6 +856,8 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
         </ul>
       )}
       {images.length > 0 && view.imageInput === false && <p className="hint" role="status">전송하면 이 CLI에 첨부 파일의 임시 경로를 전달합니다.</p>}
+      {view.agent === 'deepseek' && view.imageInput !== false && images.some(img => img.size > DSH_INLINE_BYTES) &&
+        <p className="hint" role="status">DeepSeek에는 2MB를 넘는 이미지의 첫 프레임을 압축해 보냅니다. 원본은 유지됩니다.</p>}
       <Quoted quotes={quotes} remove={sending ? undefined : i => setText(writeQuotes(quotes.filter((_, j) => j !== i), body))} />
       {mention && mentionList.length > 0 && (
         <ul className="skill-mentions" role="listbox" aria-label="스킬 멘션">
@@ -989,7 +993,7 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
               type="button"
               className={'button composer-toggle' + (plan ? ' is-on' : '')}
               aria-pressed={plan}
-              disabled={sending || reading || active || !!view.teamId || !!view.outbox}
+              disabled={sending || reading || permissionLocked(view)}
               title={plan ? '계획 모드 끄기 (파일을 수정하지 않고 계획만 세웁니다)' : '계획 모드: 파일을 수정하지 않고 계획만 세웁니다'}
               onClick={togglePlan}
             >

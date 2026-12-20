@@ -15,6 +15,7 @@ import { outputPictures, toolPicturePath, toolPictures } from '../shared/toolPic
 import { resourceLink } from '../shared/links'
 import { isEffort, isMode } from './validate'
 import { AcpPermissions } from './acp-modes'
+import { dshOverlay, dshStream } from './dsh-stream'
 import type { PermissionModeChoice } from '../shared/types'
 
 // ACP(Agent Client Protocol) 에이전트를 Claude SDK와 같은 모양으로 보이게 한다.
@@ -342,7 +343,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
     deleteSession: async (sessionId) => index.remove(def.id, sessionId),
     // 기록 파일을 직접 읽지 않는다. 세션을 열면 에이전트가 session/load로 기록을 다시 보내 준다
     getSessionMessages: async () => [],
-    query({ prompt, options, acpEffort, acpMode, delegated: child, compact, onContext, onUsage, initialPrompt, ephemeral, reviewOnly }) {
+    query({ prompt, options, acpEffort, acpMode, delegated: child, compact, onContext, onUsage, onMeter, initialPrompt, ephemeral, reviewOnly }) {
       const cwd = options.cwd ?? process.cwd()
       const out = createQueue<SDKMessage>()
       const aborter = new AbortController()
@@ -367,6 +368,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
       const tr = createTranslator((m) => out.push(m), () => live, onContext, onUsage)
       let lastMode = ''
       let settingMode = false
+      let modeUnconfirmed = false
       const modeState = () => ({
         permissionMode: permissions.current, permissionChoices: permissions.choices, planMode: permissions.plan,
       })
@@ -381,7 +383,13 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
 
       const env = acpEnv(def, options.env as NodeJS.ProcessEnv, compact?.().maxTokens)
       const prepared = launch?.(def, env)
-      const proc = spawn(def.command, prepared?.args ?? def.args, { cwd, env: prepared?.env ?? env, stdio: ['pipe', 'pipe', 'pipe'] })
+      const args = prepared?.args ?? def.args
+      const overlay = onMeter && !ephemeral && options.persistSession !== false && dshOverlay(def)
+      let meter: ReturnType<typeof dshStream> | undefined
+      // 연결 중에 한 번만 사전을 불러온다. 불러오지 못하면 기존 화면 계측을 유지한다.
+      const codexModule = onMeter && def.id === 'codex' ? import('./codex-stream').catch(() => null) : null
+      let codex: ReturnType<typeof import('./codex-stream').codexStream> | undefined
+      const proc = spawn(def.command, overlay ? [...args, '--patch', overlay] : args, { cwd, env: prepared?.env ?? env, stdio: ['pipe', 'pipe', 'pipe'] })
       proc.stdin.on('error', () => {}) // 죽은 프로세스에 쓰다 난 오류는 exit에서 다룬다
       proc.stderr.on('data', (d) => {
         stderr = (stderr + String(d)).slice(-2000)
@@ -390,7 +398,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
       const write = (msg: Json) => {
         if (!dead && !closed) proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
       }
-      const request = (method: string, params: Json) =>
+      const request = (method: string, params: Json, liveModeChange = false) =>
         new Promise<unknown>((resolve, reject) => {
           if (dead || closed || finished) return reject(dead ?? new Error('닫힘'))
           const id = nextId++
@@ -401,6 +409,8 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
               waiting.delete(id)
               const err = new Error(`${def.name} 응답 시간 초과 (${method})`)
               reject(err)
+              // 대화 중 권한 변경은 SessionManager가 결과와 승인 응답을 받은 뒤 연결을 교체한다.
+              if (liveModeChange) return
               // 설정 적용 여부가 불명확해진 프로세스에 새 글을 보내지 않는다.
               die(err)
               proc.kill()
@@ -446,16 +456,18 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
         // 검토자는 ACP가 명시적으로 읽기/검색으로 알린 요청만 사용자에게 전달한다.
         if (reviewOnly && call.kind !== 'read' && call.kind !== 'search') return { outcome: 'cancelled' }
         const activeGate = delegated ? gate : permissions.gate
-        if (live && activeGate && !reviewOnly && !settingMode && call.kind !== 'ask' && !Array.isArray(input.questions)) {
+        if (live && activeGate && !reviewOnly && !settingMode && !modeUnconfirmed && call.kind !== 'ask' && !Array.isArray(input.questions)) {
           const verdict = await activeGate({ call, cwd, signal: aborter.signal }).catch((err: unknown) => ({ decision: 'ask' as const, note: `자동 판단 실패: ${err instanceof Error ? err.message : String(err)}` }))
           // 고를 선택지가 없으면(예: '이번 한 번'이 없음) 넓히지 않고 사용자에게 묻는다
-          const optionId = verdict.decision === 'ask' ? undefined : pickOption(params.options, verdict.decision === 'allow')
-          recordApproval({ agent: def.id, sessionId, dir: cwd, tool: `${tool.name} ${String(call.title ?? '')}`.trim(), decision: optionId === undefined ? 'ask' : verdict.decision, by: 'by' in verdict ? verdict.by : 'rule', note: verdict.note })
+          const stale = settingMode || modeUnconfirmed || (!delegated && activeGate !== permissions.gate)
+          const optionId = stale || verdict.decision === 'ask' ? undefined : pickOption(params.options, verdict.decision === 'allow')
+          const note = stale ? '검토 중 권한 설정이 변경되어 직접 확인이 필요합니다.' : verdict.note
+          recordApproval({ agent: def.id, sessionId, dir: cwd, tool: `${tool.name} ${String(call.title ?? '')}`.trim(), decision: optionId === undefined ? 'ask' : verdict.decision, by: 'by' in verdict ? verdict.by : 'rule', note })
           if (optionId !== undefined) {
             tr.note(id, verdict.note)
             return { outcome: 'selected', optionId }
           }
-          input = { ...input, 'WWG 검토': verdict.note }
+          input = { ...input, 'WWG 검토': note }
         }
         const answer = options.canUseTool ? await options.canUseTool(tool.name, input, { signal: aborter.signal, toolUseID: id } as never) : { behavior: 'deny' }
         const optionId = pickOption(params.options, answer?.behavior === 'allow')
@@ -479,7 +491,9 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
           return
         }
         const params = isObj(msg.params) ? msg.params : {}
-        if (msg.method === 'session/update') {
+        if (msg.method === '_wwg/tokens') {
+          if (live && !closed && !dead) meter?.update(params)
+        } else if (msg.method === 'session/update') {
           if (sessionId && typeof params.sessionId === 'string' && params.sessionId !== sessionId) return
           try {
             if (isObj(params.update) && params.update.sessionUpdate === 'config_option_update' && Array.isArray(params.update.configOptions)) {
@@ -490,10 +504,19 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
               modeChanged()
             }
             tr.update(params.update)
+            if (codex && live && !closed && !dead && isObj(params.update)) {
+              const u = params.update
+              if (u.sessionUpdate === 'agent_message_chunk') codex.answer(textOf(u.content))
+              else if (u.sessionUpdate === 'agent_thought_chunk') codex.pause('reasoning')
+              else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
+                codex.pause(u.status === 'completed' || u.status === 'failed' ? 'waiting' : 'tool')
+              }
+            }
           } catch (err) {
             console.error('WWG: ACP 알림 처리 실패', err)
           }
         } else if (msg.id !== undefined && msg.method === 'session/request_permission') {
+          codex?.pause('tool')
           const id = msg.id
           void decide(params).then(
             (outcome) => write({ id, result: { outcome } }),
@@ -518,7 +541,11 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
         if (settingMode) throw new Error('권한 모드를 변경하고 있습니다.')
         settingMode = true
         try {
-          await permissions.set(value, (method, params) => request(method, { sessionId, ...params }))
+          await permissions.set(value, (method, params) => request(method, { sessionId, ...params }, live), modeUnconfirmed)
+          modeUnconfirmed = false
+        } catch (error) {
+          modeUnconfirmed = true
+          throw error
         } finally {
           settingMode = false
           modeChanged()
@@ -606,7 +633,17 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
             intro = '' // 한 번만 붙인다. 실패해도 에이전트가 이미 받았을 수 있다
             const payload = [...(sent ? [{ type: 'text', text: sent }] : []), ...pictures]
             tr.resetUsage()
-            const response = await request('session/prompt', { sessionId, prompt: payload })
+            if (onMeter && def.id === 'deepseek') meter = dshStream(sessionId, onMeter)
+            if (onMeter && codexModule) codex = (await codexModule)?.codexStream(sessionId, onMeter)
+            let response: unknown
+            try {
+              response = await request('session/prompt', { sessionId, prompt: payload })
+            } finally {
+              meter?.finish()
+              meter = undefined
+              codex?.finish(isObj(response) && response.stopReason !== 'cancelled' ? promptTokens(response.usage) : null)
+              codex = undefined
+            }
             lastTurn = Date.now()
             if (isObj(response) && response.stopReason === 'cancelled') {
               tr.flush()

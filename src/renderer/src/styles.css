@@ -2068,6 +2068,12 @@ kbd {
 .subagents { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .subagent-row { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 5px; border-radius: var(--radius-m); min-width: 0; }
 .subagent-row:hover { background: var(--hover); }
+.subagents .subagent-row { flex-wrap: wrap; row-gap: 2px; }
+.subagent-tokens {
+  display: flex; flex: 0 0 100%; flex-wrap: wrap; gap: 1px 8px; min-width: 0; padding-left: 14px;
+  color: var(--muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; text-align: left;
+}
+.subagent-tokens strong { color: var(--ink); font-weight: 600; }
 .subagent-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-s); }
 .subagent-agent { flex: none; max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-xs); }
 .subagent-state { flex: none; color: var(--muted); font-size: var(--text-xs); }
@@ -2093,6 +2099,7 @@ kbd {
 .subagent-panel-body .mini-thread { display: flex; flex-direction: column; gap: 14px; }
 .subagent-panel-body .mini-thread .prose { font-size: 12.5px; }
 .subagent-panel-foot { flex: none; padding: 8px 10px 10px; border-top: 1px solid var(--line); background: var(--surface); }
+.subagent-panel-foot .live-output { font-size: var(--text-xs); gap: 2px 8px; }
 .subagent-panel-foot form { display: flex; flex-direction: column; gap: 6px; }
 .subagent-panel-foot textarea { width: 100%; min-height: 34px; max-height: 120px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--raised); color: var(--ink); font: 12.5px/1.45 var(--sans); resize: vertical; }
 .subagent-panel-actions { display: flex; justify-content: flex-end; gap: 6px; }

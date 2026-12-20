@@ -6,6 +6,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { EffortLevel, Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { findModel } from '../shared/models'
 import type { ImageInput } from '../shared/attachments'
+import { dshImages, needsDshCopy } from './image-format'
 import { acpDraft, draftsFromSuggestions, matchesAcp, ruleLabel, ruleString, type RuleDraft } from '../shared/allowRules'
 import { contextReading, EMPTY_CONTEXT, type ContextSample } from '../shared/context-window'
 import { compactNote, compactReason, idleLong, type CompactReason, type CompactSettings } from '../shared/compaction'
@@ -22,7 +23,7 @@ import { discardUndone, linked, pointFor, remember, type Book, type TurnRef, typ
 import type { Stage } from '../shared/desk'
 import { working } from './awake'
 import { applyTaskMessage } from '../shared/tasks'
-import type { TurnTokens } from '../shared/turn-tokens'
+import type { MeterListener, MeterReading, TurnTokens } from '../shared/turn-tokens'
 import { usageOfResult, usageDelta, type Usage } from '../shared/usage'
 import { LOGIN_PROVIDER } from '../shared/providers'
 import { CLAUDE, type EffortChoice, type Entry, type EntryOp, type GitInfo, type ModelChoice, type OpenOptions, type PermissionModeChoice, type RequestAnswer, type SessionMeta, type SessionView, type WorktreeRef, type WwgEvent } from '../shared/types'
@@ -34,7 +35,7 @@ import type { ProviderStore } from './providers'
 import type { UsageStore } from './usage'
 import { late } from './limits'
 import { createQueue } from './queue'
-import { isEffort } from './validate'
+import { isEffort, isMode } from './validate'
 import { isExpired, type Archived } from '../shared/archive'
 import type { ArchiveStore } from './archive'
 import type { WorktreeRecord } from './worktrees'
@@ -47,7 +48,7 @@ export type AgentRun = AsyncIterable<SDKMessage> & Pick<Query, 'interrupt' | 'su
   setAcpMode?(mode: PermissionModeChoice): Promise<void>
 }
 export type Sdk = {
-  query: (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options; acpMode?: PermissionModeChoice; acpEffort?: string; onContext?: (usage: ContextSample) => void; onUsage?: (sample: TurnTokens, interim?: boolean) => void; delegated?: boolean; compact?: () => CompactSettings; initialPrompt?: string; ephemeral?: boolean; reviewOnly?: boolean }) => AgentRun
+  query: (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options; acpMode?: PermissionModeChoice; acpEffort?: string; onContext?: (usage: ContextSample) => void; onUsage?: (sample: TurnTokens, interim?: boolean) => void; onMeter?: MeterListener; delegated?: boolean; compact?: () => CompactSettings; initialPrompt?: string; ephemeral?: boolean; reviewOnly?: boolean }) => AgentRun
   listSessions: (options: { dir: string; limit: number; includeWorktrees: boolean }) => Promise<Array<{ sessionId: string; summary?: string; firstPrompt?: string; subagent?: boolean; lastModified: number }>>
   getSessionMessages: (sessionId: string, options: { dir: string }) => Promise<RawMessage[]>
   forkSession?: (sessionId: string, options: { dir: string; upToMessageId: string; title: string }) => Promise<{ sessionId: string }> // Claude만
@@ -85,6 +86,7 @@ export const NO_CHECKPOINT = '이 글에는 파일 체크포인트가 없어 되
 const noCheckpoint = (reason?: string) => (reason ? `${NO_CHECKPOINT} (${reason})` : NO_CHECKPOINT)
 export const NOT_SAVED_YET = '아직 기록에 없는 글입니다. 차례가 끝난 뒤 다시 시도하세요.'
 export const SESSION_BUSY = '실행 중인 세션입니다. 먼저 중단하거나 끝나기를 기다리세요.'
+const MODE_UNCONFIRMED = '권한 변경을 확인하지 못했습니다. 권한을 다시 선택하거나 현재 작업이 끝난 뒤 전송하세요.'
 export const REVOKE_PARTIAL = '규칙은 지웠지만 실행 중인 세션 일부에는 아직 남아 있습니다. 그 세션을 중단하고 다시 보내면 사라집니다.'
 
 export function isRecentExternal(lastModified: number, now: number): boolean {
@@ -105,7 +107,23 @@ type Patch = Partial<Omit<SessionView, 'key' | 'entries'>>
 // replaying: ACP 에이전트는 이어 할 때 session/load로 지난 대화를 처음부터 다시 보낸다. 이미 화면에 있는 대화면 init이 올 때까지 버린다
 // fresh: 이어 하기가 아니라 새로 시작한 실행. 사용량의 첫 누적값을 그대로 세도 되는지 가른다
 // owed: 보냈지만 아직 결과가 오지 않은 글의 수
-type Run = { query: AgentRun; queue: ReturnType<typeof createQueue<SDKUserMessage>>; pending: PendingRequests; replaying: boolean; history?: EntryOp[]; fresh: boolean; owed: number; acpBase?: Usage; initialModel?: Promise<string | null>; onInit?: (model: string | null) => void; initialPrompt?: string; turnDone?: boolean }
+type Run = {
+  query: AgentRun
+  queue: ReturnType<typeof createQueue<SDKUserMessage>>
+  pending: PendingRequests
+  replaying: boolean
+  history?: EntryOp[]
+  fresh: boolean
+  owed: number
+  acpBase?: Usage
+  initialModel?: Promise<string | null>
+  onInit?: (model: string | null) => void
+  initialPrompt?: string
+  turnDone?: boolean
+  dshSeq?: number
+  bypassEnabled?: boolean // 이 Claude 프로세스가 풀 액세스를 허용하는 시작 옵션으로 열렸는가
+  resetPermissions?: boolean // ACP가 모드 변경을 확인하지 않아 다음 전송 전에 다시 연결해야 한다
+}
 type Session = {
   outbox: Followups
   branch?: Branch
@@ -121,7 +139,6 @@ type Session = {
   errored: boolean
   started: boolean // 이번 앱 실행에서 SDK를 띄운 적이 있는가
   startMode: PermissionModeChoice | null
-  changingMode?: boolean
   startModel: string | null // 프로세스가 없을 때 고른 모델. 다음에 띄울 때 그 모델로 시작한다
   models: ModelChoice[]
   startEffort: string | null
@@ -160,8 +177,8 @@ type Deps = {
   providers?: Pick<ProviderStore, 'forSession' | 'remember' | 'has' | 'kind' | 'env' | 'redact'> // 없으면 모든 Claude 세션이 셸 환경 그대로 뜬다
   worktrees?: { list: (workspace: string) => WorktreeRecord[]; create: (workspace: string) => Promise<WorktreeRecord> }
   // Claude 세션에 붙이는 하위 에이전트 도구. ask는 이 세션의 권한 카드로 묻는다
-  subagents?: (ctx: { dir: string; env: Record<string, string>; ask: PendingRequests['ask']; sessionId?: (def: { id: string }, sessionId: string) => void; sessionDone?: (def: { id: string }, sessionId: string, error?: string) => void }) => Pick<LibraryOptions, 'append' | 'mcpServers'>
-  dshMeter?: (id: string) => Promise<{total: Usage | null; last?: Usage}>
+  subagents?: (ctx: { dir: string; env: Record<string, string>; ask: PendingRequests['ask']; onMeter?: MeterListener; sessionId?: (def: { id: string }, sessionId: string) => void; sessionDone?: (def: { id: string }, sessionId: string, error?: string) => void }) => Pick<LibraryOptions, 'append' | 'mcpServers'>
+  dshMeter?: (id: string, seq?: number) => Promise<{total: Usage | null; last?: Usage; time?: number}>
   usage?: Pick<UsageStore, 'record' | 'of'> // 없으면 세션 요약에만 보이고 합계는 쌓지 않는다
   compact?: () => CompactSettings // 자동 압축 설정. 없으면 압축하지 않는다
   archive?: ArchiveStore // 보관한 세션. 없으면 보관할 수 없다
@@ -238,12 +255,14 @@ export class SessionManager {
   private refreshSubagents(parentKey: string): void {
     const parent = this.sessions.get(parentKey)
     if (!parent) return
-    const runs: SubagentRun[] = []
+    const runs = (parent.view.subagents ?? []).filter(r => r.key.startsWith('tool:'))
     for (const key of this.children.get(parentKey) ?? []) {
       const c = this.sessions.get(key)
       if (!c) continue
       const active = c.view.state === 'running' || c.view.state === 'requires_action'
-      runs.push({ key, sessionId: c.view.sessionId, title: c.view.title, agent: c.view.agent, state: c.view.state, startedAt: c.startedAt, ...(!active && { endedAt: c.endedAt }) })
+      runs.push({ key, sessionId: c.view.sessionId, title: c.view.title, agent: c.view.agent, state: c.view.state, startedAt: c.startedAt,
+        ...(c.view.turnLive && { turnLive: c.view.turnLive }),
+        ...(c.view.turnUsage && { turnUsage: c.view.turnUsage, turnUsageInterim: c.view.turnUsageInterim }), ...(!active && { endedAt: c.endedAt }) })
     }
     const current = JSON.stringify(parent.view.subagents ?? [])
     if (current !== JSON.stringify(runs)) this.patch(parent, { subagents: runs.length ? runs : undefined })
@@ -372,7 +391,7 @@ export class SessionManager {
 
   teamView(key: string) {
     const s = this.get(key)
-    if (s.changingMode) throw new Error(SESSION_BUSY)
+    if (s.view.changingMode) throw new Error(SESSION_BUSY)
     if (this.isRestoring(s.view.dir) || this.isActive(key) || s.view.pending.length || s.run?.owed || s.view.tasks.some(t => t.status === 'running')) throw new Error(SESSION_BUSY)
     if (this.needsConfirm(key)) throw new Error('다른 곳에서 실행 중일 수 있습니다. 상태를 확인하고 메인 대화에서 이어서 작업하세요.')
     this.checkAgent(s.view.agent, s.view.model)
@@ -403,6 +422,7 @@ export class SessionManager {
   async send(key: string, text: string, images: ImageInput[] = [], auto = false,
     team?: { id: string; stage: Stage; instructions: string }, effort?: string | null): Promise<void> {
     const s = this.get(key)
+    if (s.run?.resetPermissions) throw new Error(MODE_UNCONFIRMED)
     this.checkAgent(s.view.agent, s.view.model)
     if (!team && !auto && s.view.agent !== CLAUDE && !s.view.teamId && (text.trim() || images.length)) {
       if (this.isRestoring(s.view.dir)) throw new Error('파일 복원을 마친 뒤 보내세요.')
@@ -442,6 +462,7 @@ export class SessionManager {
       return action === 'edit' ? { text: item.text, effort: item.effort } : null
     }
     if (q.delivering || q.interrupting) throw new Error('다음 메시지 전송을 준비하고 있습니다.')
+    if (s.run?.resetPermissions && (action === 'resume' || action === 'now')) throw new Error(MODE_UNCONFIRMED)
     if (action === 'pause') q.stop('자동 전송을 잠시 멈췄습니다.')
     else if (action === 'resume') q.paused = undefined
     else if (action === 'now') {
@@ -471,7 +492,7 @@ export class SessionManager {
   private advance(s: Session) {
     const q = s.outbox
     const next = q.items[0]
-    if (!next || q.paused || q.delivering || s.run?.owed || s.saving || s.preparing || s.view.teamId ||
+    if (!next || q.paused || q.delivering || s.view.changingMode || s.run?.resetPermissions || s.run?.owed || s.saving || s.preparing || s.view.teamId ||
         s.view.pending.length || s.sdkState === 'requires_action' || s.sdkState === 'running' || this.isRestoring(s.view.dir)) return
     q.interrupting = undefined
     q.delivering = next.id
@@ -501,7 +522,7 @@ export class SessionManager {
 
   private async sendNow(s: Session, text: string, images: ImageInput[], auto: boolean,
     team?: { id: string; stage: Stage; instructions: string }) {
-    if (s.changingMode) throw new Error('권한 모드 변경이 끝난 뒤 보내세요.')
+    if (s.view.changingMode) throw new Error('권한 모드 변경이 끝난 뒤 보내세요.')
     const key = s.view.key
     this.checkAgent(s.view.agent, s.view.model)
     if (this.isRestoring(s.view.dir)) throw new Error('파일 복원을 마친 뒤 보내세요.')
@@ -509,6 +530,7 @@ export class SessionManager {
     if (s.view.teamId !== team?.id) throw new Error('자동 협업이 끝난 후 대화를 이어 가세요.')
     if (!text.trim() && !images.length && !team) return
     let filePrompt: string | undefined
+    let outgoing = images
     if (images.length && s.view.agent !== CLAUDE) {
       // 아직 연결 중이거나 쉬고 있던 CLI라면 이번 프로세스의 초기화가 끝나야 지원 여부를 안다.
       const target = s.run ?? this.start(s)
@@ -526,9 +548,26 @@ export class SessionManager {
         s.attachments ??= []
         s.attachments.push(staged.discard)
         filePrompt = [text.trimEnd(), ...staged.paths.map(path => '첨부 이미지 파일 ' + path)].filter(Boolean).join('\n\n')
+      } else if (s.view.agent === 'deepseek' && images.some(needsDshCopy)) {
+        if (s.preparing || s.saving || s.view.changingMode) throw new Error(SESSION_BUSY)
+        const gate = s.preparing = { canceled: false }
+        this.sync(s)
+        try {
+          outgoing = await dshImages(images)
+          if (changed()) throw new Error(retry)
+          if (gate.canceled) throw new Error('이미지 전송을 중단했습니다.')
+        } catch (err) {
+          s.preparing = undefined
+          if (this.sessions.get(key) === s) {
+            this.sync(s)
+            this.advance(s)
+          }
+          throw err
+        }
+        s.preparing = undefined
       }
     }
-    if (this.isRestoring(s.view.dir) || s.changingMode || s.preparing || s.saving || s.view.teamId !== team?.id) throw new Error(SESSION_BUSY)
+    if (this.isRestoring(s.view.dir) || s.view.changingMode || s.preparing || s.saving || s.view.teamId !== team?.id) throw new Error(SESSION_BUSY)
     if (s.outbox.delivering && s.outbox.paused) throw new Error('메시지 전송을 중단했습니다.')
     s.autoClose = auto || !!(team && s.view.subagent && ['review', 'check', 'test'].includes(team.stage))
     // 기록에 같은 uuid로 남아서 되돌리기와 갈라내기가 이 글을 가리킬 수 있다
@@ -555,11 +594,12 @@ export class SessionManager {
     const body = mention ? `${text}\n\n${mention}` : text
     const sent = team ? withLibrary(team.instructions.replaceAll('<wwg-library>', '〈wwg-library〉').replaceAll('</wwg-library>', '〈/wwg-library〉'), body) : body
     const content = filePrompt ?? (images.length
-      ? [...images.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mediaType as 'image/png', data: i.data } })), ...(text.trim() ? [{ type: 'text' as const, text }] : [])]
+      ? [...outgoing.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mediaType as 'image/png', data: i.data } })), ...(text.trim() ? [{ type: 'text' as const, text }] : [])]
       : sent)
     s.errored = false
     s.sdkState = 'running'
-    this.sync(s, { turnId: uuid, turnUsage: null, turnUsageInterim: false, turnStartedAt: (this.deps.now ?? Date.now)() })
+    run.dshSeq = undefined
+    this.sync(s, { turnId: uuid, turnLive: undefined, turnUsage: null, turnUsageInterim: false, turnStartedAt: (this.deps.now ?? Date.now)() })
     if (this.deps.turns && s.view.agent !== CLAUDE) {
       this.markConcurrent(s)
       if (!auto && !s.view.subagent && (!team || team.stage === 'plan')) {
@@ -879,7 +919,7 @@ export class SessionManager {
   async setModel(key: string, model: string): Promise<void> {
     const s = this.get(key)
     this.checkAgent(s.view.agent, model)
-    if (s.outbox.items.length || s.preparing || s.saving) throw new Error(SESSION_BUSY)
+    if (s.view.changingMode || s.outbox.items.length || s.preparing || s.saving) throw new Error(SESSION_BUSY)
     if (s.view.teamId && (!s.view.subagent || s.view.entries.length)) throw new Error(SESSION_BUSY)
     const run = s.run
     let next = model || null
@@ -911,7 +951,7 @@ export class SessionManager {
     const { run, view: { agent, provider } } = s
     this.checkAgent(agent)
     if (run?.initialModel) await late(run.initialModel)
-    if ((agent !== CLAUDE && run?.owed) || s.preparing || s.saving || (s.outbox.items.length && !s.outbox.delivering)) throw new Error('답변 중에는 추가 메시지에서 추론 강도를 선택하세요.')
+    if (s.view.changingMode || (agent !== CLAUDE && run?.owed) || s.preparing || s.saving || (s.outbox.items.length && !s.outbox.delivering)) throw new Error('답변 중에는 추가 메시지에서 추론 강도를 선택하세요.')
     if (agent === CLAUDE && effort !== null && !s.models.length) await this.models(key)
     if (s.run !== run || s.view.agent !== agent || s.view.provider !== provider) throw new Error('CLI가 종료되었습니다.')
     if (effort !== null && !s.view.effortChoices.some((c) => c.value === effort)) throw new Error('잘못된 요청')
@@ -934,7 +974,7 @@ export class SessionManager {
     const s = this.get(key)
     this.checkAgent(agent)
     if (s.view.agent === agent) return
-    if (s.changingMode) throw new Error(SESSION_BUSY)
+    if (s.view.changingMode) throw new Error(SESSION_BUSY)
     this.sdkOf(agent)
     if (s.view.teamId || s.outbox.items.length || s.preparing || s.saving || !key.startsWith('new:') || s.view.entries.length > 0 || s.view.state === 'running' || s.view.state === 'requires_action') throw new Error('대화를 시작한 세션은 다른 CLI로 바꿀 수 없습니다. 새 세션에서 골라 주세요.')
     this.park(s)
@@ -949,19 +989,23 @@ export class SessionManager {
     if (agent !== CLAUDE) this.start(s)
   }
 
+  // 대기열은 아직 CLI에 보내지 않은 글이다. 실행 중인 요청과 승인·백그라운드 작업만 기다린다.
+  private hasWork(s: Session) {
+    return !!s.run?.owed || s.sdkState === 'running' || s.sdkState === 'requires_action' ||
+      !!s.view.pending.length || s.view.tasks.some(t => t.status === 'running')
+  }
+
   async setPermissionMode(key: string, mode: PermissionModeChoice): Promise<void> {
     const s = this.get(key)
     if (s.reviewOnly || s.ephemeral) throw new Error('독립 검토 중에는 권한 모드를 바꿀 수 없습니다.')
-    if (s.changingMode || s.view.teamId || s.outbox.items.length || s.preparing || s.saving) throw new Error(SESSION_BUSY)
+    if (s.view.changingMode) throw new Error('이미 권한 모드를 변경하고 있습니다.')
+    if (s.view.teamId) throw new Error('자동 협업이 끝나면 권한을 변경할 수 있습니다.')
+    if (s.outbox.delivering || s.preparing || s.saving || this.isRestoring(s.view.dir)) throw new Error('메시지 또는 파일을 처리 중입니다. 잠시 뒤 다시 선택하세요.')
     const claude = s.view.agent === CLAUDE
     const elevated = mode === 'fullAccess' || mode === 'allowAll'
-    const wasElevated = s.startMode === 'fullAccess' || s.startMode === 'allowAll' || s.view.permissionMode === 'fullAccess'
-    const mustIdle = !claude || elevated || wasElevated
-    const busy = () => this.isActive(key) || s.run?.owed || s.view.pending.length || s.view.tasks.some(t => t.status === 'running')
-    if (mustIdle && busy()) throw new Error(SESSION_BUSY)
-    s.changingMode = true
+    const run = s.run
+    this.patch(s, { changingMode: true })
     try {
-      const run = s.run
       if (run?.initialModel) await late(run.initialModel)
       if (this.sessions.get(key) !== s || s.run !== run) throw new Error(SESSION_BUSY)
       if (claude) {
@@ -969,40 +1013,71 @@ export class SessionManager {
       } else if (!s.view.permissionChoices?.includes(mode)) {
         throw new Error('권한 모드는 그 에이전트의 설정에서 바꿉니다. 현재 연결에서 지원하지 않는 모드입니다.')
       }
-      if (s.view.permissionMode === mode && s.startMode === mode) return
+      if (s.view.permissionMode === mode && s.startMode === mode && !run?.resetPermissions) return
+      const codex = s.view.agent === 'codex' || s.view.permissionChoices?.includes('readOnly')
       if (elevated) {
         const label = mode === 'fullAccess' ? '풀 액세스' : '모두 승인'
         const scope = mode === 'fullAccess'
           ? '작업 폴더 밖의 파일 읽기·수정·삭제, 명령 실행과 네트워크 접근이 매번 묻지 않고 진행될 수 있습니다.'
           : 'WWG에 전달되는 도구 요청을 삭제·배포 등 위험한 작업까지 한 번씩 자동 승인합니다. CLI 자체의 접근 제한은 유지됩니다.'
+        const timing = this.hasWork(s) && (codex || (claude && !run?.bypassEnabled))
+          ? '현재 작업이 끝난 뒤 다음 요청부터 적용됩니다.' : '이후의 도구 요청부터 적용됩니다.'
         const yes = await this.deps.confirmAccess?.(['이 대화에서 ' + label + '을 켤까요?', s.view.agent + ' · ' + s.view.dir,
-          scope, '현재 대화에만 적용됩니다. 작업이 끝나면 권한 메뉴에서 낮출 수 있습니다.'].join('\n\n'), label + ' 켜기')
+          scope, timing + ' 이미 표시된 요청은 직접 응답하세요. 같은 메뉴에서 언제든 권한을 낮출 수 있습니다.'].join('\n\n'), label + ' 켜기')
         if (!yes) return
       }
-      if (this.sessions.get(key) !== s || s.run !== run || (mustIdle && busy())) throw new Error(SESSION_BUSY)
-      if (claude) {
-        // bypassPermissions는 시작 옵션이 필요하다. 진입·해제 시 쉬고 있는 프로세스만 교체한다.
-        if (elevated || wasElevated) this.park(s)
-        else if (run && mode !== 'autoApprove' && mode !== 'readOnly') await run.query.setPermissionMode(mode)
+      if (this.sessions.get(key) !== s || s.run !== run) throw new Error(SESSION_BUSY)
+      const current = s.view.turnPermissionMode !== undefined ? s.view.turnPermissionMode : s.view.permissionMode
+      let deferred = false
+      if (claude && run) {
+        if (mode === 'fullAccess' && !run.bypassEnabled) {
+          // 일반 프로세스에는 bypass 시작 옵션이 없다. 승인 대기 중인 호출도 끝까지 보존한다.
+          if (this.hasWork(s)) deferred = true
+          else this.park(s)
+        } else if (run.bypassEnabled && !this.hasWork(s) && mode !== 'fullAccess') {
+          this.park(s)
+        } else if (mode !== 'allowAll' && mode !== 'autoApprove' && mode !== 'readOnly') {
+          // 예약 취소는 기존 프로세스에서 다른 모드를 거절해도 유지한다.
+          if (s.view.turnPermissionMode !== undefined && mode !== 'fullAccess') {
+            s.startMode = isMode(current) && current !== 'fullAccess' ? current : null
+            this.patch(s, { permissionMode: current, turnPermissionMode: undefined })
+            if (current === mode) return
+          }
+          const reply = await run.query.setPermissionMode(mode === 'fullAccess' ? 'bypassPermissions' : mode)
+          if (s.run !== run) throw new Error(SESSION_BUSY)
+          const actual = reply?.mode === 'bypassPermissions' ? 'fullAccess' : reply?.mode
+          if (actual && actual !== mode) {
+            s.startMode = isMode(actual) && actual !== 'fullAccess' ? actual : null
+            this.patch(s, { permissionMode: actual, turnPermissionMode: undefined })
+            throw new Error('Claude가 요청한 권한 모드와 다른 모드를 적용했습니다. 현재 권한을 확인하세요.')
+          }
+        }
       } else if (run) {
         if (!run.query.setAcpMode) throw new Error('이 CLI가 권한 모드를 제공하지 않습니다.')
         try {
           await run.query.setAcpMode(mode)
         } catch (error) {
-          // 권한 전환 응답이 불명확하면 기존 프로세스로 다음 글을 보내지 않는다.
-          if ((elevated || wasElevated) && s.run === run) {
-            this.park(s)
+          // 불확실한 설정으로 후속 메시지를 보내지 않는다. 현재 작업의 결과와 승인 요청은 보존한다.
+          if (s.run === run) {
+            run.resetPermissions = true
             s.startMode = null
-            this.patch(s, { permissionMode: null })
+            s.outbox.stop(MODE_UNCONFIRMED)
+            this.queueState(s)
           }
           throw error
         }
         if (s.run !== run) throw new Error(SESSION_BUSY)
+        run.resetPermissions = false
+        deferred = !!codex && this.hasWork(s) && current !== mode
       }
       s.startMode = mode
-      this.patch(s, { permissionMode: mode })
+      this.patch(s, { permissionMode: mode, turnPermissionMode: deferred ? current : undefined })
     } finally {
-      s.changingMode = false
+      if (this.sessions.get(key) === s) {
+        this.patch(s, { changingMode: false })
+        if (s.run) this.settle(s, s.run)
+        this.advance(s)
+      }
     }
   }
 
@@ -1024,7 +1099,7 @@ export class SessionManager {
   // 프로바이더는 프로세스를 띄울 때 정해진다. 쉬고 있는 프로세스를 닫고 다음 전송에서 같은 세션을 새 프로바이더로 잇는다
   setProvider(key: string, provider: string): void {
     const s = this.get(key)
-    if (s.changingMode) throw new Error(SESSION_BUSY)
+    if (s.view.changingMode) throw new Error(SESSION_BUSY)
     if (s.view.agent !== CLAUDE) throw new Error('Claude 세션에서만 바꿀 수 있습니다')
     if (!this.deps.providers?.has(provider)) throw new Error('모르는 사용 CLI입니다')
     if (s.view.state === 'running' || s.view.state === 'requires_action') throw new Error('실행 중에는 바꿀 수 없습니다. 끝나거나 멈춘 뒤에 바꿔 주세요')
@@ -1051,7 +1126,7 @@ export class SessionManager {
   busyAgent(id: string): boolean {
     if (this.probes.has(id)) return true
     // 첫 상태를 받기 전에는 화면에 대기로 보여도 ACP가 세션을 열고 있다.
-    return [...this.sessions.values()].some((s) => s.view.agent === id && (s.changingMode || this.isActive(s.view.key) || (s.run && s.sdkState === null)))
+    return [...this.sessions.values()].some((s) => s.view.agent === id && (s.view.changingMode || this.isActive(s.view.key) || (s.run && s.sdkState === null)))
   }
 
   agentChanged(id: string, removed: boolean, keepSettings = false): void {
@@ -1227,17 +1302,28 @@ export class SessionManager {
     if (!run) return false
     s.run = null
     s.sdkState = null
+    this.clearTurnMode(s, run)
     run.pending.cancelAll()
     run.queue.end()
     run.query.close()
     return true
   }
 
-  // 스스로 띄운 세션은 차례의 결과가 오고, 쉬는 상태가 되고, 그 세션이 띄운 작업까지 끝나면 닫는다
+  private clearTurnMode(s: Session, run: Run) {
+    if (s.view.turnPermissionMode !== undefined || run.resetPermissions) {
+      this.patch(s, { turnPermissionMode: undefined, ...(run.resetPermissions && { permissionMode: null }) })
+    }
+  }
+
+  // 차례의 결과와 idle, 승인 요청과 하위 작업 종료를 모두 확인한 후에만 프로세스를 교체한다.
   private settle(s: Session, run: Run): void {
-    if (s.outbox.items.length || !s.autoClose || s.run !== run || run.owed > 0 || s.sdkState !== 'idle' || s.view.pending.length || s.view.tasks.some((t) => t.status === 'running')) return
-    s.autoClose = false
-    this.park(s)
+    if (s.run !== run || s.view.changingMode || s.sdkState !== 'idle' || this.hasWork(s)) return
+    const restartClaude = s.view.agent === CLAUDE && (s.view.turnPermissionMode !== undefined ||
+      (run.bypassEnabled && s.view.permissionMode !== 'fullAccess'))
+    if (run.resetPermissions || restartClaude || (s.autoClose && !s.outbox.items.length)) {
+      s.autoClose = false
+      this.park(s)
+    } else this.clearTurnMode(s, run)
   }
 
   private modelLists = new Map<string, Promise<ModelChoice[]>>()
@@ -1266,6 +1352,13 @@ export class SessionManager {
     const run: SubagentRun = existing ?? { key: `tool:${sessionId}`, sessionId, title, agent, state: 'running', startedAt: (this.deps.now ?? Date.now)() }
     const next = [...(parent.view.subagents ?? []).filter((r) => r.key !== run.key), run]
     this.patch(parent, { subagents: next })
+  }
+
+  private delegatedReading(parent: Session, id: string, { seq, ...reading }: MeterReading) {
+    const list = parent.view.subagents ?? []
+    if (!list.some(r => r.key === 'tool:' + id && r.state === 'running')) return
+    this.patch(parent, { subagents: list.map(r => r.key === 'tool:' + id ? { ...r, ...reading } : r) })
+    if (reading.turnLive.phase === 'done' && reading.turnLive.source !== 'codex') void this.deps.dshMeter?.(id, seq).catch(() => {})
   }
 
   private finishChildSession(parent: Session, sessionId: string, error?: string): void {
@@ -1323,7 +1416,13 @@ export class SessionManager {
   private start(s: Session): Run {
     this.checkAgent(s.view.agent, s.startModel)
     const queue = createQueue<SDKUserMessage>()
-    const pending = new PendingRequests((list) => this.sync(s, { pending: list }), this.alwaysPolicy(s))
+    const pending = new PendingRequests((list) => {
+      this.sync(s, { pending: list })
+      if (!list.length && s.run?.queue === queue && s.sdkState === 'idle') {
+        this.settle(s, s.run)
+        this.advance(s)
+      }
+    }, this.alwaysPolicy(s))
     const options: Options = {
       ...this.ruleSettings(s.view.agent, s.view.dir),
       cwd: s.view.dir,
@@ -1350,7 +1449,9 @@ export class SessionManager {
     }
     // 한 번 묻고 버리는 세션에는 라이브러리와 위임 도구를 붙이지 않는다
     const library = s.ephemeral || s.reviewOnly ? {} : (this.deps.library?.(s.view.agent) ?? {})
-    const subagents = s.view.agent === CLAUDE && !s.ephemeral && !s.reviewOnly ? this.deps.subagents?.({ dir: s.view.dir, env: options.env as Record<string, string>, ask: (n, i, o) => pending.ask(n, i, o), sessionId: (def, sessionId) => this.recordChildSession(s, def.id, sessionId), sessionDone: (_def, sessionId, error) => this.finishChildSession(s, sessionId, error) }) : undefined
+    const subagents = s.view.agent === CLAUDE && !s.ephemeral && !s.reviewOnly ? this.deps.subagents?.({ dir: s.view.dir, env: options.env as Record<string, string>, ask: (n, i, o) => pending.ask(n, i, o),
+      onMeter: (id, reading) => { if (s.run?.queue === queue) this.delegatedReading(s, id, reading) },
+      sessionId: (def, sessionId) => this.recordChildSession(s, def.id, sessionId), sessionDone: (_def, sessionId, error) => this.finishChildSession(s, sessionId, error) }) : undefined
     const append = [library.append, subagents?.append, !options.resume && s.branch && contextOf(s.branch.prefix), s.view.subagent ? this.parentContext(s) : ''].filter(Boolean).join('\n\n')
     if (append) options.systemPrompt = { type: 'preset', preset: 'claude_code', append }
     if (library.mcpServers || subagents?.mcpServers) options.mcpServers = { ...library.mcpServers, ...subagents?.mcpServers }
@@ -1376,8 +1477,16 @@ export class SessionManager {
       this.patch(s, { turnUsage, turnUsageInterim: interim })
     }
     const initialPrompt = s.view.subagent && !options.resume ? s.view.entries.find((e) => e.kind === 'user')?.text : undefined
-    const query = this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options, ...(acpEffort && { acpEffort }), ...(initialPrompt && { initialPrompt }), ...(s.ephemeral && { ephemeral: true }), ...(s.reviewOnly && { reviewOnly: true }), ...(s.view.agent !== CLAUDE && { ...(mode && { acpMode:mode }), onContext, onUsage, delegated: s.view.subagent, compact: this.deps.compact }) })
-    const run: Run = { query, queue, pending, replaying, fresh: options.resume === undefined, owed: 0, initialPrompt }
+    const onMeter: MeterListener = (id, { seq, ...reading }) => {
+      if (s.run?.queue !== queue || s.run.owed !== 1 || s.view.sessionId !== id) return
+      if (seq !== undefined && seq !== s.run.dshSeq) {
+        s.run.dshSeq = seq
+        if (reading.turnUsage) void this.readDsh(s, false)
+      }
+      this.patch(s, reading)
+    }
+    const query = this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options, ...(acpEffort && { acpEffort }), ...(initialPrompt && { initialPrompt }), ...(s.ephemeral && { ephemeral: true }), ...(s.reviewOnly && { reviewOnly: true }), ...(s.view.agent !== CLAUDE && { ...(mode && { acpMode:mode }), onContext, onUsage, onMeter, delegated: s.view.subagent, compact: this.deps.compact }) })
+    const run: Run = { query, queue, pending, replaying, fresh: options.resume === undefined, owed: 0, initialPrompt, bypassEnabled: options.allowDangerouslySkipPermissions }
     if (s.view.agent !== CLAUDE) {
       if (!run.fresh && !replaying) run.history = []
       // ACP는 초기화 응답이 와야 모델을 고를 수 있고 그때의 값이 기본 모델이다.
@@ -1475,12 +1584,21 @@ export class SessionManager {
         }
         s.run = null
         s.sdkState = null
+        this.clearTurnMode(s, run)
       }
       run.queue.end()
       run.pending.cancelAll()
       if (current && run.owed > 0) this.deps.turnEnded?.(s.view.key, '작업을 마치기 전에 CLI가 종료되었습니다.')
       if (current) this.sync(s, { streamingText: '', ...(s.view.compacting ? { compacting: false } : {}) })
     }
+  }
+
+  private reportedMode(s: Session, raw: string | null): Patch {
+    const permissionMode = raw === 'bypassPermissions' ? 'fullAccess' : raw
+    // 전환을 예약한 뒤에도 기존 Claude 프로세스가 init/status를 보낼 수 있다.
+    if (s.view.agent === CLAUDE && s.view.turnPermissionMode !== undefined) return { turnPermissionMode: permissionMode }
+    if (s.startMode === 'fullAccess' && permissionMode !== 'fullAccess') s.startMode = null
+    return { permissionMode }
   }
 
   private handle(s: Session, run: Run, msg: SDKMessage, metered: boolean): void {
@@ -1508,13 +1626,11 @@ export class SessionManager {
           let effort = run.query.acpEffort ? run.query.acpEffort()?.current ?? null : msg.effort
           if (effort === undefined && s.view.effort && s.models.length && !choices.some((c) => c.value === s.view.effort)) effort = null
           if (s.startEffort && effort !== undefined) s.startEffort = effort
-          const permissionMode = msg.permissionMode === 'bypassPermissions' ? 'fullAccess' : msg.permissionMode
-          if (s.startMode === 'fullAccess' && permissionMode !== 'fullAccess') s.startMode = null
           this.patch(s, {
             ...(s.view.agent !== CLAUDE && { imageInput: 'imageInput' in msg && msg.imageInput === true }),
             ...(s.view.agent !== CLAUDE && typeof (msg as unknown as { planMode?: unknown }).planMode === 'boolean' && { planMode: (msg as unknown as { planMode: boolean }).planMode }),
             ...(s.view.agent !== CLAUDE && 'permissionChoices' in msg && { permissionChoices: msg.permissionChoices as PermissionModeChoice[] }),
-            sessionId: msg.session_id, model: msg.model, permissionMode,
+            sessionId: msg.session_id, model: msg.model, ...this.reportedMode(s, msg.permissionMode),
             ...(effort !== undefined && { effort }),
             ...(choices.length || s.view.effortChoices.length ? { effortChoices: choices } : {}),
           })
@@ -1527,6 +1643,7 @@ export class SessionManager {
           s.compactFloor = post_tokens ?? null
           this.patch(s, { compacting: false, ...this.reading(s, { totalTokens: post_tokens, maxTokens: s.view.contextTokens?.limit ?? undefined }) })
         } else if (msg.subtype === 'status') {
+          if (msg.permissionMode && s.view.agent === CLAUDE) this.patch(s, this.reportedMode(s, msg.permissionMode))
           if (msg.compact_result === 'failed') {
             this.note(s, `대화를 압축하지 못했습니다: ${msg.compact_error || '알 수 없는 까닭'}`)
             s.compacting = null
@@ -1541,11 +1658,12 @@ export class SessionManager {
         } else if ((msg as { subtype?: string }).subtype === 'session_mode') {
           // ACP 에이전트가 세션 모드를 바꿨다(계획 모드 등)
           const state = msg as unknown as Pick<SessionView,'permissionMode' | 'permissionChoices' | 'planMode'>
-          if (!s.changingMode && s.startMode && state.permissionMode !== s.startMode) s.startMode = null
+          if (!s.view.changingMode && s.startMode && state.permissionMode !== s.startMode) s.startMode = null
           this.patch(s, { permissionMode: state.permissionMode, permissionChoices: state.permissionChoices, planMode: state.planMode })
         } else if (msg.subtype === 'task_started' || msg.subtype === 'background_tasks_changed' || msg.subtype === 'task_notification') {
           this.patch(s, { tasks: applyTaskMessage(s.view.tasks, msg) })
           this.settle(s, run)
+          if (!s.run) this.advance(s)
         }
         return
       case 'stream_event':
@@ -1612,8 +1730,8 @@ export class SessionManager {
         if (run.owed === 0) run.turnDone = true
         if (run.owed === 0 && s.sdkState === 'idle') this.advance(s)
         if (run.owed === 0) this.deps.turnEnded?.(s.view.key, msg.is_error ? (msg.subtype === 'success' ? msg.result : msg.errors.join('\n')) || '작업 실패' : undefined)
-        this.settle(s, run)
         if (run.owed === 0 && s.sdkState === 'idle') this.idleWaiters.get(s.view.key)?.()
+        this.settle(s, run)
         return
     }
   }
@@ -1623,11 +1741,16 @@ export class SessionManager {
     const { sessionId, key, turnId, usage } = s.view
     if (!sessionId || !this.deps.dshMeter) return false
     try {
-      const { total, last } = await this.deps.dshMeter(sessionId)
+      const run = s.run
+      const seq = run?.dshSeq
+      const { total, last, time } = await this.deps.dshMeter(sessionId, seq)
       if (!total) return false
-      if (this.sessions.get(key) !== s || sessionId !== s.view.sessionId || turnId !== s.view.turnId) return true
+      if (this.sessions.get(key) !== s || sessionId !== s.view.sessionId || turnId !== s.view.turnId ||
+          (run && (s.run !== run || seq !== run.dshSeq))) return true
       const changed = !usage || total.inputTokens !== usage.inputTokens || total.outputTokens !== usage.outputTokens
-      if (changed) this.patch(s, { usage: total, ...(finished && last && last.inputTokens + last.outputTokens > 0 && {
+      // 생성 중 보고된 원본 사용량은 캐시와 추론 세부값까지 담고 있다. 디스크의 이전 요청으로 덮지 않는다.
+      const fallback = finished && !s.view.turnLive && changed && (time === undefined || time >= (s.view.turnStartedAt ?? 0))
+      if (changed) this.patch(s, { usage: total, ...(fallback && last && last.inputTokens + last.outputTokens > 0 && {
         turnUsageInterim: false, turnUsage: { inputTokens: last.inputTokens, outputTokens: last.outputTokens, totalTokens: last.inputTokens + last.outputTokens },
       }) })
       return true
@@ -1708,7 +1831,6 @@ export class SessionManager {
       s.endedAt = ended ? (this.deps.now ?? Date.now)() : undefined
     }
     this.patch(s, { ...patch, state })
-    if (s.view.parentKey) this.refreshSubagents(s.view.parentKey)
     // 한 번 묻고 버리는 세션(팀 구성 등)은 첫 실행이 끝나 idle/error가 되면 기다리던 쪽을 깨운다
     if (state === 'error' || (state === 'idle' && previous !== 'idle' && s.run?.turnDone === true)) this.idleWaiters.get(s.view.key)?.()
   }
@@ -1716,6 +1838,9 @@ export class SessionManager {
   private patch(s: Session, patch: Patch): void {
     Object.assign(s.view, patch)
     this.deps.emit({ type: 'patch', key: s.view.key, patch })
+    if (s.view.parentKey && ('state' in patch || 'turnLive' in patch || 'turnUsage' in patch || 'sessionId' in patch)) {
+      this.refreshSubagents(s.view.parentKey)
+    }
   }
 
   // 같은 폴더의 세션이 함께 쓴다. 도구가 연달아 끝날 때 git을 한 번만 읽는다

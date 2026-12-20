@@ -17,6 +17,27 @@ export function permissionChoices(view: SessionView, models: ModelChoice[]): Per
   return modes
 }
 
+export function permissionLocked(view: SessionView) {
+  return !!(view.teamId || view.changingMode || view.outbox?.delivering)
+}
+
+function codexMode(view: SessionView) {
+  return view.agent === 'codex' || view.permissionChoices?.includes('readOnly')
+}
+
+function modeLabel(view: SessionView, mode: string | null) {
+  if (mode === 'default' && codexMode(view)) return '작업 공간'
+  return mode && Object.hasOwn(labels, mode) ? labels[mode as PermissionModeChoice] : mode ?? '설정 기본값'
+}
+
+export function permissionTiming(view: SessionView) {
+  if (view.changingMode) return '권한 변경 중…'
+  if (view.turnPermissionMode !== undefined) {
+    return '현재 작업은 ' + modeLabel(view, view.turnPermissionMode) + ' · 작업 종료 후 ' + modeLabel(view, view.permissionMode)
+  }
+  return null
+}
+
 type Props = {
   view: SessionView
   models: ModelChoice[]
@@ -28,11 +49,9 @@ export function PermissionSelect({ view, models, inline, disabled, onError }: Pr
   const [changing, setChanging] = useState(false)
   const modes = permissionChoices(view, models)
   if (!modes.length) return null
-  const codex = view.agent === 'codex' || modes.includes('readOnly')
+  const codex = codexMode(view)
   const current = modes.find(mode => mode === view.permissionMode)
-  const high = current === 'fullAccess' || current === 'allowAll'
-  const locked = !!view.teamId || !!view.outbox || view.state === 'running' || view.state === 'requires_action' || view.tasks.some(t => t.status === 'running')
-  const label = (m: PermissionModeChoice) => m === 'default' && codex ? '작업 공간' : labels[m]
+  const high = [view.permissionMode, view.turnPermissionMode].some(mode => mode === 'fullAccess' || mode === 'allowAll')
   const descriptions: Record<PermissionModeChoice,string> = {
     default: codex ? '작업 공간에서 수정하고 외부 쓰기와 네트워크 접근은 확인합니다.' : '저장된 규칙과 CLI 자체 권한을 따르고 추가 권한은 직접 확인합니다.',
     readOnly: '파일 수정과 네트워크 접근 전에 승인을 요청합니다.',
@@ -43,7 +62,10 @@ export function PermissionSelect({ view, models, inline, disabled, onError }: Pr
     allowAll: 'WWG에 온 도구 요청을 위험한 작업까지 자동 승인합니다. CLI 자체 제한은 유지됩니다.',
     plan: '계획을 먼저 세웁니다.',
   }
-  const title = changing ? '권한 변경 중…' : locked ? '작업을 마친 뒤 권한을 변경할 수 있습니다.' : current ? descriptions[current] : '이 대화의 권한 모드 선택'
+  const title = changing ? '권한 변경 중…' : view.teamId ? '자동 협업이 끝나면 권한을 변경할 수 있습니다.'
+    : view.outbox?.delivering ? '대기 메시지를 전송하고 있습니다.'
+    : [permissionTiming(view), current ? descriptions[current] : '이 대화의 권한 모드 선택',
+      view.pending.length ? '이미 표시된 승인 요청과 질문에는 직접 응답하세요.' : null].filter(Boolean).join('\n')
   const change = async (mode: PermissionModeChoice) => {
     setChanging(true)
     onError(null)
@@ -52,9 +74,9 @@ export function PermissionSelect({ view, models, inline, disabled, onError }: Pr
     finally { setChanging(false) }
   }
   const select = <select id={inline ? undefined : 'rail-mode'} aria-label="대화 권한" title={title} data-high={high}
-    disabled={disabled || changing || locked} value={current ?? ''} onChange={e => void change(e.target.value as PermissionModeChoice)}>
+    disabled={disabled || changing || permissionLocked(view)} value={current ?? ''} onChange={e => void change(e.target.value as PermissionModeChoice)}>
     {!current && <option value="" disabled>{view.permissionMode ?? '설정 기본값'}</option>}
-    {modes.map(mode => <option key={mode} value={mode} title={descriptions[mode]}>{label(mode)}</option>)}
+    {modes.map(mode => <option key={mode} value={mode} title={descriptions[mode]}>{modeLabel(view, mode)}</option>)}
   </select>
   return inline ? <label className="composer-effort composer-permission" data-high={high} title={title}>
     <Glyph name="shield" size={13}/>{select}

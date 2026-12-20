@@ -5,10 +5,12 @@ import { Glyph } from './Mark'
 import { RequestCard } from './RequestCard'
 import { MiniThread } from './Chat'
 import { STATE_LABEL, StateDot } from './SessionList'
+import { TurnMeter } from './TurnMeter'
 
 // 사이드바에서 고른 하위 에이전트 세션을 오른쪽 패널에 보여 준다. 메인 대화는 그대로 둔다
-export function SubagentPanel({ view, cli, onClose, onOpenMain }: {
+export function SubagentPanel({ view, cli, onClose, onOpenMain, meterState }: {
   view: SessionView
+  meterState?: SessionView['state']
   cli: string
   onClose: () => void
   onOpenMain: () => void
@@ -53,13 +55,15 @@ export function SubagentPanel({ view, cli, onClose, onOpenMain }: {
         </button>
       </header>
       <div className="subagent-panel-body" ref={body}>
-        {view.entries.length === 0 && !view.streamingText && (
+        {view.entries.length === 0 && !view.streamingText && !view.turnLive && (
           <p className="none" role="status">{active ? '첫 응답을 기다리는 중…' : '아직 대화가 없습니다.'}</p>
         )}
         <MiniThread view={view} cli={cli} />
         {view.pending.map((request) => <RequestCard key={request.id} sessionKey={view.key} request={request} />)}
       </div>
       <footer className="subagent-panel-foot">
+        {(view.turnId || view.turnLive || view.turnUsage) &&
+          <TurnMeter key={view.turnId ?? view.key} id={view.turnId ?? view.key} view={meterState ? { ...view, state: meterState } : view} compact />}
         {error && <p className="notice notice-error" role="alert">{error}</p>}
         {view.teamId ? <small>협업 중에는 리드가 지시를 전달합니다.</small> : <form onSubmit={(e) => { e.preventDefault(); void send() }}>
             <textarea

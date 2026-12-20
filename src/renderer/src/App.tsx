@@ -265,7 +265,14 @@ export function App() {
   useEffect(() => {
     if (subagentKey && !rawState.views[subagentKey]) setSubagentKey(null)
   }, [subagentKey, rawState.views])
-  const subagentView = subagentKey ? rawState.views[subagentKey] : undefined
+  const openedSubagent = subagentKey ? rawState.views[subagentKey] : undefined
+  // 위임 도구의 실행은 부모가 소유한다. 기록을 따로 연 패널에는 그 실행의 수치를 연결한다.
+  const delegated = openedSubagent?.sessionId && !openedSubagent.turnId && rawState.selected
+    ? rawState.views[rawState.selected]?.subagents?.find(r => r.key === 'tool:' + openedSubagent.sessionId)
+    : undefined
+  const subagentView = openedSubagent && delegated?.turnLive ? {
+    ...openedSubagent, turnLive: delegated.turnLive, turnUsage: delegated.turnUsage, turnUsageInterim: delegated.turnUsageInterim,
+  } : openedSubagent
   const skillRefs = useMemo(() => librarySkills(library), [library])
 
   const pickSession = useCallback(({ dir, row }: Found) => {
@@ -511,6 +518,7 @@ export function App() {
         <SubagentPanel
           key={subagentView.key}
           view={subagentView}
+          meterState={delegated?.state}
           cli={agentName(subagentView.agent, agents)}
           onClose={() => setSubagentKey(null)}
           onOpenMain={() => { if (subagentView.subagent) setMainOnly(false); select(subagentView.key); setSubagentKey(null) }}

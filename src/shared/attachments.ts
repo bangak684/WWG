@@ -8,6 +8,9 @@ export const MAX_IMAGE_BYTES = IMAGE_MB * 1024 * 1024
 export const IMAGE_LIMIT = IMAGE_MB + 'MB'
 export const MAX_IMAGE_BASE64 = Math.ceil(MAX_IMAGE_BYTES / 3) * 4
 
+// dsh-acp 0.3.0-rc.3의 base64 검사에서 대용량 문자열이 V8 정규식 스택을 넘는다.
+export const DSH_INLINE_BYTES = 2 * 1024 * 1024
+
 // 붙일 수 없는 이유. 붙일 수 있으면 null. count는 이미 붙어 있는 장수다
 export function imageProblem(file: { type: string; size: number }, count: number): string | null {
   if (!file.size) return '빈 이미지는 붙일 수 없습니다.'

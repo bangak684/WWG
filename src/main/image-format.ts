@@ -1,6 +1,38 @@
 import sharp from 'sharp'
-import { MAX_IMAGE_BYTES } from '../shared/attachments'
+import { DSH_INLINE_BYTES, MAX_IMAGE_BYTES, type ImageInput } from '../shared/attachments'
 import type { ImageImport } from '../shared/image-import'
+
+export function needsDshCopy(image: ImageInput) {
+  return Buffer.byteLength(image.data, 'base64') > DSH_INLINE_BYTES
+}
+
+// 하네스도 저장 시 한 프레임을 최대 4MP로 정규화한다. 원본과 미리보기는 건드리지 않는다.
+export async function dshImages(images: ImageInput[]): Promise<ImageInput[]> {
+  const result: ImageInput[] = []
+  // 여러 장의 디코딩 버퍼를 동시에 올리지 않는다.
+  for (const image of images) result.push(needsDshCopy(image) ? await dshCopy(image) : image)
+  return result
+}
+
+async function dshCopy(image: ImageInput): Promise<ImageInput> {
+  const bytes = Buffer.from(image.data, 'base64')
+  if (signature(bytes) !== image.mediaType) throw new Error('이미지 파일 형식을 확인하세요.')
+  try {
+    const source = sharp(bytes, { limitInputPixels: 64_000_000, pages: 1 })
+    const { width, height } = await source.metadata()
+    const long = Math.max(width, height)
+    const edge = Math.floor(long * Math.min(1, 2048 / Math.sqrt(width * height), 8192 / long))
+    for (const [size, quality] of [[edge, 92], [Math.min(edge, 1800), 84], [Math.min(edge, 1024), 80]]) {
+      const data = await source.clone().autoOrient()
+        .resize(size, size, { fit: 'inside', withoutEnlargement: true })
+        .webp({ quality }).toBuffer()
+      if (data.length <= DSH_INLINE_BYTES) return { mediaType: 'image/webp', data: data.toString('base64') }
+    }
+  } catch {
+    throw new Error('DeepSeek 전송용 이미지를 만들 수 없습니다. 파일이 손상됐거나 해상도가 너무 높습니다.')
+  }
+  throw new Error('DeepSeek에 보낼 이미지 용량을 줄이지 못했습니다.')
+}
 
 export function signature(b: Buffer): string | null {
   if (b.length < 12) return null

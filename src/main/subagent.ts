@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { WWG_VERSION } from '../shared/version'
 import { subagentChoice, type SubagentSettings } from '../shared/subagents'
 import { acpSdk } from './acp'
+import type { MeterListener } from '../shared/turn-tokens'
 import type { AgentDef, SessionIndex } from './agents'
 import { reviewGate, type Decision, type Gate, type Reviewer } from './approval'
 import type { AskResult } from './permissions'
@@ -17,14 +18,14 @@ export type Ask = (toolName: string, input: Record<string, unknown>, opts: { sig
 export type Logged = Decision & { tool: string }
 export const DELEGATE_TOOL = 'delegate'
 
-type RunOptions = { sdk: Sdk; task: string; cwd: string; env: Record<string, string>; ask: Ask; signal?: AbortSignal; name: string; model?: string; onSession?: (sessionId: string) => void }
+type RunOptions = { sdk: Sdk; task: string; cwd: string; env: Record<string, string>; ask: Ask; signal?: AbortSignal; name: string; model?: string; onMeter?: MeterListener; onSession?: (sessionId: string) => void }
 type RunResult = { text: string; sessionId: string; error: string | null; modelWarning?: string }
 
 // 하위 에이전트 세션을 한 번 돌려 마지막 답을 모은다. 첫 결과가 오면 입력을 닫는다
-export async function runSubagent({ sdk, task, cwd, env, ask, signal, name, model, onSession }: RunOptions): Promise<RunResult> {
+export async function runSubagent({ sdk, task, cwd, env, ask, signal, name, model, onSession, onMeter }: RunOptions): Promise<RunResult> {
   const prompt = createQueue<SDKUserMessage>()
   const run = sdk.query({
-    prompt: prompt.iterable,
+    prompt: prompt.iterable, onMeter,
     options: {
       cwd,
       env,
@@ -124,11 +125,11 @@ export function createLimiter(limit: number) {
   }
 }
 
-type SessionDeps = { activity?: (id: symbol, working: boolean) => void; index: SessionIndex; beginDelegate?: (def: AgentDef) => () => void; cwd: string; env: Record<string, string>; review: Reviewer; ask: Ask; sessionId?: (def: AgentDef, id: string) => void; sessionDone?: (def: AgentDef, id: string, error?: string) => void }
+type SessionDeps = { onMeter?: MeterListener; launch?: import('./coral').CoralLaunch; activity?: (id: symbol, working: boolean) => void; index: SessionIndex; beginDelegate?: (def: AgentDef) => () => void; cwd: string; env: Record<string, string>; review: Reviewer; ask: Ask; sessionId?: (def: AgentDef, id: string) => void; sessionDone?: (def: AgentDef, id: string, error?: string) => void }
 
 type ServerDeps = SessionDeps & { def: AgentDef; role?: string; model?: string; limit: ReturnType<typeof createLimiter> }
 
-export function subagentTool({ def, index, beginDelegate, activity, cwd, env, review, ask, role, model, limit, sessionId, sessionDone }: ServerDeps) {
+export function subagentTool({ def, index, beginDelegate, activity, cwd, env, review, ask, role, model, limit, sessionId, sessionDone, onMeter, launch }: ServerDeps) {
   return tool(
     DELEGATE_TOOL,
     `같은 작업 폴더에서 ${def.name}에 독립된 작업을 맡깁니다. 작업에 필요한 내용을 모두 적으세요. 최종 답변과 권한 판단 기록을 돌려줍니다. 권한 요청은 자동으로 검토하고 위험한 요청은 사용자에게 묻습니다.${role ? ` 맡길 일: ${role}` : ''}`,
@@ -137,7 +138,7 @@ export function subagentTool({ def, index, beginDelegate, activity, cwd, env, re
       const log: Logged[] = []
       const asked: Array<{ tool: string; allowed: boolean }> = []
       const inner = recording(reviewGate(review), log)
-      const sdk = acpSdk(def, index, inner, true)
+      const sdk = acpSdk(def, index, inner, true, launch)
       // 같은 부모 안의 다른 위임이 승인 대기 중이어도 이 작업은 계속 실행될 수 있다.
       const id = Symbol(def.id)
       let waiting = 0
@@ -157,7 +158,7 @@ export function subagentTool({ def, index, beginDelegate, activity, cwd, env, re
         const finish = beginDelegate?.(def)
         try {
           activity?.(id, true)
-          return await runSubagent({ sdk, task, cwd, env, ask: askAndLog, signal, name: def.name, model, onSession: (id) => sessionId?.(def, id) })
+          return await runSubagent({ sdk, task, cwd, env, ask: askAndLog, signal, name: def.name, model, onMeter, onSession: (id) => sessionId?.(def, id) })
         } finally {
           finished = true
           activity?.(id, false)

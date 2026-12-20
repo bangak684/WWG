@@ -66,7 +66,7 @@ export class AcpPermissions {
     if (!this.local) return this.preset
     return this.local === 'allowAll' ? allOnce : this.local === 'autoApprove' ? autoGate : undefined
   }
-  async set(mode: PermissionModeChoice, request: (method:string, params:Json) => Promise<unknown>) {
+  async set(mode: PermissionModeChoice, request: (method:string, params:Json) => Promise<unknown>, recheck = false) {
     if (mode === 'plan' && !this.plan) throw new Error('권한 모드는 그 에이전트의 설정에서 바꿉니다.')
     if (!this.choices.includes(mode)) throw new Error('이 CLI에서 지원하지 않는 권한 모드입니다.')
     let id: string | undefined
@@ -79,7 +79,7 @@ export class AcpPermissions {
       if (!id || !this.has(id)) throw new Error('계획 모드를 종료할 기본 모드를 확인할 수 없습니다.')
     }
     const before = this.modes
-    if (id && before && before.current !== id) {
+    if (id && before && (recheck || before.current !== id)) {
       if (before.configId) {
         const response = await request('session/set_config_option', { configId:before.configId, value:id })
         const actual = modesOf(response)

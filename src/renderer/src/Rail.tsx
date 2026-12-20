@@ -12,6 +12,7 @@ import { PermissionSelect, permissionChoices } from './PermissionSelect'
 import { Glyph } from './Mark'
 import { visibleModels } from './models'
 import { STATE_LABEL, StateDot } from './SessionList'
+import { completedSpeed, liveReading } from './TurnMeter'
 import { useStored } from './stored'
 import { FILE_PAGE, closedSections, filePage, fileRange, goalToggle, progressLabel } from './store'
 
@@ -68,6 +69,8 @@ function Info({ view, clis, hidden, modelState, onResult, compactAt }: { compact
   const busy = !!view.outbox || !!view.teamId || view.state === 'running' || view.state === 'requires_action'
   // 대화 기록은 CLI마다 따로 있어서, 다른 CLI로는 아직 대화가 없는 새 세션만 바꿀 수 있다. Claude Code의 연결끼리는 언제든 바꾼다
   const context = contextLabels(view)
+  const stream = liveReading(view)
+  const speed = completedSpeed(view)
   const fresh = freshSession(view)
 
   const modelRow = (
@@ -167,6 +170,15 @@ function Info({ view, clis, hidden, modelState, onResult, compactAt }: { compact
         <dd title={view.usage?.costUsd == null ? '이 CLI에서 세션의 달러 금액을 받지 못했습니다.' : '이 세션의 API 기준 예상 금액입니다. 실제 구독 청구액과 다를 수 있습니다.'}>
           {fresh ? '집계 전' : formatCost(view.usage?.costUsd ?? null)}
         </dd>
+        {stream && <>
+          <dt>{stream.source}</dt>
+          <dd className="info-tokens" title={stream.title}>
+            <span>{stream.phase}</span>
+            {stream.rate && <span className="turn-rate">{stream.rate}</span>}
+            {speed && <span className="turn-rate" title={speed.title}>{speed.label}</span>}
+            <strong>{stream.output}</strong>
+          </dd>
+        </>}
         {view.turnUsage && <>
           <dt>{view.turnUsageInterim ? 'CLI 중간 보고' : '이번 요청'}</dt>
           <dd className="info-tokens info-turn" title={tokenSummary(view.turnUsage)}>
@@ -175,6 +187,7 @@ function Info({ view, clis, hidden, modelState, onResult, compactAt }: { compact
             <span>출력 {tokenNumber(view.turnUsage.outputTokens)}</span>
             {!!view.turnUsage.thoughtTokens && <span className="turn-included">추론 {tokenNumber(view.turnUsage.thoughtTokens)} 포함</span>}
             <strong>합계 {tokenNumber(view.turnUsage.totalTokens)} 토큰</strong>
+            {!stream && speed && <span className="turn-rate" title={speed.title}>{speed.label}</span>}
           </dd>
         </>}
         <dt>세션 누적</dt>
@@ -293,6 +306,25 @@ const ChangedFiles = memo(function ChangedFiles({ sessionKey, git, mode, range, 
 })
 
 const SUBAGENT_LABEL: Record<SessionView['state'], string> = { running: '실행 중', requires_action: '응답 대기', idle: '완료', error: '오류' }
+
+function SubagentTokens({ run }: { run: SubagentRun }) {
+  const stream = liveReading(run)
+  const speed = completedSpeed(run)
+  if (stream) return <span className="subagent-tokens" title={stream.title}>
+    <span>{stream.phase}</span>
+    <strong>{stream.output}</strong>
+    {stream.rate && <span className="turn-rate">{stream.rate}</span>}
+    {speed && <span className="turn-rate" title={speed.title}>{speed.label}</span>}
+  </span>
+  const usage = run.turnUsage
+  if (!usage || (usage.outputTokens == null && usage.totalTokens == null)) return null
+  return <span className="subagent-tokens" title={tokenSummary(usage)}>
+    {run.turnUsageInterim && <span>중간 보고</span>}
+    {usage.outputTokens != null && <span>출력 {tokenNumber(usage.outputTokens)} 토큰</span>}
+    {usage.totalTokens != null && <strong>합계 {tokenNumber(usage.totalTokens)} 토큰</strong>}
+    {speed && <span className="turn-rate" title={speed.title}>{speed.label}</span>}
+  </span>
+}
 
 function SubagentStart({ agents, onStart }: { agents: AgentChoice[]; onStart?: (agent: string, title: string, task: string) => void }) {
   const [agent, setAgent] = useState(agents[0]?.id ?? '')
@@ -505,6 +537,7 @@ export function Rail({ view, clis, hidden, modelState, mode, onMode, onResult, c
                       <span className="subagent-title">{run.title || '하위 에이전트'}</span>
                       <span className="subagent-agent">{agents.find((a) => a.id === run.agent)?.name ?? run.agent}</span>
                       <span className="subagent-state">{SUBAGENT_LABEL[run.state]}</span>
+                      <SubagentTokens run={run} />
                     </button>
                   </li>
                 ))}

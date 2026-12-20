@@ -267,10 +267,10 @@ async function startApp() {
       },
     },
     rules: createRuleStore(join(app.getPath('userData'), 'allow-rules.json')),
-    subagents: ({ dir, ask, env, sessionId, sessionDone }) => {
+    subagents: ({ dir, ask, env, sessionId, sessionDone, onMeter }) => {
       const review = createClaudeReviewer(query, { env })
       return subagentOptions(agents.enabled, subagents, {
-        index: agentSessions, beginDelegate: agents.beginDelegate, cwd: dir, env: shellEnv, review, ask, sessionId, sessionDone,
+        index: agentSessions, beginDelegate: agents.beginDelegate, cwd: dir, env: shellEnv, review, ask, sessionId, sessionDone, onMeter, launch: coral.launch,
         activity: (id, working) => {
           if (working) activeDelegates.add(id)
           else activeDelegates.delete(id)

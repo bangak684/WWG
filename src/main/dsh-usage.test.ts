@@ -52,3 +52,20 @@ test('다른 폴더의 헤더는 거부하고 기존 ACP 기록과 원본 사용
   writeFileSync(file,Buffer.concat([header,message(1)]))
   expect((await meter().report(now)).folders[0].today.inputTokens).toBe(50)
 })
+
+test('하네스가 최종 프레임을 늦게 저장해도 해당 세션만 재확인하고 중복 집계하지 않는다', async () => {
+  const { file, sessionId, now, meter, header, message, frame } = fixture()
+  const attempt = frame({ type: 'assistant/attempt', seq: 2, time: now, data: { turn: 1, stream: [
+    { type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 7, outputTokens: 1 } } },
+    { type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 9, outputTokens: 2 } } },
+  ] } })
+  writeFileSync(file, Buffer.concat([header, message(1), attempt]))
+  const d = meter()
+  const first = await d.session(sessionId)
+  expect(first.total).toMatchObject({ inputTokens: 28, outputTokens: 5 })
+  setTimeout(() => appendFileSync(file, message(3)), 30)
+  const [next, same] = await Promise.all([d.session(sessionId, 3), d.session(sessionId, 3)])
+  expect(next).toEqual(same)
+  expect(next.total).toMatchObject({ inputTokens: 47, outputTokens: 8 })
+  expect((await d.report(now)).days![0].total).toEqual(next.total)
+})

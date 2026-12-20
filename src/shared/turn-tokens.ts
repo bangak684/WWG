@@ -1,3 +1,22 @@
+export type TurnLive = {
+  outputTokens: number
+  estimated: boolean
+  phase: 'reasoning' | 'answer' | 'tool' | 'waiting' | 'done'
+  source?: 'codex'
+  trend?: number[]
+  averageScope?: 'request'
+  rate?: number
+  average?: number
+}
+
+export type MeterReading = {
+  turnLive: TurnLive
+  turnUsage?: TurnTokens
+  turnUsageInterim?: boolean
+  seq?: number
+}
+export type MeterListener = (id: string, reading: MeterReading) => void
+
 export type TurnTokens = {
   inputTokens: number | null
   outputTokens: number | null

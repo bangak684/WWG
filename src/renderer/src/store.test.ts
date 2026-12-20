@@ -71,6 +71,43 @@ test('새 세션으로 초안 글을 옮기고 실행 중과 응답 대기 중�
   }
 })
 
+test('승인 대기와 작업 중에 입력창과 정보 패널에서 권한을 바꾸고 현재·다음 권한을 구분한다', ({ onTestFinished }) => {
+  vi.stubGlobal('localStorage', { getItem: () => null })
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const render = (patch: Partial<SessionView>) => {
+    const v = view({
+      agent: 'codex', state: 'running', permissionMode: 'default', turnPermissionMode: 'fullAccess',
+      permissionChoices: ['readOnly', 'default', 'autoApprove', 'fullAccess'],
+      tasks: [{ id: 't1', status: 'running', kind: 'task', description: '빌드' }],
+      outbox: { items: [{ id: 'q1', preview: '추가', images: 0, effort: null }] },
+      ...patch,
+    })
+    return [
+      renderToStaticMarkup(createElement(Chat, {
+        view: v, cli: 'Codex', model: '기본 모델', title: '대화', notice: null,
+        picker: { clis: [], settings: { hidden: {} }, models: [], onPick: async () => {} },
+        opening: {}, findAt: 0, list: true, rail: true, onCloseFind: vi.fn(), onToggleList: vi.fn(), onToggleRail: vi.fn(), onRewind: vi.fn(), onFork: vi.fn(),
+      })),
+      renderToStaticMarkup(createElement(Rail, { view: v, mode: 'summary', clis: [], hidden: [], onMode: vi.fn(), onResult: vi.fn(),
+        modelState: { models: [], status: null, failed: false, retry: vi.fn() } })),
+    ]
+  }
+  const locked = /<select[^>]*aria-label="대화 권한"[^>]*disabled/
+  for (const html of render({})) {
+    expect(html).toMatch(/<select[^>]*aria-label="대화 권한"[^>]*data-high="true"/)
+    expect(html).not.toMatch(locked)
+    expect(html).toContain('현재 작업은 풀 액세스 · 작업 종료 후 작업 공간')
+  }
+  const waiting = render({ state: 'requires_action', pending: [{ id: '1', kind: 'permission', toolName: 'Edit', input: {} }] })
+  for (const html of waiting) {
+    expect(html).not.toMatch(locked)
+    expect(html).toContain('직접 응답')
+  }
+  for (const patch of [{ teamId: 'team' }, { changingMode: true }, { outbox: { items: [], delivering: 'q1' } }]) {
+    for (const html of render(patch)) expect(html).toMatch(locked)
+  }
+})
+
 test('오른쪽 칸은 켜 둔 상태에서 선택한 세션이나 실행 패널이 있을 때만 보인다', () => {
   const one = reducer(initialState, { type: 'opened', view: view({ state: 'running' }) })
   const two = reducer(one, { type: 'opened', view: view({ key: 'k2', state: 'requires_action' }) })

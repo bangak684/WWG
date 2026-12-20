@@ -75,7 +75,12 @@ export type LibraryItem = {
 export type EffortChoice = { value: string; displayName: string }
 export type ModelChoice = { value: string; displayName: string; supportsAutoMode: boolean; resolvedModel?: string; effortChoices?: EffortChoice[]; supportsFastMode?: boolean }
 // 하위 에이전트 세션 하나. 부모 세션의 작업으로 실행 중이거나 이미 끝났다
-export type SubagentRun = { key: string; sessionId: string | null; title: string; agent: string; state: SessionState; startedAt: number; endedAt?: number }
+export type SubagentRun = {
+  key: string; sessionId: string | null; title: string; agent: string; state: SessionState; startedAt: number; endedAt?: number
+  turnLive?: import('./turn-tokens').TurnLive
+  turnUsage?: import('./turn-tokens').TurnTokens | null
+  turnUsageInterim?: boolean
+}
 
 export type FollowupAction = 'retry' | 'pause' | 'resume' | 'now' | 'remove' | 'edit'
 export type QueuedMessage = { backup?: 'saving' | 'saved' | 'failed'; id: string; preview: string; images: number; effort: string | null }
@@ -110,6 +115,8 @@ export type SessionView = {
   effort: string | null
   effortChoices: EffortChoice[]
   permissionMode: string | null // null이면 설정의 기본 모드
+  turnPermissionMode?: string | null // 변경이 다음 작업부터 적용될 때, 현재 작업에 남아 있는 권한
+  changingMode?: boolean
   permissionChoices?: PermissionModeChoice[] // 현재 연결에서 선택할 수 있는 권한
   planMode?: boolean // ACP 에이전트가 계획 모드를 지원하는지
   fastMode?: boolean // Claude Code 패스트 모드. 모델이 지원할 때만 쓴다
@@ -117,6 +124,7 @@ export type SessionView = {
   contextTokens?: { used: number; limit: number | null } | null // 누적 사용량이나 자동 압축 기준과 구분
   contextReport?: { turn?: string; at: number } | null
   turnId?: string // 지금 측정하는 사용자 메시지
+  turnLive?: import('./turn-tokens').TurnLive
   turnUsage?: import('./turn-tokens').TurnTokens | null // CLI가 보고한 이번 요청만. 화면 추정치는 저장하지 않는다.
   turnUsageInterim?: boolean // usage_update의 마지막 중간 보고. 응답 종료 시 확정치가 없는 CLI가 있다.
   turnStartedAt?: number // 지금 차례를 시작한 때. 실행 중에 걸린 시간을 보인다

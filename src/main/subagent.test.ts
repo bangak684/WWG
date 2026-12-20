@@ -255,3 +255,22 @@ test('동일한 CLI의 위임도 따로 세고 승인 대기와 실패 시 실�
   expect([...states.values()].filter((v) => v.length === 4)).toEqual([[true, false, true, false]])
   expect([...states.values()].filter((v) => v.length === 2)).toEqual([[true, false], [true, false]])
 })
+
+test('Claude 위임 도구로 호출한 DeepSeek도 실시간 집계를 부모에게 전달한다', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wwg-dsh-delegate-'))
+  dirs.push(dir)
+  const onMeter = vi.fn()
+  const sessionDone = vi.fn()
+  const tool = subagentTool({
+    def: { id: 'deepseek', name: 'DeepSeek', command: process.execPath,
+      args: [fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url)), '', 'dsh-stream'] },
+    cwd: dir, env: {}, index: createSessionIndex(join(dir, 'index.json')), ask: vi.fn(), review: vi.fn(),
+    limit: createLimiter(1), onMeter, sessionDone,
+  })
+  const reply = await tool.handler({ task: '토큰 측정' }, {})
+  expect(reply.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('답변') })
+  expect(onMeter.mock.calls.some(([id, r]) => id === 'fake-1' && r.turnLive.phase === 'reasoning')).toBe(true)
+  expect(onMeter.mock.lastCall![1]).toMatchObject({ turnUsageInterim: false, turnUsage: { totalTokens: 34 }, turnLive: { phase: 'done' } })
+  expect(sessionDone).toHaveBeenCalledWith(expect.objectContaining({ id: 'deepseek' }), 'fake-1', undefined)
+  expect(JSON.stringify(onMeter.mock.calls)).not.toContain('private-')
+})
