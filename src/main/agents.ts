@@ -256,7 +256,7 @@ export function createSessionIndex(file: string): SessionIndex & { registered():
   const save = (next: AgentSession[]) => {
     sessions = next
     mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(`${file}.tmp`, JSON.stringify({ sessions }, null, 2))
+    writeFileSync(`${file}.tmp`, JSON.stringify({ sessions }))
     renameSync(`${file}.tmp`, file)
   }
   const find = (agent: string, sessionId: string) => all().find((s) => s.agent === agent && s.sessionId === sessionId)
@@ -267,7 +267,9 @@ export function createSessionIndex(file: string): SessionIndex & { registered():
       const old = find(session.agent, session.sessionId)
       // 제목은 첫 글로 정한 것(또는 사용자가 바꾼 것)을 지킨다
       const next = { ...session, title: old?.title || session.title, ...(old?.subagent === true ? { subagent: true } : {}) }
-      save([next, ...all().filter((s) => s !== old)].slice(0, INDEX_LIMIT))
+      // 자동 협업을 자주 해도 하위 세션이 직접 연 대화 500개의 자리를 빼앗지 않는다.
+      let main = 0, children = 0
+      save([next, ...all().filter((s) => s !== old)].filter(s => s.subagent ? ++children <= INDEX_LIMIT : ++main <= INDEX_LIMIT))
     },
     rename(agent, sessionId, title) {
       const old = find(agent, sessionId)

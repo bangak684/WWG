@@ -33,6 +33,8 @@ const api: WwgApi = {
   imageConnection: call('imageConnection'),
   desk: call('desk'),
   teamPlan: call('teamPlan'),
+  openTeamMember: call('openTeamMember'),
+  teamHistory: call('teamHistory'),
   deskPicture: call('deskPicture'),
   deskFiles: call('deskFiles'),
   onDesk: (cb) => {
@@ -73,6 +75,9 @@ const api: WwgApi = {
   followup: call('followup'),
   pathForFile: (file) => webUtils.getPathForFile(file),
   interrupt: call('interrupt'),
+  reconnect: call('reconnect'),
+  unloadWorkers: call('unloadWorkers'),
+  processSample: call('processSample'),
   answer: call('answer'),
   removeAllowRule: call('removeAllowRule'),
   models: call('models'),

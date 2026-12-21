@@ -18,7 +18,7 @@ export function permissionChoices(view: SessionView, models: ModelChoice[]): Per
 }
 
 export function permissionLocked(view: SessionView) {
-  return !!(view.teamId || view.changingMode || view.outbox?.delivering)
+  return !!((view.teamId && (view.teamRole !== 'worker' || !view.turnId)) || view.changingMode || view.outbox?.delivering)
 }
 
 function codexMode(view: SessionView) {
@@ -62,9 +62,10 @@ export function PermissionSelect({ view, models, inline, disabled, onError }: Pr
     allowAll: 'WWG에 온 도구 요청을 위험한 작업까지 자동 승인합니다. CLI 자체 제한은 유지됩니다.',
     plan: '계획을 먼저 세웁니다.',
   }
-  const title = changing ? '권한 변경 중…' : view.teamId ? '자동 협업이 끝나면 권한을 변경할 수 있습니다.'
+  const title = changing ? '권한 변경 중…' : view.teamRole === 'reviewer' ? '독립 검토 중에는 권한을 바꿀 수 없습니다.'
+    : view.teamId && view.teamRole !== 'worker' ? '담당자 세션을 열면 해당 CLI의 권한을 변경할 수 있습니다.'
     : view.outbox?.delivering ? '대기 메시지를 전송하고 있습니다.'
-    : [permissionTiming(view), current ? descriptions[current] : '이 대화의 권한 모드 선택',
+    : [view.teamId && '이 담당자의 세션에만 적용합니다.', permissionTiming(view), current ? descriptions[current] : '이 대화의 권한 모드 선택',
       view.pending.length ? '이미 표시된 승인 요청과 질문에는 직접 응답하세요.' : null].filter(Boolean).join('\n')
   const change = async (mode: PermissionModeChoice) => {
     setChanging(true)

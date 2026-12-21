@@ -96,23 +96,79 @@ export function toOps(raw: RawMessage, seq: number, keep?: (source: string) => s
   return []
 }
 
-export function applyOps(entries: Entry[], ops: EntryOp[]): Entry[] {
-  // 기록을 한꺼번에 받거나 여러 묶음으로 받을 때 id별로 한 번만 색인한다.
-  if (entries.length ? ops.length >= 8 : ops.length > 1) {
-    const byId = new Map<string, Entry>()
-    for (const e of entries) byId.set(e.id, e)
-    // 기존 갈래에 같은 id가 여럿이면 아래의 순차 처리로 각 항목을 보존한다.
-    if (byId.size === entries.length) {
-      for (const op of ops) {
-        if (op.op === 'add') byId.set(op.entry.id, op.entry)
+// 긴 대화의 마지막 배열에만 ID 색인을 붙인다. 이미 화면에 넘긴 배열은 바꾸지 않는다.
+// 이전 배열을 분기해 다시 편집할 때는 그 배열로 색인을 새로 만든다.
+const INDEX_AT = 256
+type Positions = Map<string, number | number[]>
+const positions = new WeakMap<Entry[], Positions>()
+
+function entryPositions(entries: Entry[]): Positions {
+  const found = positions.get(entries)
+  if (found) {
+    positions.delete(entries)
+    return found
+  }
+  const index: Positions = new Map()
+  for (let i = 0; i < entries.length; ++i) {
+    const id = entries[i].id
+    const old = index.get(id)
+    if (old === undefined) index.set(id, i)
+    else if (typeof old === 'number') index.set(id, [old, i])
+    else old.push(i)
+  }
+  return index
+}
+
+function indexedOps(entries: Entry[], ops: EntryOp[]) {
+  const index = entryPositions(entries)
+  let next = entries
+  const result = (i: number, op: Extract<EntryOp, { op: 'result' }>) => {
+    const item = next[i]
+    if (item.kind !== 'tool') return
+    if (next === entries) next = entries.slice()
+    next[i] = { ...item, result: op.result, isError: op.isError }
+  }
+  for (const op of ops) {
+    if (op.op === 'add') {
+      const id = op.entry.id
+      const i = index.get(id)
+      if (i === undefined) {
+        index.set(id, next.length)
+        if (ops.length === 1) next = entries.concat([op.entry])
         else {
-          const tool = byId.get(op.toolId)
-          if (tool?.kind === 'tool') byId.set(op.toolId, { ...tool, result: op.result, isError: op.isError })
+          if (next === entries) next = entries.slice()
+          next.push(op.entry)
         }
+      } else {
+        // 갈라낸 대화에는 같은 ID가 여러 개 있을 수 있다. 교체는 첫 항목만 한다.
+        if (next === entries) next = entries.slice()
+        next[typeof i === 'number' ? i : i[0]] = op.entry
       }
-      return Array.from(byId.values())
+    } else {
+      const i = index.get(op.toolId)
+      if (typeof i === 'number') result(i, op)
+      else if (i) for (const k of i) result(k, op)
     }
   }
+  if (next.length >= INDEX_AT) positions.set(next, index)
+  return next
+}
+
+export function applyOps(entries: Entry[], ops: EntryOp[]): Entry[] {
+  if (!ops.length) return entries
+  // 한 번에 연 과거 기록은 읽기만 할 수도 있다. 다음 변경 전에는 색인을 계속 들고 있지 않는다.
+  if (!entries.length && ops.length > 1) {
+    const byId = new Map<string, Entry>()
+    for (const op of ops) {
+      if (op.op === 'add') byId.set(op.entry.id, op.entry)
+      else {
+        const tool = byId.get(op.toolId)
+        if (tool?.kind === 'tool') byId.set(op.toolId, { ...tool, result: op.result, isError: op.isError })
+      }
+    }
+    return Array.from(byId.values())
+  }
+  if (entries.length >= INDEX_AT || ops.length >= 8) return indexedOps(entries, ops)
   // 실시간 변경은 보통 한두 건이다. 필요한 경우에만 배열을 한 번 복사한다.
   let next = entries
   for (const op of ops) {

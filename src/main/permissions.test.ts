@@ -102,3 +102,28 @@ test('저장된 규칙에 맞는 호출은 카드 없이 허용하고 질문은 
   expect(p.list()).toHaveLength(1)
   expect(always).not.toHaveBeenCalled()
 })
+
+test('승인 뒤에는 취소 구독이 남지 않고 이전 신호가 같은 id의 새 승인을 취소하지 않는다', async () => {
+  const p = new PendingRequests(() => {})
+  const ac = new AbortController()
+  const remove = vi.spyOn(ac.signal, 'removeEventListener')
+  const old = p.ask('Read', {}, opts('reuse', ac.signal))
+  p.answer('reuse', { kind: 'allow' })
+  await old
+  const current = p.ask('Read', {}, opts('reuse'))
+  ac.abort()
+  expect(p.list()).toHaveLength(1)
+  expect(remove).toHaveBeenCalledTimes(1)
+  p.answer('reuse', { kind: 'allow' })
+  expect((await current).behavior).toBe('allow')
+})
+
+test('동시에 중복된 승인 id는 두 번째 요청만 거부하고 첫 기다림을 유지한다', async () => {
+  const p = new PendingRequests(() => {})
+  const first = p.ask('Edit', { path: 'first' }, opts('repeat'))
+  const duplicate = p.ask('Edit', { path: 'second' }, opts('repeat'))
+  expect(p.list()[0]).toMatchObject({ input: { path: 'first' } })
+  p.answer('repeat', { kind: 'allow' })
+  expect(await first).toEqual({ behavior: 'allow', updatedInput: { path: 'first' } })
+  expect((await duplicate).behavior).toBe('deny')
+})

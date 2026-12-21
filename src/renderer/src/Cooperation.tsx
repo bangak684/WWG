@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react'
-import { MAX_ASSIGNMENTS, MAX_WORKERS, WORKERS, MAX_JOBS, OUTCOMES, STAGES, STATUSES, TEAM_LEVELS, TEAM_LEVEL_ORDER, ended, teamLimit, teamRequestCount, type DeskAction, type DeskSnapshot, type Job, type Role, type TeamLevel, type TeamPlan, type TeamSlot } from '../../shared/desk'
+import { MAX_ASSIGNMENTS, MAX_WORKERS, MAX_JOBS, outcomeLabel, stageLabel, STATUSES, TEAM_LEVELS, TEAM_LEVEL_ORDER, ended, teamLimit, teamRequestCount, type DeskAction, type DeskSnapshot, type Job, type Role, type TeamLevel, type TeamPlan, type TeamSlot } from '../../shared/desk'
 import { type AgentChoice, type ModelChoice, type SessionView } from '../../shared/types'
 import { errorText } from './chatLogic'
 import { useStored } from './stored'
+import { leadRequest, mayDelegate, routeLabels, routeRole, validRoute, type RouteSlot } from '../../shared/team-settings'
+import { inspectionOnly } from '../../shared/team-intent'
+import { useTeamPreferences } from './TeamPreferences'
 import { agentName, folderName } from './workspace'
 import { useTeamDraft } from './Chat'
 import { Glyph } from './Mark'
@@ -85,7 +88,7 @@ export function TeamSetup(props: TeamSetupProps) {
   const [mode, setMode] = useStored('wwg.teamWorkflow', 'lead')
   return <>
     <div className="team-level-buttons team-workflow" role="group" aria-label="협업 방식">
-      {([['lead', '리드 + 팀'], ['legacy', '단계별 협업']] as const).map(([id, label]) =>
+      {([['lead', '팀 구성'], ['legacy', '단계별 실행']] as const).map(([id, label]) =>
         <button key={id} className={'team-level-btn' + (mode === id ? ' is-on' : '')}
           aria-pressed={mode === id} disabled={props.busy} onClick={() => setMode(id)}>{label}</button>)}
     </div>
@@ -93,54 +96,39 @@ export function TeamSetup(props: TeamSetupProps) {
   </>
 }
 
-const routeLabels = {
-  build: WORKERS.worker, front: WORKERS.front, heavy: WORKERS.heavy, writer: WORKERS.writer,
-  review: '리뷰어', test: '테스터', advisor: '어드바이저', fallback: '한도 초과 시 대체',
-}
-type RouteSlot = keyof typeof routeLabels
-const routeAdvice: Record<RouteSlot, string> = {
-  build: '담당 범위를 구현하고 검증 결과를 보고하세요.',
-  front: '화면과 사용자 흐름을 구현하고 접근성, 반응형 배치와 예외 상태를 확인하세요.',
-  heavy: '복잡한 상태와 의존성을 분석하고 근거에 따라 구현한 뒤 경계 조건을 검증하세요.',
-  writer: '기존 문체와 용어를 지켜 문서 또는 화면 문구를 작성하고 실제 동작과 대조하세요.',
-  review: '파일을 수정하지 말고 결함과 회귀 가능성을 파일 위치, 재현 조건과 함께 보고하세요.',
-  test: '구현을 변경하지 말고 요구사항과 경계 조건을 직접 테스트하고 결과를 보고하세요.',
-  advisor: '구현 전에 계획의 누락과 위험을 검토하세요. 파일을 수정하지 마세요.',
-  fallback: '기존 담당자의 지침을 사용합니다.',
-}
 function LeadSetup({ view, data, agents, busy, start }: TeamSetupProps) {
   const { text, edit, attached, clear, locked } = useTeamDraft(view.key)
-  const [parallel, setParallel] = useStored('wwg.teamParallel', 2)
-  const [limit, setLimit] = useStored('wwg.teamRepairs', 1)
-  const [advisor, setAdvisor] = useStored('wwg.teamAdvisor', false)
-  const [backup, setBackup] = useStored('wwg.teamBackup', false)
-  const [overrides, save] = useStored<Partial<Record<RouteSlot, Role>>>('wwg.teamRoutes', {})
-  const [editing, setEditing] = useState<RouteSlot | null>(null)
+  const { settings, recovered, automatic, setAutomatic, setParallel, setLimit, setAdvisor, setBackup, save } = useTeamPreferences()
+  const { parallel, limit, advisor, backup, overrides } = settings
+  const [manual, setManual] = useState(false)
+  const [editing, selectEditor] = useState<RouteSlot | null>(null)
+  // 이름·지침을 모두 선택하고 지우는 중에는 마지막으로 저장한 역할을 일반 대화에 사용한다.
+  const [unfinished, setUnfinished] = useState<Role | null>(null)
+  const setEditing = (key: RouteSlot | null) => { setUnfinished(null); selectEditor(key) }
+  const changeRole = (key: RouteSlot, role: Role) => {
+    if (!validRoute(role)) { setUnfinished(role); return }
+    setUnfinished(null)
+    save(old => ({ ...old,[key]:role }))
+  }
   const [sending, setSending] = useState(false)
   const enabled = (id: string) => agents.some(a => a.id === id)
-  const resolve = (slot: RouteSlot): Role => {
-    const preset = data?.roles.find(r => r.id === (slot === 'test' ? 'qa' : slot) && enabled(r.agent))
-    const base = overrides[slot] ?? preset
-    return {
-      id: 'route-' + slot, name: overrides[slot]?.name ?? routeLabels[slot],
-      instructions: base?.instructions ?? routeAdvice[slot],
-      agent: base?.agent ?? view.agent, model: base?.model ?? '', effort: base?.effort ?? '',
-    }
-  }
+  const resolve = (slot: RouteSlot) => routeRole(view, overrides, slot)
   const keys = (Object.keys(routeLabels) as RouteSlot[]).filter(k => (k !== 'advisor' || advisor) && (k !== 'fallback' || backup))
   const invalid = keys.find(k => {
     const r = resolve(k)
     return !enabled(r.agent) || !r.name.trim() || !r.instructions.trim()
   })
-  const { agent, model, effort } = resolve('fallback')
+  const { agent, model } = resolve('fallback')
   const builders = (['build', 'front', 'heavy', 'writer'] as const).map(resolve)
   const duplicate = backup && builders.every(r => r.agent === agent && r.model === model)
   const seats = Math.max(2, parallel)
   const problem = !data ? '역할을 불러오고 있습니다.' :
     data.active + seats > MAX_JOBS ? '협업에 필요한 ' + seats + '자리가 비면 시작할 수 있습니다.' :
     view.state === 'requires_action' || view.state === 'running' || view.teamId ? '진행 중인 작업이 끝나면 시작할 수 있습니다.' :
+    !mayDelegate(view) ? '계획·읽기 전용 모드에서는 리드가 직접 응답합니다.' :
     attached ? '첨부를 빼고 프로젝트 안의 파일 경로를 적어 주세요.' :
     text.length > 16000 ? '목표를 16,000자 이내로 줄여 주세요.' :
+    unfinished && editing && keys.includes(editing) ? '빈 이름과 지침은 저장되지 않습니다. 일반 대화에는 이전 설정을 사용합니다.' :
     invalid ? routeLabels[invalid] + '의 CLI, 이름과 지침을 확인하세요.' :
     duplicate ? '대체할 CLI 또는 모델을 워커와 다르게 선택하세요.' : ''
   const disabled = busy || sending || locked
@@ -148,33 +136,27 @@ function LeadSetup({ view, data, agents, busy, start }: TeamSetupProps) {
   const launch = async () => {
     if (blocked) return
     setSending(true)
-    const roles = { build: resolve('build'), review: resolve('review'), test: resolve('test') }
     try {
-      if (await start({
-        type: 'team', key: view.key, prompt: text, limit, roles,
-        build: roles.build.id, review: roles.review.id, test: roles.test.id,
-        routing: {
-          parallel, front: resolve('front'), heavy: resolve('heavy'), writer: resolve('writer'),
-          ...(advisor && { advisor: resolve('advisor') }), ...(backup && { fallback: { agent, model, effort } }),
-        },
-      })) clear()
+      if (await start({ type: 'team', ...leadRequest(view, text, settings) })) clear()
     } finally { setSending(false) }
   }
   const extra = advisor ? 1 : 0
-  const max = 2 + extra + (MAX_ASSIGNMENTS * (backup ? 2 : 1) + 2) * (1 + limit)
+  const inspect = inspectionOnly(text)
+  const minimum = (inspect ? 4 : 5) + extra
+  const workers = MAX_ASSIGNMENTS * (backup ? 2 : 1)
+  const max = 2 + extra + (inspect ? workers + 1 : (workers + 2) * (1 + limit))
   return <>
     <div className="desk-pane team-setup">
       <div className="desk-line">
         <h3>리드 · {agentName(view.agent, agents)}{view.model && ' · ' + view.model}</h3>
         <span className="team-folder" title={view.dir}><Glyph name="folder" size={13} />{folderName(view.dir)}{view.worktree && ' · ' + view.worktree.branch}</span>
       </div>
-      <p className="team-brief">리드가 최대 {MAX_ASSIGNMENTS}개 작업을 나눕니다. 워커들은 같은 폴더에서 범위가 겹치면 순서대로 작업합니다. 구현 후 별도 세션에서 코드 검토와 테스트를 진행합니다.</p>
-      <label className="desk-field">함께 해결할 일
-        <textarea aria-label="협업 목표" autoFocus maxLength={16000} disabled={disabled} value={text}
-          placeholder="원하는 결과와 확인할 조건을 적으세요." onChange={e => edit(e.target.value)} />
-      </label>
+      <label className="team-ai-toggle"><input type="checkbox" checked={automatic} disabled={disabled} onChange={e => setAutomatic(e.target.checked)} />일반 대화에서 AI가 필요할 때 팀 구성</label>
+      {recovered && <p className="notice" role="status">저장된 설정 중 읽을 수 없는 항목에 기본값을 적용했습니다.</p>}
+      <p className="team-brief">평소처럼 메시지를 보내세요. 리드가 직접 처리하거나 최대 {MAX_ASSIGNMENTS}개 작업을 나눕니다. 조사는 근거를 교차 검토합니다. 구현은 겹치는 파일을 순서대로 수정하고 별도 세션에서 검토와 테스트를 합니다.</p>
+      <p className="team-brief">기본값은 현재 대화의 CLI와 모델입니다. 다른 CLI를 지정하면 해당 역할에 요청과 작업 맥락이 전달됩니다. 이미지를 첨부하거나 계획·읽기 전용 모드를 사용하면 리드가 직접 답합니다.</p>
       <div className="team-roles">
-        <label className="desk-field">동시 구현
+        <label className="desk-field">동시 작업
           <select value={parallel} disabled={disabled} onChange={e => setParallel(Number(e.target.value))}>
             {Array.from({ length: MAX_WORKERS }, (_, i) => <option key={i} value={i + 1}>워커 최대 {i + 1}명</option>)}
           </select>
@@ -201,21 +183,31 @@ function LeadSetup({ view, data, agents, busy, start }: TeamSetupProps) {
               <Glyph name="chevronRight" size={12} />
             </button>
             {editing === key && <>
-              <PlanRoleEditor label={routeLabels[key]} modelOnly={key === 'fallback'} role={role} agents={agents} disabled={disabled}
-                onChange={r => save(old => ({ ...old, [key]: r }))} />
-              {overrides[key] && <button className="quiet" disabled={disabled} onClick={() => save(old => {
-                const next = { ...old }
-                delete next[key]
-                return next
-              })}>이 역할 기본값 복원</button>}
+              <PlanRoleEditor label={routeLabels[key]} modelOnly={key === 'fallback'} role={unfinished ?? role} agents={agents} disabled={disabled}
+                onChange={r => changeRole(key,r)} />
+              {unfinished && <small className="notice" role="alert">이름과 지침을 채우면 저장합니다. 이대로 닫으면 이전 값이 유지됩니다.</small>}
+              {overrides[key] && <button className="quiet" disabled={disabled} onClick={() => {
+                setUnfinished(null)
+                save(old => {
+                  const next = { ...old }
+                  delete next[key]
+                  return next
+                })
+              }}>이 역할 기본값 복원</button>}
             </>}
           </div>
         })}
       </div>
+      <button className="quiet team-manual" aria-expanded={manual} onClick={() => setManual(!manual)}>
+        <Glyph name="chevronRight" size={12} />이번 요청은 팀으로 바로 실행</button>
+      {manual && <label className="desk-field">함께 해결할 일
+        <textarea aria-label="협업 목표" autoFocus maxLength={16000} disabled={disabled} value={text}
+          placeholder="원하는 결과와 확인할 조건을 적으세요." onChange={e => edit(e.target.value)} />
+      </label>}
     </div>
     <footer>
-      <small role="status">{problem || '에이전트 요청 ' + (5 + extra) + '–' + max + '회 예상 · 선택한 계정의 사용량이 차감될 수 있습니다.'}</small>
-      <button className="button button-primary" disabled={blocked} onClick={() => void launch()}><Glyph name="play" size={12} />협업 시작</button>
+      <small role="status">{problem || (inspect ? '조사 전용' : '구현과 검증') + '으로 팀을 실행하면 ' + minimum + '–' + max + '회 요청 예상 · 각 계정의 사용량이 차감될 수 있습니다.'}</small>
+      {manual && <button className="button button-primary" disabled={blocked} onClick={() => void launch()}><Glyph name="play" size={12} />팀으로 실행</button>}
     </footer>
   </>
 }
@@ -242,6 +234,7 @@ function LegacyTeamSetup({ view, data, agents, roles, busy, start }: TeamSetupPr
     return r.id === `ai-${slot}` && !!r.name.trim() && !!r.instructions.trim() && usable.some((a) => a.id === r.agent)
   })
   const baseProblem = !data ? '역할을 불러오고 있습니다.' :
+    inspectionOnly(text) ? '조사만 요청할 때는 일반 대화로 보내거나 팀 구성을 사용하세요.' :
     (data.active + 2 > MAX_JOBS) ? '협업에 필요한 두 자리가 비면 시작할 수 있습니다.' :
     view.state === 'requires_action' || view.state === 'running' || view.teamId ? '진행 중인 작업이 끝나면 시작할 수 있습니다.' :
     attached ? '첨부가 포함된 초안입니다. 첨부를 빼고 프로젝트 안의 파일 경로를 적어 주세요.' :
@@ -381,24 +374,25 @@ export function teamLabel(job: Job) {
   if (!job.team) return ''
   const { stage, round, outcome, level } = job.team
   const spec = TEAM_LEVELS[level ?? 'standard']
-  if (outcome) return OUTCOMES[outcome]
+  if (outcome) return outcomeLabel(outcome, job.team.board, level)
   if (ended(job.status)) return STATUSES[job.status]
   if (job.status === 'waiting') return '승인·답변 필요'
+  if (job.team.board?.inspect && stage === 'inspect') return '팀 조사 · ' + job.team.board.tasks.length + '개 작업'
   if (job.team.board && stage === 'build') return '팀 구현 · ' + job.team.board.tasks.length + '개 작업'
-  return (round ? round + '차 수정 · ' : '') + (stage === 'review' && spec.checks.length > 1 ? '검토와 테스트' : STAGES[stage])
+  return (round ? round + '차 수정 · ' : '') + (stage === 'review' && spec.checks.length > 1 && !job.team.board?.inspect ? '검토와 테스트' : stageLabel(stage, job.team.board))
 }
 
-export function TeamTimeline({ root, jobs, views, open }: {
-  root: Job; jobs: Job[]; views: Record<string, SessionView>; open: (step: Job) => void
+export function TeamTimeline({ root, jobs, views, agents, open }: {
+  root: Job; jobs: Job[]; agents?: AgentChoice[]; views: Record<string, SessionView>; open: (step: Job) => void
 }) {
   return <div className="team-progress" aria-label="협업 진행 상황">
-    <div className="desk-line" role="status"><strong>{teamLabel(root)}</strong><small>{TEAM_LEVELS[root.team?.level ?? 'standard'].name} · 재수정 {root.team?.round} / {root.team?.limit}회</small></div>
-    <LeadBoard root={root} jobs={jobs} views={views} open={open} />
+    <div className="desk-line" role="status"><strong>{teamLabel(root)}</strong><small>{root.team?.board?.inspect ? '조사 전용' : <>{TEAM_LEVELS[root.team?.level ?? 'standard'].name} · 재수정 {root.team?.round} / {root.team?.limit}회</>}</small></div>
+    <LeadBoard root={root} jobs={jobs} views={views} agents={agents} open={open} />
     {jobs.filter(j => j.group === root.id && j.step).map(j => {
       const view = j.key && views[j.key]
-      const stage = STAGES[j.step!.stage]
+      const stage = stageLabel(j.step!.stage, root.team?.board)
       const decision = j.step!.verdict
-      const status = decision === 'pass' ? '통과' : decision === 'fix' ? '수정 요청' : decision === 'blocked' ? '확인 필요' : STATUSES[j.status]
+      const status = decision === 'pass' ? '통과' : decision === 'fix' ? root.team?.board?.inspect ? '근거 확인 필요' : '수정 요청' : decision === 'blocked' ? '확인 필요' : STATUSES[j.status]
       const color = decision && decision !== 'pass' ? 'waiting' : j.status
       return <div className="team-step" key={j.id}>
         <button className="quiet" onClick={() => open(j)}>

@@ -201,7 +201,8 @@ export function subagentOptions(defs: AgentDef[], settings: SubagentSettings, de
   if (!roles.length) return {}
   if (settings.mode !== 'active') return { mcpServers }
   const append = [
-    '조사, 코드 읽기, 검토, 테스트 실행처럼 서로 독립된 일은 아래 CLI에 나눠 맡기세요. 여러 건이면 한꺼번에 맡기고 결과를 받아 직접 확인한 뒤 답하세요.',
+    '사용자가 단독 처리를 원하면 위임하지 마세요. 이번 요청에 WWG가 발급한 wwg_ticket이 있으면 WWG 리드 지침을 따르고, 같은 작업을 아래 도구에 중복 배정하지 마세요.',
+    '그 밖에 조사, 코드 읽기, 검토, 테스트 실행처럼 서로 독립된 일은 아래 CLI에 나눠 맡기세요. 여러 건이면 한꺼번에 맡기고 결과를 받아 직접 확인한 뒤 답하세요.',
     '한 줄로 끝나는 일이나 파일 하나를 고치는 일은 직접 하세요.',
     ...roles,
   ].join('\n')

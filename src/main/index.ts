@@ -232,11 +232,15 @@ async function startApp() {
   const expire = setInterval(() => void drafts.expire().catch(e => log.record('app', e)), 3_600_000)
   app.on('will-quit', () => clearInterval(expire))
   const manager = new SessionManager({
+    reportFailure: message => log.record('session', message),
     confirmAccess: ask,
     backupFollowup: (row,retry) => drafts.write(row,retry),
     fileCheckpoints: () => multi.fileCheckpoints !== false,
     turns,
     cancelTeam: id => desk?.cooperation.cancel(id),
+    teamMembers: (dir, agent) => desk?.teamMembers(dir, agent) ?? new Set(),
+    canDelegate: (view, parallel) => desk?.canDelegate(view, parallel) ?? false,
+    delegate: (input, decision) => desk?.collaborate({ type: 'team', ...input }, decision),
     turnEnded: (key, error) => { try { desk?.result(key, error) } catch (err) { log.record('app', err) } },
     sdk: { query, listSessions, getSessionMessages, forkSession, renameSession, deleteSession },
     archive: createArchive(join(app.getPath('userData'), 'archive.json')),

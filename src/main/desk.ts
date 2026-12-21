@@ -8,8 +8,13 @@ import { IMAGE_LIMIT, MAX_IMAGE_BYTES } from '../shared/attachments'
 import { PREVIEW_LIMIT } from '../shared/pictures'
 import { imageType, type ImageGenerator } from './codex-images'
 import { Cooperation } from './cooperation'
+import { roleKey, rolePlan } from './team-settings'
+import { teamMeter } from '../shared/team-activity'
+import { redactCredentials } from './redact'
 import { DeskFiles } from './desk-files'
+import { DeskHistory, type DeskData } from './desk-history'
 import { loadJson, saveJson } from './json-file'
+import type { TeamDecision } from './auto-lead'
 import type { SessionManager } from './sessions'
 
 const name = z.string().trim().max(180).regex(/^[^\0\r\n]*$/)
@@ -19,12 +24,7 @@ export const jobRows = z.array(z.object({
   role: z.string().max(64).optional(), prompt: z.string().trim().min(1).max(32000), model: name, effort: name.max(32), agent: name.min(1).refine((id) => receiver(id) || cliId(id)),
   environment: name, files: z.array(z.string().uuid()).max(6), worktree: z.boolean(),
 })).min(1).max(MAX_JOBS)
-const roleKey = z.string().regex(/^[a-z0-9-]{1,64}$/)
 const teamLevel = z.enum(['quick', 'standard', 'thorough'])
-const rolePlan = z.strictObject({
-  id: roleKey, name: name.min(1).max(48), instructions: z.string().trim().min(1).max(4000),
-  agent: name.min(1), model: name, effort: name.max(32),
-})
 export const teamRequest = z.strictObject({
   type: z.literal('team'), key: z.string().min(1).max(2048), prompt: z.string().trim().min(1).max(16000),
   build: roleKey, review: roleKey, test: roleKey, limit: z.number().int().min(0).max(2),
@@ -48,11 +48,10 @@ function presetRoles(agent: string): Role[] {
   ].map(([id, name, instructions]) => ({ id, name, instructions, agent, model: '', effort: '' }))
 }
 const DAY = 86400000
-type Data = { jobs: Job[]; events: { id: string; task_id: string; kind: string; text: string }[] }
 type Deps = {
   generateImage?: ImageGenerator
   root: string; manager: Pick<SessionManager, 'open' | 'models' | 'setModel' | 'setEffort' | 'send' | 'interrupt'> &
-    Partial<Pick<SessionManager, 'teamView' | 'holdForTeam' | 'releaseTeam'>>
+    Partial<Pick<SessionManager, 'teamView' | 'holdForTeam' | 'releaseTeam' | 'openTeamMember'>>
   agents: () => string[]; folders: () => string[]; emit: (e: WwgEvent) => void
   agentNames?: () => Record<string, string> // CLI id별 표시 이름. AI 팀 구성 안내에 쓴다
   notify: () => void; now?: () => number
@@ -61,8 +60,8 @@ const message = (err: unknown) => err instanceof Error ? err.message : String(er
 
 export class Desk {
   readonly files: DeskFiles
-  private data: Data
-  private path: string
+  private data: DeskData
+  private history: DeskHistory
   private now: () => number
   private live = new Map<string, { job: Job; view: SessionView; pending: string[]; finished: boolean; first?: number }>()
   private waiters = new Set<() => void>()
@@ -84,18 +83,14 @@ export class Desk {
       insert: job => {
         const at = job.step ? this.data.jobs.findLastIndex(j => j.group === job.group) + 1 : 0
         this.data.jobs.splice(at, 0, job)
-        try { this.persist() } catch (err) { this.data.jobs.splice(at, 1); throw err }
+        try { this.persist(job,true) } catch (err) { this.data.jobs.splice(at, 1); throw err }
       },
     })
     const available = deps.agents()
     this.roles = loadJson(join(deps.root, 'roles.json'), (v): v is Role[] => roleList.safeParse(v).success,
       presetRoles(available.includes('codex') ? 'codex' : available[0] ?? 'codex'))
-    this.path = join(deps.root, 'tasks.json')
-    this.data = loadJson(this.path, (v): v is Data => {
-      const d = v as Data
-      return Array.isArray(d?.events) && Array.isArray(d?.jobs) && d.jobs.every((j) =>
-        typeof j?.id === 'string' && /^[a-f0-9-]{36}$/.test(j.id) && Array.isArray(j.files) && Array.isArray(j.artifacts) && Array.isArray(j.updates))
-    }, { jobs: [], events: [] })
+    this.history = new DeskHistory(deps.root)
+    this.data = this.history.load()
     for (const j of this.jobs) {
       delete j.key
       if (!receiver(j.agent) && !ended(j.status)) {
@@ -112,12 +107,24 @@ export class Desk {
       : j.source === 'desktop' && cliId(j.agent))
   }
   get active() { return this.jobs.filter((j) => !j.team && !j.step && !ended(j.status)).length + this.cooperation.slots }
-  collaborate(raw: unknown) {
+  teamMembers(workspace: string, agent: string) {
+    const members = new Set<string>()
+    for (const j of this.data.jobs) {
+      if (j.step && j.role && j.source === 'app' && j.dir === workspace && j.agent === agent && j.sessionId)
+        members.add(j.sessionId)
+    }
+    return members
+  }
+  canDelegate(view: SessionView, parallel: number) {
+    return this.deps.folders().includes(view.workspace ?? view.dir) && this.deps.agents().includes(view.agent) &&
+      !this.live.has(view.key) && this.active + Math.max(2, parallel) <= MAX_JOBS && !this.cooperation.inFolder(view.dir)
+  }
+  collaborate(raw: unknown, decision?: TeamDecision) {
     const req = teamRequest.safeParse(raw)
     if (!req.success) throw new Error('목표와 세 역할, 재수정 횟수를 확인하세요.')
     const slots = teamSlots(req.data.routing)
     if (this.active + slots > MAX_JOBS) throw new Error(`협업에 필요한 ${slots}자리가 비면 시작할 수 있습니다.`)
-    return this.cooperation.start(req.data)
+    return this.cooperation.start(req.data, decision)
   }
   // 협업 전에 AI가 역할과 모델을 제안한다
   async planTeam(raw: unknown): Promise<TeamPlan> {
@@ -148,11 +155,11 @@ export class Desk {
       job.updated = this.now()
     }
     this.images.clear()
-    try { saveJson(this.path, this.data) } catch (err) { console.error('WWG: 이미지 작업 종료 상태 저장 실패', err) }
+    try { this.history.save(this.data) } catch (err) { console.error('WWG: 이미지 작업 종료 상태 저장 실패', err) }
   }
   get desktopRunning() { return this.jobs.some((j) => j.agent === DESKTOP && j.status === 'running') }
-  private persist() {
-    saveJson(this.path, this.data)
+  private persist(changed?: Job, insert = false) {
+    this.history.save(this.data,changed,insert)
     this.deps.notify()
     this.wake()
   }
@@ -183,15 +190,30 @@ export class Desk {
   private change(job: Job, status: Job['status'], error = '') {
     job.updated = this.now()
     job.status = status
-    job.error = error
-    if (ended(status) && job.key && this.live.get(job.key)?.job === job) this.live.delete(job.key)
+    job.error = redactCredentials(error)
+    if (ended(status) && job.key) {
+      const record = this.live.get(job.key)
+      if (record?.job === job) {
+        if (job.step?.turnId && job.step.turnId === record.view.turnId) job.step.meter = teamMeter(record.view)
+        this.live.delete(job.key)
+      }
+    }
     if (job.step) this.cooperation.changed(job)
-    this.persist()
+    this.persist(job)
   }
   get(id: string) {
     const j = this.jobs.find((j) => j.id === id)
     if (!j) throw new Error('작업을 찾지 못했습니다.')
     return j
+  }
+  async openTeamMember(id: string) {
+    const j = this.get(id)
+    if (!j.role || !j.step || j.source !== 'app' || !j.sessionId || !this.deps.manager.openTeamMember ||
+        !this.deps.folders().includes(j.dir) || !this.deps.agents().includes(j.agent)) {
+      throw new Error('이전 담당자 세션을 열 수 없습니다. 팀 카드의 담당자별 결과에서 답변을 확인하세요.')
+    }
+    // 화면은 작업 번호만 보낸다. 저장된 역할의 CLI·폴더·세션이 모두 일치할 때만 연다.
+    return this.deps.manager.openTeamMember(j.dir, j.sessionId, j.agent, j.worktree)
   }
   inbox(id: string) {
     const j = this.get(id)
@@ -202,11 +224,15 @@ export class Desk {
     const j = this.get(id)
     if (!ended(j.status)) throw new Error('실행 중인 작업입니다.')
     if (j.step && this.jobs.some(r => r.team && r.group === j.group && !ended(r.status))) throw new Error('자동 협업이 끝난 후 삭제하세요.')
-    if (j.team) for (const step of this.jobs.filter(r => r.group === id && r.step)) this.files.remove(step.id)
-    this.files.remove(id)
-    this.data.jobs = this.data.jobs.filter((job) => j.team ? job.group !== id : job.id !== id)
-    this.data.events = this.data.events.filter((e) => e.task_id !== id)
-    this.persist()
+    const removed = new Set(j.team ? this.jobs.filter(r => r.group === id).map(r => r.id) : [id])
+    const next = { ...this.data, jobs:this.data.jobs.filter(job => !removed.has(job.id)),
+      events:this.data.events.filter(e => !removed.has(e.task_id)) }
+    // 디스크가 읽기 전용이거나 가득 차서 저장에 실패해도 원래 레코드와 첨부는 남겨 둔다.
+    this.history.save(next,j)
+    this.data = next
+    this.deps.notify()
+    this.wake()
+    for (const key of removed) this.files.remove(key)
   }
   sweep() {
     for (const job of this.jobs) {
@@ -384,7 +410,8 @@ export class Desk {
     if (!('key' in event) || !this.live.has(event.key)) return
     const { job } = this.live.get(event.key)!
     if (event.type === 'gone') this.fail(job, '세션이 닫혔습니다.')
-    if (event.type === 'patch' && (event.patch.state || event.patch.tasks || event.patch.sessionId || event.patch.model)) this.localState(event.key)
+    if (event.type === 'patch' && event.patch.turnId && job.step) job.step.turnId = event.patch.turnId
+    if (event.type === 'patch' && (event.patch.state || event.patch.tasks || event.patch.sessionId || event.patch.model || event.patch.changingMode === false)) this.localState(event.key)
     if (event.type === 'ops') for (const op of event.ops) {
       if (op.op !== 'add') continue
       if (op.entry.kind === 'tool') this.log(job, 'progress', op.entry.name + ' 실행')
@@ -405,7 +432,7 @@ export class Desk {
       return
     }
     if (job.status === 'waiting') this.change(job, 'running')
-    if (view.state !== 'idle' || !current.finished || view.tasks.some((t) => t.status === 'running')) return
+    if (view.state !== 'idle' || view.changingMode || !current.finished || view.tasks.some((t) => t.status === 'running')) return
     const more = current.pending.splice(0)
     if (more.length) {
       current.finished = false
@@ -450,7 +477,7 @@ export class Desk {
   }
   async poll(seconds: number, ack: string[], signal?: AbortSignal) {
     this.lastSeen = this.now()
-    const owns = (e: Data['events'][number]) => this.data.jobs.some((j) =>
+    const owns = (e: DeskData['events'][number]) => this.data.jobs.some((j) =>
       j.id === e.task_id && j.source === 'app' && j.agent === DESKTOP)
     if (ack.length) {
       this.data.events = this.data.events.filter((e) => !owns(e) || !ack.includes(e.id))

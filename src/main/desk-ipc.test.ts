@@ -48,3 +48,27 @@ test('삭제된 연결의 요청을 거절하고 설정과 비밀 값은 응답�
   expect(dispatch).not.toHaveBeenCalled()
   expect(chat).not.toHaveBeenCalled()
 })
+
+test('협업 기록은 해당 리드와 같은 묶음의 담당자만 요청한 시점에 답한다',async () => {
+  const id = crypto.randomUUID()
+  const root = { id,group:id,source:'app',team:{ decisionId:'test' } }
+  const member = { id:crypto.randomUUID(),group:id,step:{} }
+  const unrelated = { id:crypto.randomUUID(),group:'other' }
+  const desk = { jobs:[root,member,unrelated],get:(key:string) => key === id ? root : member } as unknown as Desk
+  let lookup!: (input: unknown) => unknown
+  registerDesk((name,fn) => { if (name === 'wwg:teamHistory') lookup = fn },desk,{} as DesktopLink,() => null)
+  await expect(lookup(id)).resolves.toEqual([root,member])
+  await expect(lookup('../')).rejects.toThrow()
+  await expect(lookup(member.id)).rejects.toThrow()
+})
+
+test('담당자 연결은 앱이 보관한 작업 번호만 받고 렌더러의 CLI와 경로를 받지 않는다',async () => {
+  const id = crypto.randomUUID()
+  const openTeamMember = vi.fn(async () => ({ key:'기존 세션' }))
+  let open!: (input:unknown) => unknown
+  registerDesk((name,fn) => { if (name === 'wwg:openTeamMember') open = fn },
+    { openTeamMember } as unknown as Desk,{} as DesktopLink,() => null)
+  for (const input of [null,'/tmp',{ id,agent:'claude',dir:'/tmp' }]) await expect(open(input)).rejects.toThrow()
+  await expect(open(id)).resolves.toEqual({ key:'기존 세션' })
+  expect(openTeamMember.mock.calls).toEqual([[id]])
+})

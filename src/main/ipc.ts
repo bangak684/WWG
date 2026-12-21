@@ -1,3 +1,4 @@
+import { chatTeams } from './team-settings'
 import { revealFileLink } from './file-links'
 import { importImage, imageUrl } from './image-import'
 import type { ImageIssue } from '../shared/image-import'
@@ -26,7 +27,7 @@ export function registerIpc(deps: {
   uploads?: ImageUploads
   imageIssue?: (issue: ImageIssue) => void
   handle: (channel: string, fn: (...args: unknown[]) => unknown) => void // ipcMain.handle에서 event 인자를 뗀 것
-  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'openSubagent' | 'needsConfirm' | 'send' | 'interrupt' | 'answer' | 'removeAllowRule' | 'models' | 'setModel' | 'setEffort' | 'setPermissionMode' | 'setFastMode' | 'setProvider' | 'setAgent' | 'dirOf' | 'picture'> & Partial<Pick<SessionManager, 'followup'>>
+  manager: Pick<SessionManager, 'list' | 'knows' | 'open' | 'openSubagent' | 'needsConfirm' | 'send' | 'interrupt' | 'reconnect' | 'processSample' | 'answer' | 'removeAllowRule' | 'models' | 'setModel' | 'setEffort' | 'setPermissionMode' | 'setFastMode' | 'setProvider' | 'setAgent' | 'dirOf' | 'picture'> & Partial<Pick<SessionManager, 'followup' | 'unloadWorkers'>>
   providers: Pick<ProviderStore, 'state' | 'save' | 'remove' | 'setFolder'>
   agents: AgentChoice[] // 새 세션에 고를 수 있는 에이전트. 꺼 둔 CLI는 제외
   getWorkspaces: () => string[]
@@ -84,13 +85,17 @@ export function registerIpc(deps: {
     if (!manager.followup || (action !== 'retry' && action !== 'pause' && action !== 'resume' && action !== 'now' && action !== 'remove' && action !== 'edit')) return bad()
     return manager.followup(str(key), str(id), action)
   })
-  on('send', async (key, text, images, effort) => {
+  on('send', async (key, text, images, effort, cooperation) => {
+    const config = cooperation === undefined ? undefined : chatTeams.safeParse(cooperation)
+    if (config && !config.success) throw new Error('자동 협업 설정을 확인하거나 단독 모드를 선택하세요.')
     const level = effort === undefined || effort === null || isEffort(effort) ? effort : bad()
     const k = str(key)
     const t = str(text)
-    const submit = (pics: import('../shared/attachments').ImageInput[] = []) => level === undefined
-      ? pics.length ? manager.send(k, t, pics) : manager.send(k, t)
-      : manager.send(k, t, pics, false, undefined, level)
+    const submit = (pics: import('../shared/attachments').ImageInput[] = []) => {
+      if (config) return manager.send(k, t, pics, false, undefined, level, config.data)
+      if (level !== undefined) return manager.send(k, t, pics, false, undefined, level)
+      return pics.length ? manager.send(k, t, pics) : manager.send(k, t)
+    }
     if (images && typeof images === 'object' && 'tokens' in images) {
       const tokens = ids(images.tokens, MAX_IMAGES)
       const items = uploads.take(tokens)
@@ -104,6 +109,13 @@ export function registerIpc(deps: {
     return true
   })
   on('interrupt', async (key) => manager.interrupt(str(key)))
+  on('reconnect', async key => manager.reconnect(str(key)))
+  on('unloadWorkers', async keys => {
+    if (!manager.unloadWorkers || !Array.isArray(keys) || !keys.length || keys.length > 64 ||
+        keys.some(k => typeof k !== 'string' || !k || k.length > 2048)) return bad()
+    manager.unloadWorkers(keys)
+  })
+  on('processSample', async key => manager.processSample(str(key)))
   on('answer', async (key, requestId, answer) => manager.answer(str(key), str(requestId), isAnswer(answer) ? answer : bad()))
   on('removeAllowRule', async (key, ruleId) => manager.removeAllowRule(str(key), str(ruleId)))
   on('models', async (key) => manager.models(str(key)))

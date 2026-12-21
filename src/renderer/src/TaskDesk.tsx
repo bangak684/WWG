@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { modelLabel } from '../../shared/models'
+import { sameLeader } from './LeadBoard'
 import { IMAGE_LIMIT } from '../../shared/attachments'
 import { DesktopConnect } from './DesktopConnect'
 import { ResultFile } from './RemoteChat'
@@ -17,6 +19,7 @@ import { PictureSession } from './Picture'
 import { getDraft, putDraft } from './draftShelf'
 import { TeamSetup, TeamTimeline, teamLabel } from './Cooperation'
 import { Teams } from './Teams'
+import { TeamMode } from './TeamPreferences'
 import { batchDraft, batchSummary, jobFilter, readBatch, teamDrafts, type JobFilter, type Draft } from './deskHelpers'
 
 type Props = {
@@ -148,8 +151,8 @@ function Detail({ job, view, go, act, reuse, mainOnly, timeline }: { timeline?: 
     {timeline}
     {job.roleInstructions && <details className="desk-events"><summary>역할 · {job.roleName}</summary><p>{job.roleInstructions}</p></details>}
     <p className="desk-prompt">{job.prompt}</p>
-    <small>요청　{job.model || '기본 모델'} · {job.effort || '자동'}{remote ? ' · ' + (job.environment || '자동 환경') : job.worktree ? ' · 워크트리' : ''}</small>
-    {(job.usedModel || job.usedEffort) && <small>실제　{[job.usedModel, job.usedEffort].filter(Boolean).join(' · ')}</small>}
+    <small>요청　{modelLabel(job.model) || '기본 모델'} · {job.effort || '자동'}{remote ? ' · ' + (job.environment || '자동 환경') : job.worktree ? ' · 워크트리' : ''}</small>
+    {(job.usedModel || job.usedEffort) && <small>실제　{[modelLabel(job.usedModel), job.usedEffort].filter(Boolean).join(' · ')}</small>}
     {job.files.length > 0 && <small>첨부　{job.files.map((f) => f.name).join(' · ')}</small>}
     {job.status === 'queued' && <p className="desk-callout">작업을 가져갈 때까지 기다립니다. 설정에서 수신 상태를 확인하세요.</p>}
     {job.updates.length > 0 && <details open={!done} className="desk-events"><summary>작업 기록 {job.updates.length}</summary>
@@ -181,8 +184,8 @@ export function ChatTasks({ openImage, data, onData, mainOnly, page, setPage, co
   const runningTeam = data?.jobs.find(j => j.team && j.id === leader?.teamId)
   const [dismissed, dismiss] = useState('')
   const latestQuestion = leader?.entries.findLast(e => e.kind === 'user')?.text.trim()
-  const lastTeam = !runningTeam && leader && data?.jobs.find(j => j.team && ended(j.status) && j.prompt === latestQuestion &&
-    (j.key === sessionKey || (leader.sessionId && leader.sessionId === j.sessionId)))
+  const lastTeam = !runningTeam && leader && data?.jobs.find(j => j.team && !j.team.decisionId && ended(j.status) && j.prompt === latestQuestion &&
+    sameLeader(leader,j))
   const openRecord = (id: string) => {
     setError('')
     setSelected(id)
@@ -255,13 +258,12 @@ export function ChatTasks({ openImage, data, onData, mainOnly, page, setPage, co
   }
   return <section className="chat-tasks" aria-label="대화 작업">
     <div className="task-actions">
-      <button className="quiet" aria-expanded={page === 'compose'} disabled={busy} onClick={() => { setError(''); setPage(page === 'compose' ? null : 'compose') }}>
-        <Glyph name="parallel" size={13} />작업 나누기</button>
+      <button className="quiet" title="여러 요청을 직접 나누어 보내기" aria-expanded={page === 'compose'} disabled={busy} onClick={() => { setError(''); setPage(page === 'compose' ? null : 'compose') }}>
+        <Glyph name="parallel" size={13} />일괄 실행</button>
       {runningTeam ? <button className="quiet team-indicator" title="자동 협업 진행 상황과 승인 보기" onClick={() => openRecord(runningTeam.id)}>
         <Glyph name="users" size={13} />{teamLabel(runningTeam)}</button>
-        : canLead && <button className="quiet" aria-expanded={page === 'team'} disabled={busy}
-          onClick={() => { setError(''); setPage(page === 'team' ? null : 'team') }}>
-          <Glyph name="users" size={13} />자동 협업</button>}
+        : canLead && <TeamMode view={leader} expanded={page === 'team'} busy={busy}
+          onSettings={() => { setError(''); setPage(page === 'team' ? null : 'team') }} />}
       <button className="quiet" aria-expanded={page === 'jobs'} disabled={busy} onClick={() => { setError(''); setPage(page === 'jobs' ? null : 'jobs') }}>
         <Glyph name="clock" size={13} />작업 기록{active > 0 && ' · ' + active}</button>
       {!page && openImage && <button className="quiet image-action" title="기존 ChatGPT 로그인으로 GPT 이미지 대화 열기" onClick={openImage}>
@@ -271,7 +273,7 @@ export function ChatTasks({ openImage, data, onData, mainOnly, page, setPage, co
     {!page && lastTeam && lastTeam.id !== dismissed && <div className="team-outcome" role="status">
       <button className="quiet" title={lastTeam.error || lastTeam.prompt} onClick={() => openRecord(lastTeam.id)}>
         <span className={'desk-status is-' + lastTeam.status}>{teamLabel(lastTeam)}</span>
-        <span>{lastTeam.team?.board ? '리드 + 팀' : '자동 협업'} · {TEAM_LEVELS[lastTeam.team?.level ?? 'standard'].name} · 재수정 {lastTeam.team?.round}회</span><Glyph name="chevronRight" size={12} /></button>
+        <span>{lastTeam.team?.board?.inspect ? '조사 전용' : <>{lastTeam.team?.board ? '리드 + 팀' : '자동 협업'} · {TEAM_LEVELS[lastTeam.team?.level ?? 'standard'].name} · 재수정 {lastTeam.team?.round}회</>}</span><Glyph name="chevronRight" size={12} /></button>
       <button className="icon-button" aria-label="협업 결과 닫기" onClick={() => dismiss(lastTeam.id)}><Glyph name="close" size={12} /></button>
     </div>}
     {page && <div className="task-desk inline-tasks">
@@ -342,7 +344,7 @@ export function ChatTasks({ openImage, data, onData, mainOnly, page, setPage, co
         </div>)}
       </aside>
       <section className="desk-pane">{current ? <Detail mainOnly={mainOnly} key={current.id} job={current} view={views[current.key ?? '']} act={act}
-        timeline={current.team ? <TeamTimeline root={current} jobs={data?.jobs ?? []} views={views} open={step => openRecord(step.id)} />
+        timeline={current.team ? <TeamTimeline root={current} agents={agents} jobs={data?.jobs ?? []} views={views} open={step => openRecord(step.id)} />
           : current.step && <button className="quiet" onClick={() => openRecord(current.group)}>전체 협업 보기</button>}
         go={() => { close(); go(current) }} reuse={() => {
           const next = { ...fresh(current.agent, current.worktree), role: current.role, prompt: current.prompt, environment: current.environment, model: current.model, effort: current.effort }

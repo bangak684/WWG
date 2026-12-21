@@ -7,7 +7,7 @@ import { createPictureStore, readPicture } from './pictures'
 import { PREVIEW_LIMIT } from '../shared/pictures'
 
 const folders: string[] = []
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=', 'base64')
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAMAAABg3Am1AAAAA1BMVEVqWs7esilFAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAGUlEQVRIie3BgQAAAADDoPlT3+AEVQEA0DEJMAAByFz+gAAAAABJRU5ErkJggg==', 'base64')
 const data = 'data:image/png;base64,' + png.toString('base64')
 function setup() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'wwg-media-')))
@@ -86,4 +86,10 @@ test('사진 앱에서 가져온 TIFF는 프로젝트 밖 접근 승인 후 PNG�
   expect(await readPicture(dir, external)).toEqual({ problem: 'outside' })
   const result = await readPicture(dir, external, async () => true)
   expect(result).toMatchObject({ data: expect.stringMatching(/^data:image\/png;base64,/) })
+})
+
+test('PNG 서명이 정상이어도 해독할 수 없는 원본을 성공으로 표시하지 않는다', async () => {
+  const dir = setup()
+  writeFileSync(join(dir, 'truncated.png'), png.subarray(0,65))
+  expect(await readPicture(dir,'truncated.png')).toEqual({ problem:'format' })
 })

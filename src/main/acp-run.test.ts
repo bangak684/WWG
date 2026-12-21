@@ -11,6 +11,7 @@ import { DEFAULT_COMPACT } from '../shared/compaction'
 import { acpSdk } from './acp'
 import { createSessionIndex, type AgentDef } from './agents'
 import { SessionManager, type Sdk } from './sessions'
+import { createQueue } from './queue'
 import { createUsageStore } from './usage'
 
 // 가짜 ACP 에이전트를 실제 자식 프로세스로 띄워, 세션 관리부터 끝까지 지나가 본다
@@ -374,7 +375,7 @@ test('응답 중 보고된 컨텍스트와 토큰을 즉시 표시하고 최종�
   expect(view.contextReport?.turn).toBe(first)
 })
 
-const attachedPng = { mediaType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=' }
+const attachedPng = { mediaType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAMAAABg3Am1AAAAA1BMVEVqWs7esilFAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAGUlEQVRIie3BgQAAAADDoPlT3+AEVQEA0DEJMAAByFz+gAAAAABJRU5ErkJggg==' }
 
 test('일반 대화에서 초기화 직후 글과 이미지 여러 장, 이미지만 있는 요청을 순서대로 보낸다', async () => {
   const { manager, dir } = setup({ args: [FAKE, '', 'images'] })
@@ -742,4 +743,223 @@ test('DeepSeek 사본 변환 실패 시 일부만 전송하지 않고 같은 세
   expect(view.state).toBe('idle')
   await manager.send(view.key, '복구')
   await vi.waitFor(() => expect(lines(view)).toEqual(['user: 복구', 'assistant: 복구']))
+})
+
+function lifecycle() {
+  const dir = mkdtempSync(join(tmpdir(), 'wwg-link-'))
+  dirs.push(dir)
+  const file = join(dir, 'rpc')
+  const { manager, events } = setup({ args: [FAKE, file, 'lifecycle'] })
+  const calls = () => readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  return { manager, events, dir, calls }
+}
+
+test('실행 중 종료는 자동 전송하지 않고 같은 세션과 모델로 수동 재연결한다', async () => {
+  const { manager, dir, calls } = lifecycle()
+  const v = await manager.open(dir, null, 'fake')
+  await manager.setModel(v.key, 'b/two')
+  await manager.send(v.key, '실행 중 종료')
+  await manager.send(v.key, '보류')
+  await vi.waitFor(() => expect(v.state).toBe('error'))
+  expect(v.health).toMatchObject({ connection: 'lost', cause: 'stopped' })
+  expect(v.outbox?.paused).toBeTruthy()
+  await manager.reconnect(v.key)
+  expect(v.health?.connection).toBe('connected')
+  expect(v.state).toBe('idle')
+  expect(v.model).toBe('b/two')
+  expect(v.outbox?.paused).toBeTruthy()
+  expect(calls().filter(c => c.method === 'session/prompt')).toHaveLength(1)
+  expect(calls().filter(c => c.method === 'session/load')).toMatchObject([{ sessionId: 'fake-1' }])
+  await manager.followup(v.key, v.outbox!.items[0].id, 'resume')
+  await vi.waitFor(() => expect(lines(v).at(-1)).toBe('assistant: b/two 보류'))
+  expect(calls().filter(c => c.method === 'session/prompt')).toHaveLength(2)
+  expect(v.usage?.outputTokens).toBe(3)
+})
+
+test('응답이 끝난 뒤에만 끊어진 유휴 연결을 한 번 복원하고 프롬프트를 반복하지 않는다', async () => {
+  const { manager, dir, calls, events } = lifecycle()
+  const v = await manager.open(dir, null, 'fake')
+  await manager.send(v.key, '유휴 종료')
+  await vi.waitFor(() => expect(v.health?.connection).toBe('recovering'))
+  await vi.waitFor(() => expect(v.health?.connection).toBe('connected'), { timeout: 4000 })
+  expect(calls().filter(c => c.method === 'session/load')).toHaveLength(1)
+  expect(calls().filter(c => c.method === 'session/prompt')).toHaveLength(1)
+  expect(lines(v)).toEqual(['user: 유휴 종료', 'assistant: a/one 유휴 종료'])
+  expect(events.some(e => e.type === 'patch' && e.patch.health?.firstOutputAt)).toBe(true)
+  expect(v.health?.finishedAt).toBeGreaterThanOrEqual(v.health!.firstOutputAt!)
+  await manager.send(v.key, '계속')
+  await vi.waitFor(() => expect(lines(v).at(-1)).toBe('assistant: a/one 계속'))
+  expect(v.usage?.outputTokens).toBe(6)
+})
+
+test('중단 명령을 무시한 ACP는 제한 시간 뒤 닫고 부분 응답과 대기열을 보존한다', async () => {
+  const { manager, dir, calls } = lifecycle()
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, '중단 무시')
+  await manager.send(view.key, '다음 요청')
+  await vi.waitFor(() => expect(view.streamingText).toBe('부분 응답'))
+  await expect(manager.reconnect(view.key)).rejects.toThrow('실행 중')
+  vi.useFakeTimers()
+  try {
+    await manager.interrupt(view.key)
+    expect(view.health?.connection).toBe('stopping')
+    await vi.advanceTimersByTimeAsync(8100)
+    expect(view.state).toBe('error')
+    expect(view.health).toMatchObject({ connection: 'lost', cause: 'timeout' })
+    expect(lines(view)).toContain('assistant: 부분 응답')
+    expect(view.streamingText).toBe('')
+    expect(view.outbox?.paused).toBeTruthy()
+  } finally { vi.useRealTimers() }
+  await manager.reconnect(view.key)
+  expect(calls().filter(c => c.method === 'session/prompt')).toHaveLength(1)
+  expect(view.outbox?.items[0].preview).toBe('다음 요청')
+})
+
+test('초기화 직후 중단한 요청은 CLI 준비가 끝나도 뒤늦게 전송하지 않는다', async () => {
+  const { manager, dir, calls } = lifecycle()
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, '보내지 말기')
+  await manager.interrupt(view.key)
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(calls().filter(c => c.method === 'session/prompt')).toHaveLength(0)
+  await manager.send(view.key, '실제 요청')
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(calls().filter(c => c.method === 'session/prompt')).toHaveLength(1)
+  expect(lines(view)).toContain('assistant: a/one 실제 요청')
+})
+
+test('재개를 지원하지 않는 연결은 재연결 요청으로 닫지 않는다', async () => {
+  const { manager, dir } = setup({ args: [FAKE, '', 'unsupported'] })
+  const view = await manager.open(dir, null, 'fake')
+  await manager.models(view.key)
+  await expect(manager.reconnect(view.key)).rejects.toThrow('현재 연결을 유지')
+  await manager.send(view.key, '사용량')
+  await vi.waitFor(() => expect(view.turnUsage?.outputTokens).toBe(5))
+})
+
+test('초기화 중 이미지와 글을 연달아 보내도 글이 먼저 전달되지 않는다', async () => {
+  const { manager, dir } = setup({ args: [FAKE, '', 'files'] })
+  const view = await manager.open(dir, null, 'fake')
+  const image = manager.send(view.key, '첫 이미지', [attachedPng])
+  await manager.send(view.key, '뒤의 글')
+  expect(view.outbox?.items[0].preview).toBe('뒤의 글')
+  await image
+  await vi.waitFor(() => expect(lines(view)).toHaveLength(4))
+  expect(lines(view)[0]).toBe('user: 첫 이미지')
+  expect(lines(view)[1]).toContain('첨부 이미지 파일 ')
+  expect(lines(view).slice(2)).toEqual(['user: 뒤의 글', 'assistant: 뒤의 글'])
+  expect(view.state).toBe('idle')
+  expect(view.outbox).toBeUndefined()
+})
+
+test('이미지 전송 준비 중 중단하면 첨부와 대기 메시지 모두 뒤늦게 내보내지 않는다', async () => {
+  const { manager, dir } = setup({ args: [FAKE, '', 'images'] })
+  const view = await manager.open(dir, null, 'fake')
+  const sending = manager.send(view.key, '전송 금지', [attachedPng])
+  await manager.send(view.key, '보류할 글')
+  await manager.interrupt(view.key)
+  await expect(sending).rejects.toThrow('이미지 전송을 중단')
+  expect(view.state).toBe('idle')
+  expect(view.entries).toHaveLength(0)
+  expect(view.outbox?.paused).toBeTruthy()
+  await manager.followup(view.key, view.outbox!.items[0].id, 'resume')
+  await vi.waitFor(() => expect(lines(view)).toEqual(['user: 보류할 글', 'assistant: 보류할 글']))
+})
+
+test('유휴 복원 직후 다시 죽은 어댑터는 자동으로 계속 띄우지 않는다', async () => {
+  const { manager, dir } = setup({ args: [FAKE, '', 'repeat-crash'] })
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, '유휴 종료')
+  await vi.waitFor(() => expect(view.health?.connection).toBe('recovering'))
+  await vi.waitFor(() => expect(view.health?.connection).toBe('lost'), { timeout: 4000 })
+  expect(view.state).toBe('error')
+  expect(lines(view).filter(x => x.startsWith('user:'))).toHaveLength(1)
+})
+
+test('사고 과정의 신호만 진단에 남기고 답변을 시작한 것으로 세지 않는다', async () => {
+  const { manager, dir, events } = lifecycle()
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, '생각 중')
+  await vi.waitFor(() => expect(view.health?.phase).toBe('reasoning'))
+  expect(view.health?.firstOutputAt).toBeUndefined()
+  expect(view.streamingText).toBe('')
+  expect(JSON.stringify(events)).not.toContain('진단에 담지 않을 텍스트')
+})
+
+test('연결을 닫을 때 입력 종료와 SIGTERM을 모두 무시하는 CLI도 정리한다', async () => {
+  const children = () => process.getActiveResourcesInfo().filter(x => x === 'ProcessWrap').length
+  await vi.waitFor(() => expect(children()).toBe(0))
+  const { manager, dir } = setup({ args: [FAKE, '', 'ignore-stop'] })
+  const view = await manager.open(dir, null, 'fake')
+  await manager.models(view.key)
+  expect(children()).toBe(1)
+  await manager.closeAll()
+  await vi.waitFor(() => expect(children()).toBe(0), { timeout: 3600 })
+})
+
+test('일반 ACP의 답변 속도도 보이는 창과 무관하게 측정하고 실제 사용량을 한 번만 집계한다', async () => {
+  const { dir, manager, events } = setup()
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, '실시간')
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  const frames = events.flatMap(e => e.type === 'patch' && e.patch.turnLive ? [e.patch.turnLive] : [])
+  expect(frames.some(f => f.phase === 'answer' && f.rate && f.rate > 0)).toBe(true)
+  expect(view.turnLive).toMatchObject({ source: 'cli', phase: 'done', average: expect.any(Number), estimated: false, outputTokens: 8 })
+  expect(view.health?.peakRate).toBeGreaterThan(0)
+  expect(view.turnUsage).toMatchObject({ inputTokens: 20, outputTokens: 8, totalTokens: 28 })
+  expect(view.usage?.outputTokens).toBe(8)
+})
+
+test('DeepSeek에서 이미지 헤더만 정상인 작은 PNG를 보내기 전에 거절하고 다음 사진은 같은 세션으로 보낸다', async () => {
+  const { dir, manager } = setup({ id:'deepseek', args:[FAKE,'','images'] })
+  const view = await manager.open(dir,null,'deepseek')
+  const damaged = { mediaType:'image/png', data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=' }
+  await expect(manager.send(view.key, '손상된 그림', [attachedPng,damaged])).rejects.toThrow('DeepSeek에서 이미지를 읽을 수 없습니다.')
+  expect(view.entries).toHaveLength(0)
+  const sessionId = view.sessionId
+  await manager.send(view.key, '정상 그림', [attachedPng])
+  await vi.waitFor(() => expect(lines(view).at(-1)).toContain('image/png:'))
+  expect(view.sessionId).toBe(sessionId)
+})
+
+test.each(['old','refuse','permission','worker'])('내장 배정 서버 수명과 등록 실패 처리 · %s',async mode => {
+  const dir = mkdtempSync(join(tmpdir(),'wwg-team-acp-'))
+  dirs.push(dir)
+  const log = join(dir,'calls')
+  const sdk = acpSdk({ id:'codex',name:'Codex',command:process.execPath,args:[FAKE,log,'supportsHttp',mode] },
+    createSessionIndex(join(dir,'sessions.json')))
+  const queue = createQueue<never>()
+  const manual = vi.fn(async () => ({ behavior:'deny' as const,message:'거절' }))
+  const run = sdk.query({
+    prompt:queue.iterable, options:{ cwd:dir,env:{ PATH:process.env.PATH },canUseTool:manual },delegated:mode === 'worker',
+    teamBridge:{ propose:vi.fn(),accepts:input => (input as {wwg_ticket?:string})?.wwg_ticket === 'valid' },
+  })
+  queue.push({ type:'user',message:{role:'user',content:'일반 질문'} } as never)
+  queue.end()
+  const messages = []
+  let failure = ''
+  try {
+    for await (const msg of run) messages.push(msg)
+  } catch (error) {
+    failure = String(error)
+  } finally {
+    run.close()
+  }
+  const calls = readFileSync(log,'utf8').trim().split('\n').map(s => JSON.parse(s))
+  const opens = calls.filter(c => c.method === 'session/new')
+  expect(opens).toHaveLength(mode === 'old' ? 2 : 1)
+  expect(opens[0].mcpServers).toHaveLength(mode === 'worker' ? 0 : 1)
+  expect(calls.filter(c => c.method === 'session/prompt')).toHaveLength(mode === 'refuse' ? 0 : 1)
+  if (mode === 'old') expect(opens[1].mcpServers).toEqual([])
+  if (mode === 'refuse') {
+    expect(failure).toContain('permission denied')
+    expect(failure).not.toMatch(/\/mcp\/[0-9a-f]{64}/)
+  } else {
+    expect(failure).toBe('')
+    if (mode === 'permission') {
+      expect(manual).toHaveBeenCalledTimes(2)
+      expect(JSON.stringify(messages)).toContain('yes,no,no,no,no,취소')
+    } else expect(JSON.stringify(messages)).toContain('받은 글 일반 질문')
+  }
+  if (mode !== 'worker') await expect(fetch(opens[0].mcpServers[0].url)).rejects.toThrow()
 })

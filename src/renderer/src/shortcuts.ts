@@ -1,5 +1,5 @@
 import { searchLabel, searchTerms } from './workspace'
-import type { AgentChoice, PendingRequest } from '../../shared/types'
+import type { AgentChoice, PendingRequest, SessionView } from '../../shared/types'
 import { allRows, type AppState, type Found } from './store'
 
 export type Shortcut = { type: 'home' } | { type: 'tab'; delta: 1 | -1 } | { type: 'nextWaiting' } | { type: 'find' } | { type: 'new' } | { type: 'jump'; index: number } | { type: 'interrupt' } | { type: 'approve' } | { type: 'deny' } | { type: 'settings' } | { type: 'list' } | { type: 'rail' } | { type: 'focus' } | { type: 'search' } | { type: 'step'; delta: 1 | -1 }
@@ -56,6 +56,21 @@ export function permissionTarget(pending: PendingRequest[], focused?: string) {
   const current = pending.find((p) => p.id === focused)
   if (current?.kind === 'question' || !pending.some((p) => p.kind === 'permission')) return null
   return { id: (current ?? pending[0]).id, focus: !current && pending.length > 1 }
+}
+
+// 각 CLI의 도구 번호는 그 세션 안에서만 고유하다. 포커스가 다른 세션에 있으면 대신 승인하지 않는다.
+export function groupPermissionTarget(leader: SessionView, views: Record<string, SessionView>, focused?: { key?: string; id?: string }) {
+  const sessions = leader.teamId && !leader.subagent
+    ? [leader, ...Object.values(views).filter(v => v.key !== leader.key && v.teamId === leader.teamId)]
+    : [leader]
+  const requests = sessions.flatMap(v => v.pending.map(p => ({ key: v.key, request: p })))
+  const current = focused && requests.find(item => item.key === focused.key && item.request.id === focused.id)
+  if (focused && !current) return null
+  const selected = current ?? requests[0]
+  if (!selected) return null
+  const result = permissionTarget(requests.map((item, i) => ({ ...item.request, id: String(i) })),
+    current ? String(requests.indexOf(current)) : undefined)
+  return result && { key: selected.key, id: selected.request.id, focus: result.focus }
 }
 
 // 화면에 보여 주는 단축키 안내. 앞의 넷은 빈 화면에도 나온다

@@ -7,6 +7,7 @@ import type { ImageInput } from './attachments'
 import type { ProviderInput, ProviderState } from './providers'
 import type { CliLimits } from './limits'
 import type { ModelSettings } from './models'
+import type { TeamSettings } from './team-settings'
 import type { MultiSettings } from './multi'
 import type { SubagentSettings } from './subagents'
 import type { Usage, UsageReport } from './usage'
@@ -16,8 +17,8 @@ export type PermissionModeChoice = 'default' | 'acceptEdits' | 'plan' | 'auto' |
 
 export type Entry =
   | { kind: 'user'; id: string; text: string; images?: number; previews?: string[] } // images: 함께 보낸 이미지 장수
-  | { kind: 'assistant'; id: string; text: string; picture?: string }
-  | { kind: 'tool'; id: string; name: string; input: unknown; result?: string; isError?: boolean }
+  | { kind: 'assistant'; id: string; text: string; picture?: string; decisionId?: string }
+  | { kind: 'tool'; id: string; name: string; input: unknown; result?: string; isError?: boolean; decisionId?: string }
   | { kind: 'error'; id: string; text: string }
   | { kind: 'note'; id: string; text: string } // 대화 사이에 남기는 알림 한 줄(자동 압축)
 
@@ -87,10 +88,13 @@ export type QueuedMessage = { backup?: 'saving' | 'saved' | 'failed'; id: string
 export type Outbox = { items: QueuedMessage[]; paused?: string; delivering?: string; interrupting?: string }
 export type Origin = { key: string; sessionId: string | null; title: string; kind: 'fork' | 'aside'; questions: number; clipped: boolean; attachments: number }
 export type SessionView = {
+  health?: import('./session-health').SessionHealth
   origin?: Origin
   outbox?: Outbox
-  checkpoints?: { id: string; count: number; undo: boolean; reason?: string }[]
+  checkpoints?: { id: string; count: number; undo: boolean; reason?: string; team?: boolean }[]
   teamId?: string
+  teamRole?: 'lead' | 'worker' | 'reviewer'
+  workerEndedAt?: number // 원본 대화를 다시 열 수 있는 종료된 담당자
   teamResult?: { status: 'done' | 'failed' | 'canceled'; text: string }
   imageInput?: boolean // ACP 초기화 전에는 미정. false면 메시지에 임시 파일 경로를 붙인다.
   subagent?: boolean
@@ -138,7 +142,7 @@ export type WwgEvent =
   | { type: 'ops'; key: string; ops: EntryOp[] }
   | { type: 'delta'; key: string; text: string }
   | { type: 'opened'; view: SessionView } // 화면이 열지 않은 세션(예약 실행)이 생겼다. 선택은 바꾸지 않는다
-  | { type: 'gone'; key: string } // 워크트리를 지워서 더 열 수 없는 세션
+  | { type: 'gone'; key: string; unloaded?: true } // unloaded는 원본을 그대로 두고 화면만 내린 경우
   | { type: 'schedules'; schedules: Schedule[] }
   | { type: 'select'; key: string } // 알림을 눌렀을 때 그 세션을 화면에 연다
 
@@ -161,6 +165,8 @@ export interface WwgApi {
   writeDraft(input: StoredDraft, retry?: boolean): Promise<void>
   imageConnection(): Promise<import('./image-generation').ImageStatus>
   desk(action: import('./desk').DeskAction): Promise<import('./desk').DeskSnapshot>
+  openTeamMember(id: string): Promise<SessionView>
+  teamHistory(id: string): Promise<import('./desk').Job[]>
   teamPlan(input: import('./desk').TeamPlanInput): Promise<import('./desk').TeamPlan>
   deskPicture(jobId: string, fileId: string): Promise<string>
   deskFiles(): Promise<import('./desk').DeskFile[]>
@@ -191,9 +197,12 @@ export interface WwgApi {
   stageImage(bytes: Uint8Array): Promise<string>
   discardImages(ids: string[]): Promise<void>
   followup(key: string, id: string, action: FollowupAction): Promise<{ text: string; effort: string | null } | null>
-  send(key: string, text: string, images?: ImageInput[] | { tokens: string[] }, effort?: string | null): Promise<boolean> // 확인 창에서 취소하면 false. CLI에 맞춰 이미지 블록 또는 첨부 파일로 전달한다
+  send(key: string, text: string, images?: ImageInput[] | { tokens: string[] }, effort?: string | null, cooperation?: TeamSettings): Promise<boolean> // 확인 창에서 취소하면 false. CLI에 맞춰 이미지 블록 또는 첨부 파일로 전달한다
   pathForFile(file: File): string // 끌어 놓은 파일의 경로. 메인 프로세스를 거치지 않는다
   interrupt(key: string): Promise<void>
+  reconnect(key: string): Promise<void>
+  unloadWorkers(keys: string[]): Promise<void>
+  processSample(key: string): Promise<import('./session-health').ProcessSample | null>
   answer(key: string, requestId: string, answer: RequestAnswer): Promise<void>
   removeAllowRule(key: string, ruleId: string): Promise<void> // 그 세션의 폴더와 에이전트에 있는 규칙만 지운다
   models(key: string): Promise<ModelChoice[]>

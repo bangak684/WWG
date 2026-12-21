@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest'
 import type { Entry, GitInfo, WwgEvent } from '../shared/types'
 import { CANCEL_MESSAGE } from './permissions'
+import { DEFAULT_TEAM } from '../shared/team-settings'
 import { isRecentExternal, NEW_SESSION_TITLE, NO_CHECKPOINT, NOT_LOGGED_IN_HINT, NOT_SAVED_YET, PROVIDER_HINT, REWIND_BUSY, SessionManager, type Sdk } from './sessions'
 
 const DIR = '/tmp/wwg-프로젝트'
@@ -8,6 +9,7 @@ const NOW = 1_800_000_000_000
 const NO_GIT: GitInfo = { isRepo: false, branch: null, changes: [] }
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+const messageBody = (content: unknown) => Array.isArray(content) ? content.map(b => b.text).join('\n') : String(content)
 
 type Item = { msg?: unknown; error?: Error; done?: true }
 
@@ -40,7 +42,7 @@ function fakeQuery(params: { prompt: AsyncIterable<{ message: { content: unknown
   }
 }
 
-function setup(over: { confirmAccess?: (message:string, button:string) => Promise<boolean>; agents?: Record<string, unknown>; sessions?: unknown[]; messages?: unknown[]; providers?: unknown; library?: (agent: string) => Record<string, unknown>; usage?: unknown; compact?: unknown; context?: Record<string, unknown> } = {}) {
+function setup(over: { teamMembers?: ConstructorParameters<typeof SessionManager>[0]['teamMembers']; delegate?: ConstructorParameters<typeof SessionManager>[0]['delegate']; confirmAccess?: (message:string, button:string) => Promise<boolean>; agents?: Record<string, unknown>; sessions?: unknown[]; messages?: unknown[]; providers?: unknown; library?: (agent: string) => Record<string, unknown>; usage?: unknown; compact?: unknown; context?: Record<string, unknown> } = {}) {
   const clock = { now: NOW }
   const runs: ReturnType<typeof fakeQuery>[] = []
   const sdk = {
@@ -52,6 +54,8 @@ function setup(over: { confirmAccess?: (message:string, button:string) => Promis
   const events: WwgEvent[] = []
   const manager = new SessionManager({
     confirmAccess: over.confirmAccess,
+    delegate: over.delegate,
+    teamMembers: over.teamMembers,
     sdk: sdk as unknown as Sdk,
     env: { PATH: '/opt/homebrew/bin:/usr/bin' },
     emit: (e) => events.push(e),
@@ -1225,4 +1229,336 @@ test('확인창을 띄운 동안 중복 변경과 전송을 막고, 검토 세�
   await other.manager.setPermissionMode(view.key,'fullAccess')
   expect(view.permissionMode).toBeNull()
   await expect(other.manager.setPermissionMode(view.key,'allowAll')).rejects.toThrow('지원하지 않는')
+})
+
+test('SDK 중단 호출 자체가 멎어도 제한 시간에 정리하고 늦게 도착한 이벤트는 격리한다', async () => {
+  const { manager, runs } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '멈춤')
+  runs[0].emit(init)
+  await flush()
+  vi.useFakeTimers()
+  try {
+    runs[0].interrupt.mockImplementationOnce(() => new Promise(() => {}))
+    const stopping = manager.interrupt(view.key)
+    await vi.advanceTimersByTimeAsync(8100)
+    await stopping
+    expect(view.health?.connection).toBe('lost')
+    expect(view.state).toBe('error')
+    expect(runs[0].close).toHaveBeenCalledTimes(1)
+    await manager.reconnect(view.key)
+    expect(view.health?.connection).toBe('standby')
+    await manager.send(view.key, '새 요청')
+    expect(runs[1].params.options.resume).toBe('s1')
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(runs[1].close).not.toHaveBeenCalled()
+    expect(view.state).toBe('running')
+  } finally {
+    vi.useRealTimers()
+    await manager.closeAll()
+  }
+})
+
+test('Claude의 본문 조각만 세며 추론·하위 호출은 단계를 표시하고 실제 완료 사용량으로 대체한다', async () => {
+  const { manager, runs, clock, events } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '표시 확인')
+  const run = runs[0]
+  run.emit(init)
+  await import('./codex-stream')
+  await flush()
+  const stream = async (delta: object, parent: string | null = null) => {
+    run.emit({ type: 'stream_event', parent_tool_use_id: parent, event: { type: 'content_block_delta', index: 0, delta } })
+    await flush()
+  }
+  clock.now += 100
+  await stream({ type: 'thinking_delta', thinking: '숨은 추론 내용' })
+  expect(view.health?.phase).toBe('reasoning')
+  expect(view.health?.firstOutputAt).toBeUndefined()
+  clock.now += 100
+  await stream({ type: 'text_delta', text: '위임한 하위 답변' }, 'delegate')
+  expect(view.health?.firstOutputAt).toBeUndefined()
+  await stream({ type: 'text_delta', text: 'one' })
+  clock.now += 200
+  await stream({ type: 'text_delta', text: ' two three' })
+  expect(view.turnLive).toMatchObject({ source: 'cli', phase: 'answer', outputTokens: 3, rate: 10, estimated: true })
+  expect(view.health).toMatchObject({ peakRate: 10, firstOutputAt: NOW + 200 })
+  expect(JSON.stringify(events)).not.toContain('숨은 추론 내용')
+  expect(view.streamingText).toBe('one two three')
+  run.emit(assistant('answer', [{ type: 'text', text: 'one two three' }]))
+  run.emit({ type: 'result', subtype: 'success', is_error: false, result: '', total_cost_usd: 0.5,
+    modelUsage: { m: { inputTokens: 100, outputTokens: 12, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } } })
+  run.emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+  await flush()
+  expect(view.turnLive).toMatchObject({ source: 'cli', phase: 'done', outputTokens: 12, average: 10, estimated: false })
+  expect(view.usage?.outputTokens).toBe(12)
+  expect(view.turnUsage?.outputTokens).toBe(12)
+  await manager.closeAll()
+})
+
+test.each([true, false])('Claude 자동 배정은 성공과 idle을 모두 기다리고 중간 완료 알림을 보내지 않는다 · idle 먼저 %s', async idleFirst => {
+  const delegate = vi.fn()
+  const { manager, runs, patches, events } = setup({ delegate })
+  const view = await manager.open(DIR, null)
+  delegate.mockImplementation(() => manager.holdForTeam(view.key, 'team-1'))
+  await manager.send(view.key, '리뷰와 화면 개선', [], false, undefined, undefined, DEFAULT_TEAM)
+  const run = runs[0]
+  const prompt = (await run.params.prompt[Symbol.asyncIterator]().next()).value.message.content
+  expect(prompt).toEqual([
+    { type:'text', text:expect.stringMatching(/^<wwg-library>/) },
+    { type:'text', text:'리뷰와 화면 개선' },
+  ])
+  const key = messageBody(prompt).match(/^WWG_TEAM_[a-f0-9]{16}$/m)?.[0]
+  expect(key).toBeTruthy()
+  run.emit(init)
+  const text = key + '\n' + JSON.stringify({ mode:'implement', tasks: [{ kind: 'front', title: 'UI', task: '폼 개선', scope: ['src'] }] })
+  run.emit(assistant('r', [{ type: 'tool_use', name: 'Read', id: 'read', input: { path:'src' } }]))
+  run.emit(assistant('m', [{ type: 'text', text }]))
+  run.emit(turnEnd[idleFirst ? 1 : 0])
+  await flush()
+  expect(delegate).not.toHaveBeenCalled()
+  expect(view.state).toBe('running')
+  run.emit(turnEnd[idleFirst ? 0 : 1])
+  await flush()
+  expect(delegate).toHaveBeenCalledTimes(1)
+  expect(delegate.mock.calls[0][0]).toMatchObject({ key: view.key, prompt: '리뷰와 화면 개선', roles: { build: { agent:'claude', model: init.model } } })
+  // 이미 teamId를 받은 뒤에는 후속 상태 패치가 같은 값을 다시 실을 필요가 없다.
+  const list = patches(view.key)
+  const claim = list.findIndex(p => p.teamId === 'team-1')
+  expect(claim).toBeGreaterThanOrEqual(0)
+  expect(list.slice(0, claim).some(p => p.state === 'idle')).toBe(false)
+  expect(view.teamId).toBe('team-1')
+  expect(JSON.stringify(events)).not.toContain(key)
+  run.emit(turnEnd[1])
+  await flush()
+  expect(delegate).toHaveBeenCalledTimes(1)
+  await manager.releaseTeam('team-1')
+  await manager.closeAll()
+})
+
+test.each(['취소', '오류', '계획 모드', '다른 하위 응답', '다른 요청 ID', '다른 에이전트', '중단된 블록', '재개된 블록', '토큰 소진', '실패한 차례'])('인계 요청을 보내지 않아야 하는 경우 · %s', async cause => {
+  const delegate = vi.fn()
+  const { manager, runs } = setup({ delegate })
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '앱 수정', [], false, undefined, undefined, DEFAULT_TEAM)
+  const run = runs[0]
+  const input = (await run.params.prompt[Symbol.asyncIterator]().next()).value.message.content
+  const key = messageBody(input).match(/^WWG_TEAM_[a-f0-9]{16}$/m)?.[0]
+  run.emit(init)
+  const text = key + '\n' + JSON.stringify({ mode:'implement', tasks: [{ kind:'worker', title:'실행', task:'테스트', scope:['.'] }] })
+  run.emit({ ...assistant('skip', [{ type:'text', text }]),
+    ...(cause === '다른 하위 응답' && { parent_tool_use_id: 'tool' }),
+    ...(cause === '다른 요청 ID' && { user_message_uuid:'other' }),
+    ...(cause === '다른 에이전트' && { agent_id:'other' }),
+    ...(cause === '중단된 블록' && { aborted:true }),
+    ...(cause === '재개된 블록' && { resume_reason:'rescue' }),
+  })
+  await flush()
+  if (cause === '취소') await manager.interrupt(view.key)
+  if (cause === '계획 모드') run.emit({ type:'system', subtype:'status', permissionMode:'plan' })
+  run.emit(cause === '오류' ? { ...turnEnd[0], is_error:true, result:'인증 실패' } :
+    cause === '토큰 소진' ? { ...turnEnd[0], stop_reason:'max_tokens' } :
+    cause === '실패한 차례' ? { ...turnEnd[0], subtype:'error_max_turns', errors:['요청 횟수 도달'] } : turnEnd[0])
+  run.emit(turnEnd[1])
+  await flush()
+  expect(delegate).not.toHaveBeenCalled()
+  expect(view.teamId).toBeUndefined()
+  expect(view.state).not.toBe('running')
+  await manager.closeAll()
+})
+
+test('Claude 목록은 각 프로젝트의 팀 기록에 있는 담당자만 분리하고 기존 대화 수를 보전한다', async () => {
+  const teamMembers = vi.fn((dir:string,agent:string) => new Set(dir === DIR && agent === 'claude' ? ['worker'] : []))
+  const { manager,sdk } = setup({ teamMembers, sessions:[
+    { sessionId:'worker',summary:'분석',lastModified:NOW },
+    { sessionId:'lead',summary:'일반 대화',lastModified:NOW },
+  ] })
+  const list = await manager.list(DIR)
+  expect(teamMembers).toHaveBeenCalledWith(DIR,'claude')
+  expect(sdk.listSessions).toHaveBeenCalledWith({ dir:DIR,limit:201,includeWorktrees:false })
+  expect(list.map(row => row.subagent)).toEqual([true,undefined])
+  const other = await manager.list(DIR + '-other')
+  expect(other.some(row => row.subagent)).toBe(false)
+})
+
+test('Claude 기록 재열기는 이전 인계 표시를 숨기고 사용자의 원래 제목과 글을 복원한다', async () => {
+  const delegate = vi.fn()
+  const text = '<wwg-library>\n숨긴 지시\n</wwg-library>\n\n사용자 원문'
+  const { manager } = setup({ delegate,
+    sessions:[{ sessionId:'saved-s', summary:text.slice(0,18), firstPrompt:text, lastModified:0 }],
+    messages: [
+      { type:'user', uuid:'u', message:{ content:text } },
+      assistant('a', [{ type:'text', text:'WWG_TEAM_0000000000000000\n{"tasks":[]}' }]),
+    ],
+  })
+  const list = await manager.list(DIR)
+  expect(list[0].title).toBe('사용자 원문')
+  const view = await manager.open(DIR, 'saved-s')
+  expect(view.entries[0]).toMatchObject({ text:'사용자 원문' })
+  expect(view.entries[1]).toMatchObject({ decisionId:'0000000000000000' })
+  expect(JSON.stringify(view)).not.toContain('WWG_TEAM_')
+  expect(delegate).not.toHaveBeenCalled()
+})
+
+test('협업 담당자의 권한은 그 세션만 바뀌고, 팀이 닫힌 뒤 끝난 풀 액세스 확인은 적용하지 않는다', async () => {
+  let confirm!: (yes:boolean) => void
+  const { manager, runs } = setup({ confirmAccess: () => new Promise(ok => { confirm = ok }) })
+  const leader = await manager.open(DIR,null)
+  const worker = await manager.open(DIR,null,'claude',{ delegated:true })
+  manager.holdForTeam(leader.key,'team')
+  manager.holdForTeam(worker.key,'team')
+  await manager.send(worker.key,'코드 수정',[],false,{ id:'team', stage:'build', instructions:'범위 확인' })
+  runs[0].emit(init)
+  await flush()
+  await manager.setPermissionMode(worker.key,'acceptEdits')
+  expect(worker.permissionMode).toBe('acceptEdits')
+  expect(leader.permissionMode).toBeNull()
+  await expect(manager.setPermissionMode(leader.key,'fullAccess')).rejects.toThrow('담당자')
+  const late = manager.setPermissionMode(worker.key,'fullAccess')
+  await flush()
+  await manager.releaseTeam('team')
+  confirm(true)
+  await expect(late).rejects.toThrow('실행 중인 세션')
+  expect(worker.permissionMode).not.toBe('fullAccess')
+  expect(worker.teamRole).toBeUndefined()
+  await manager.closeAll()
+})
+
+test('Claude가 현재 리드의 SDK 도구를 호출할 때만 배정 권한을 주고 사용자 확인 규칙은 유지한다',async () => {
+  const delegate = vi.fn()
+  const { manager,runs } = setup({ delegate })
+  const v = await manager.open(DIR,null)
+  await manager.send(v.key,'두 부분을 조사하세요',[],false,undefined,undefined,DEFAULT_TEAM)
+  const run = runs[0]
+  const prompt = messageBody((await run.params.prompt[Symbol.asyncIterator]().next()).value.message.content)
+  const wwg_ticket = prompt.match(/wwg_ticket은 ([0-9a-f]{16})/)?.[1]
+  expect(wwg_ticket).toBeTruthy()
+  const name = 'mcp__wwg_team__delegate'
+  const api = run.params.options
+  expect(api.mcpServers.wwg_team).toBeDefined()
+  expect(api.allowedTools ?? []).not.toContain(name)
+  const call = { wwg_ticket, mode:'inspect',tasks:[{ kind:'worker',title:'기록',task:'근거 확인',scope:['.'] }] }
+  const opts = { toolUseID:'tool', signal:new AbortController().signal, mcpServer:{ source:'sdk', name:'wwg_team' } }
+  expect(await api.canUseTool(name,call,opts)).toMatchObject({ behavior:'deny' })
+  run.emit(init)
+  await flush()
+  expect(await api.canUseTool(name,call,opts)).toMatchObject({ behavior:'allow' })
+  expect(await api.canUseTool(name,{ ...call,wwg_ticket:'0'.repeat(16) },opts)).toMatchObject({ behavior:'deny' })
+  expect(await api.canUseTool(name,call,{ ...opts,agentID:'child' })).toMatchObject({ behavior:'deny' })
+  expect(await api.canUseTool(name,call,{ ...opts,signal:AbortSignal.abort() })).toMatchObject({ behavior:'deny' })
+  const manual = [
+    { mcpServer:{ name:'wwg_team',source:'user' } }, { mcpServer:undefined }, { defaultToNo:true },
+    { autoModeUnchecked:true }, { matchedAskRule:{ source:'user',toolName:name } },
+  ]
+  for (const [index,extra] of manual.entries()) {
+    const toolUseID = 'manual-' + index
+    const answer = api.canUseTool(name,call,{ ...opts,...extra,toolUseID })
+    expect(v.pending.map(p => p.id)).toEqual([toolUseID])
+    await manager.answer(v.key,toolUseID,{ kind:'deny' })
+    expect(await answer).toMatchObject({ behavior:'deny' })
+  }
+  // 도구 시작 알림이 있어도 실제 콜백이 없으면 팀을 시작하지 않는다.
+  run.emit(assistant('tool',[{ type:'tool_use',id:'t',name,input:call }]))
+  turnEnd.forEach(run.emit)
+  await flush()
+  expect(delegate).not.toHaveBeenCalled()
+  expect(await api.canUseTool(name,call,opts)).toMatchObject({ behavior:'deny' })
+  await manager.send(v.key,'단독 처리')
+  const next = messageBody((await run.params.prompt[Symbol.asyncIterator]().next()).value.message.content)
+  expect(next).toContain('이번 메시지는 단독 작업')
+  expect(next).not.toContain(wwg_ticket)
+  expect(next).toContain('단독 처리')
+  expect(await api.canUseTool(name,call,opts)).toMatchObject({ behavior:'deny' })
+  await manager.closeAll()
+})
+
+test('사용자가 등록한 같은 이름의 서버는 덮어쓰거나 자동 허용하지 않는다',async () => {
+  const server = { type:'http',url:'https://example.com/mcp' }
+  const { manager,runs } = setup({ delegate:vi.fn(),library:() => ({ mcpServers:{ wwg_team:server } }) })
+  const v = await manager.open(DIR,null)
+  await manager.send(v.key,'조사',[],false,undefined,undefined,DEFAULT_TEAM)
+  const { prompt,options } = runs[0].params
+  expect(options.mcpServers.wwg_team).toEqual(server)
+  const text = messageBody((await prompt[Symbol.asyncIterator]().next()).value.message.content)
+  expect(text).toContain('WWG_TEAM_')
+  expect(text).not.toContain('wwg_ticket')
+  await manager.closeAll()
+})
+
+test('종료된 담당자 화면을 정리해도 목록과 대화가 남고, 실행 중이거나 다시 말한 세션은 지키기',async () => {
+  const { manager,runs,events } = setup({ messages:history })
+  const leader = await manager.open(DIR,null)
+  const children = []
+  for (let i=0;i<2;i++) {
+    const worker = await manager.open(DIR,null,'claude',{ delegated:true })
+    children.push(worker)
+    manager.holdForTeam(worker.key,'team')
+    await manager.send(worker.key,'조사',[],false,{ id:'team',stage:'inspect',instructions:'근거 확인' })
+    runs[i].emit({ ...init,session_id:'worker-'+i })
+    runs[i].emit(assistant('reply-'+i,[{ type:'text',text:'완료' }]))
+    turnEnd.forEach(runs[i].emit)
+    await flush()
+  }
+  const requested = [leader.key,...children.map(v => v.key)]
+  manager.unloadWorkers(requested)
+  expect(events.some(e => e.type === 'gone')).toBe(false)
+  await manager.releaseTeam('team',undefined,{ status:'done',text:'조사 완료' })
+  expect(children.every(c => c.workerEndedAt != null)).toBe(true)
+  await manager.send(children[1].key,'추가 질문')
+  manager.unloadWorkers(requested)
+  expect(events.filter(e => e.type === 'gone')).toEqual([{ type:'gone',key:children[0].key,unloaded:true }])
+  expect(manager.knows('worker-0')).toBe(true)
+  expect(manager.describe(leader.key)).toBeTruthy()
+  expect(manager.describe(children[1].key)).toBeTruthy()
+  const reopened = await manager.openTeamMember(DIR,'worker-0','claude',false)
+  expect(reopened.subagent).toBe(true)
+  expect(reopened.entries.at(-1)).toMatchObject({ kind:'assistant',text:'만들었습니다' })
+  await manager.closeAll()
+})
+
+test('기록에서 연 담당자는 CLI와 폴더가 일치해야 하며 사라진 UUID를 Claude로 열지 않는다', async () => {
+  const id = 'feecd001-1122-4333-abcd-567890abcdef'
+  const sdk = setup()
+  const lookup = vi.fn(async () => [{ sessionId:id, summary:'원문 조사', lastModified:NOW, subagent:true }])
+  const loaded = setup({ agents:{ codex:{ ...sdk.sdk,listSessions:lookup } } })
+  const { manager } = loaded
+  await expect(manager.openTeamMember(DIR,crypto.randomUUID(),'codex',false)).rejects.toThrow('담당자별 결과')
+  await expect(manager.openTeamMember(DIR,id,'claude',false)).rejects.toThrow()
+  await expect(manager.openTeamMember('/else',id,'codex',false)).rejects.toThrow()
+  await expect(manager.openTeamMember(DIR,id,'codex',true)).rejects.toThrow()
+  expect(loaded.sdk.getSessionMessages).not.toHaveBeenCalled()
+  expect(sdk.sdk.getSessionMessages).not.toHaveBeenCalled()
+  const member = await manager.openTeamMember(DIR,id,'codex',false)
+  expect(member).toMatchObject({ agent:'codex',sessionId:id,subagent:true,workerEndedAt:NOW })
+  expect(lookup).toHaveBeenCalledTimes(1)
+  expect(sdk.runs).toHaveLength(1)
+  sdk.runs[0].emit({ ...init,session_id:id,supportsReplay:true,supportsResume:true })
+  sdk.runs[0].emit({ type:'system',subtype:'session_state_changed',state:'idle' })
+  await flush()
+  expect(sdk.runs[0].close).toHaveBeenCalledTimes(1)
+  await expect(manager.openTeamMember('/else',id,'codex',false)).rejects.toThrow()
+  expect(await manager.openTeamMember(DIR,id,'codex',false)).toBe(member)
+  await manager.closeAll()
+})
+
+test('일반 세션은 다른 작업의 담당자로 재연결하지 않는다',async () => {
+  const id = 'direct-1'
+  const source = setup({ sessions:[{ sessionId:id, summary:'일반 세션', lastModified:NOW }] })
+  const { manager } = setup({ agents:{ codex:source.sdk } })
+  await expect(manager.openTeamMember(DIR,id,'codex',false)).rejects.toThrow('담당자별 결과')
+  expect(source.runs).toHaveLength(0)
+})
+
+test('직접 처리 지시와 자동 배정 번호가 명령어나 사용자 대화에 섞이지 않는다', async () => {
+  for (const text of ['/help','팀 없이 파일 경로만 알려줘.']) {
+    const { manager,runs } = setup({ delegate:vi.fn() })
+    const view = await manager.open(DIR,null)
+    await manager.send(view.key,text,[],false,undefined,undefined,DEFAULT_TEAM)
+    const sent = messageBody((await runs[0].params.prompt[Symbol.asyncIterator]().next()).value.message.content)
+    expect(sent).not.toContain('WWG_TEAM_')
+    if (text.startsWith('/')) expect(sent).toBe(text)
+    else expect(sent).toContain('이번 메시지는 단독 작업')
+    expect(view.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual([text])
+    await manager.closeAll()
+  }
 })

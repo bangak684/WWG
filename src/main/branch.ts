@@ -1,6 +1,6 @@
 import type { Entry, Origin, SessionView } from '../shared/types'
 
-export type Line = { id: string; kind: 'user' | 'assistant'; text: string; images?: number }
+export type Line = { id: string; kind: 'user' | 'assistant'; text: string; images?: number; decisionId?: string }
 export type Branch = { origin: Origin; prefix: Line[] }
 
 // 다른 세션의 그림 저장소 ID, 도구 입력, 승인 데이터, 바이너리를 재전송하지 않는다.
@@ -8,7 +8,13 @@ export function textHistory(entries: Entry[], maxChars = 240000, maxLines = 800)
   const lines: Line[] = []
   let clipped = false
   for (let i = entries.length - 1; i >= 0; --i) {
-    const e = entries[i]
+    const rawEntry = entries[i]
+    // 세션을 이어갈 수만 있고 이력을 재생하지 않는 CLI에서는 배정 도구가 사라진다.
+    // 지시·도구 인자와 결과 대신 화면에서 팀을 찾을 번호만 남긴다.
+    const e = rawEntry.kind === 'tool' && rawEntry.decisionId
+      ? { kind:'assistant' as const, id:rawEntry.id, decisionId:rawEntry.decisionId,
+          text:rawEntry.isError ? '작업을 배정하지 못했습니다.' : '리드가 작업 분담을 제안했습니다.' }
+      : rawEntry
     if (e.kind !== 'user' && e.kind !== 'assistant') continue
     if (!e.text && !(e.kind === 'user' && e.images)) continue
     if (lines.length >= maxLines || maxChars <= 0) { clipped = true; break }
@@ -16,7 +22,8 @@ export function textHistory(entries: Entry[], maxChars = 240000, maxLines = 800)
     const text = raw.length > maxChars ? '…' + raw.slice(-maxChars) : raw
     if (raw.length > maxChars) clipped = true
     maxChars -= text.length
-    lines.push({ kind: e.kind, id: e.id, text, ...(e.kind === 'user' && e.images ? { images: e.images } : {}) })
+    lines.push({ kind: e.kind, id: e.id, text, ...(e.kind === 'user' && e.images ? { images: e.images } : {}),
+      ...(e.kind === 'assistant' && e.decisionId && { decisionId: e.decisionId }) })
   }
   return { lines: lines.reverse(), clipped }
 }

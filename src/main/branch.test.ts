@@ -30,3 +30,16 @@ test('긴 이력은 최근 글을 우선하고 간접 이미지 데이터를 다
   expect(data.lines[0].text.length).toBeLessThanOrEqual(17)
   expect(JSON.stringify(textHistory([{ kind:'assistant',id:'a',text:'data:image/png;base64,AAAA' }]))).not.toContain('AAAA')
 })
+
+test('대화 본문만 복원하는 CLI에서도 네이티브 팀 카드 위치를 보존하고 도구 입출력은 남기지 않는다', () => {
+  const decisionId = 'f01d6aa7ffe333ab'
+  const history = textHistory([
+    { id:'u1',kind:'user',text:'자료 비교' },
+    { id:'t1',kind:'tool',name:'팀 배정',decisionId,input:{ hidden:'기밀' },result:'내부 응답' },
+    { id:'a1',kind:'assistant',text:'결론' },
+  ])
+  expect(history.lines.map(e => e.id)).toEqual(['u1','t1','a1'])
+  expect(history.lines[1]).toMatchObject({ kind:'assistant',decisionId })
+  for (const s of ['기밀','내부 응답']) expect(JSON.stringify(history)).not.toContain(s)
+  expect(contextOf(history.lines)).not.toContain(decisionId)
+})

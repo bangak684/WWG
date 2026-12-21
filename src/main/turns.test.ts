@@ -58,3 +58,20 @@ test('폴더, CLI, 세션을 구별하고 암호화 저장하고, 훼손된 기�
   await store.remove(ref)
   expect(await readdir(root)).toEqual(['.encrypted'])
 })
+
+test('Claude 팀 복원은 일반 질문과 다른 팀의 기록을 건드리지 않는다',() => {
+  const view = users('첫 자동 팀','일반 질문','둘째 팀','새 팀')
+  const first = { ...pointFor(view,'u0',data),team:true }
+  const second = { ...pointFor(view,'u2',{ ...data,anchor:'other',changes:[{ ...data.changes[0],path:'b' }] }),team:true }
+  const book:Book = { points:[first,second] }
+  const marks = () => linked(view,book).marks
+  expect(marks()).toEqual([
+    { id:'u0',count:1,team:true,undo:false,reason:undefined },
+    { id:'u2',count:1,team:true,undo:false,reason:undefined },
+  ])
+  book.undo = { target:'u0', data }
+  expect(marks().map(m => [m.id,m.undo])).toEqual([['u0',true],['u2',false]])
+  remember(book,view,false,undefined,{ ...pointFor(view,'u3',data),team:true })
+  expect(marks().map(m => m.id)).toEqual(['u2','u3'])
+  expect(book.undo).toBeUndefined()
+})

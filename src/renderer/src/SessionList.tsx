@@ -39,6 +39,7 @@ type Handlers = {
   onFind: () => void
   onManage: (sessionId: string, title: string) => void // 이름 바꾸기·고정·보관·삭제 창
   onToggleFolder: (dir: string) => void
+  onToggleHistory?: (dir: string) => void
   run: (work: Promise<unknown>) => void
   onOpenSubagent?: (run: SubagentRun) => void
   selectedSubagent?: string | null
@@ -122,7 +123,7 @@ function Group({ name, kind, found, selected, agents, onOpen, onSelect, onManage
   )
 }
 
-function Folder({ dir, rows, empty, waiting, wanted, open, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, onManage, onToggleFolder, run }: { dir: string; rows: Row[]; empty: boolean; waiting: number; wanted: string | null; open: boolean; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
+function Folder({ dir, rows, empty, waiting, wanted, open, historyCount = 0, historyOpen = false, onToggleHistory, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, onManage, onToggleFolder, run }: { dir: string; rows: Row[]; empty: boolean; waiting: number; historyCount?: number; historyOpen?: boolean; wanted: string | null; open: boolean; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
   const [limit, setLimit] = useState(LIST_PAGE)
   const count = useMemo(() => folderLimit(rows, limit, selected, wanted), [rows, limit, selected, wanted])
   useLayoutEffect(() => {
@@ -156,6 +157,12 @@ function Folder({ dir, rows, empty, waiting, wanted, open, selected, agents, pro
       {open && (
         <div className="folder-body">
           {empty && <p className="hint">아직 세션이 없습니다</p>}
+          {historyCount >= 2 && onToggleHistory && (
+            <button className="quiet folder-history" type="button" aria-expanded={historyOpen} onClick={() => onToggleHistory(dir)}>
+              <Glyph name={historyOpen ? 'chevronDown' : 'chevronRight'} size={11} />
+              하위 세션 기록 {historyCount}개 {historyOpen ? '접기' : '보기'}
+            </button>
+          )}
           <ul className="rows">
             {shown.map((row) => <RowLine key={row.key ?? row.sessionId} dir={dir} row={row} selected={selected} agents={agents} onOpen={onOpen} onSelect={onSelect} onManage={onManage} />)}
           </ul>

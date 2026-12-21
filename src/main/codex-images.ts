@@ -99,7 +99,9 @@ export function codexImages(shell: NodeJS.ProcessEnv, executable = 'codex') {
         finished = true
         clearTimeout(timer)
         signal?.removeEventListener('abort', cancel)
-        if (error && thread && turn) send({ id: 7, method: 'turn/interrupt', params: { threadId: thread, turnId: turn } })
+        // turn/completed 뒤에는 결과가 비어 있어도 다시 중단 신호를 보내지 않는다.
+        const interrupt = !!error && !!thread && !!turn && !turnEnded && child.stdin.writable
+        if (interrupt) send({ id: 7, method: 'turn/interrupt', params: { threadId: thread, turnId: turn } })
         child.stdin.end()
         if (child.exitCode === null && !child.signalCode) {
           const stop = setTimeout(() => child.kill('SIGTERM'), 900)
@@ -108,8 +110,16 @@ export function codexImages(shell: NodeJS.ProcessEnv, executable = 'codex') {
           stop.unref()
           force.unref()
         }
-        if (error) reject(new Error(error))
-        else resolveImage(result)
+        if (!error) return resolveImage(result)
+        if (!interrupt || !child.pid || child.exitCode !== null || child.signalCode) return reject(new Error(error))
+        // 이미 보낸 중단을 자식이 처리할 시간을 준다. 응답하지 않는 CLI에도 화면을 오래 붙잡지 않는다.
+        const done = () => {
+          clearTimeout(wait)
+          child.removeListener('close', done)
+          reject(new Error(error))
+        }
+        const wait = setTimeout(done, 1000)
+        child.once('close', done)
       }
       function take(item: Json) {
         if (receiving || item.type !== 'imageGeneration') return

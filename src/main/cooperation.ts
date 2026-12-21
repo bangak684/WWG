@@ -1,19 +1,35 @@
 import { randomUUID } from 'node:crypto'
-import type { ModelChoice, SessionView } from '../shared/types'
+import { statSync } from 'node:fs'
+import { CLAUDE, type ModelChoice, type SessionView } from '../shared/types'
 import { ended, OUTCOMES, STAGES, TEAM_LEVELS, teamLimit, teamSlots, type Job, type Role, type TeamInput, type TeamLevel, type TeamPlan, type TeamPlanInput, type TeamRouting, type TeamSlot } from '../shared/desk'
 import { findModel } from '../shared/models'
+import { inspectionOnly } from '../shared/team-intent'
+import { mayDelegate } from '../shared/team-settings'
+import type { TeamDecision } from './auto-lead'
 import type { SessionManager } from './sessions'
 import { runTeam, verdict, type StepRequest } from './team'
+import { redactCredentials } from './redact'
+
+// 사용자가 실제로 연 폴더끼리만 비교한다. macOS의 대소문자 차이와 별칭으로 중복 작업이 생기지 않게 한다.
+function sameFolder(left: string, right: string) {
+  if (left === right) return true
+  try {
+    const a = statSync(left,{ bigint:true })
+    const b = statSync(right,{ bigint:true })
+    return a.dev === b.dev && a.ino === b.ino
+  } catch { return false }
+}
 
 type Crew = Record<'build' | 'review' | 'test', Role>
 type Run = {
-  root: Job; leader: SessionView; crew: Crew; routing?: TeamRouting
+  root: Job; leader: SessionView; crew: Crew; routing?: TeamRouting; decision?: TeamDecision
   builders: Map<number, { view: SessionView; role: Role }>
   stopped: boolean; abort: AbortController; tasks: Map<string, (error?: string) => void>
+  stopping?: Promise<void>; done?: Promise<void>
 }
 type Hooks = {
   manager: Pick<SessionManager, 'open' | 'send' | 'models' | 'setModel' | 'setEffort' | 'interrupt'> &
-    Partial<Pick<SessionManager, 'teamView' | 'holdForTeam' | 'releaseTeam' | 'ask' | 'cliModels'>>
+    Partial<Pick<SessionManager, 'teamView' | 'holdForTeam' | 'releaseTeam' | 'ask' | 'cliModels' | 'setProvider'>>
   now: () => number
   roles: () => Role[]
   agents: () => string[]
@@ -25,7 +41,7 @@ type Hooks = {
   opened: (view: SessionView) => void
   track: (job: Job, view: SessionView) => void
 }
-const errorText = (e: unknown) => e instanceof Error ? e.message : '협업을 진행할 수 없습니다.'
+const errorText = (e: unknown) => e instanceof Error ? redactCredentials(e.message) : '협업을 진행할 수 없습니다.'
 const canceled = '자동 협업을 취소했습니다.'
 const SLOTS: TeamSlot[] = ['build', 'review', 'test']
 const SLOT_LABEL: Record<TeamSlot, string> = { build: '구현', review: '코드 검토', test: '테스트' }
@@ -84,6 +100,7 @@ export class Cooperation {
   private runs = new Map<string, Run>()
   constructor(private hooks: Hooks) {}
   get slots() { return [...this.runs.values()].reduce((sum, run) => sum + teamSlots(run.routing), 0) }
+  inFolder(dir: string) { return [...this.runs.values()].some(r => sameFolder(r.leader.dir,dir)) }
   private available() { return this.hooks.agents() }
   private allowed(agent: string, model?: string | null) {
     if (!this.hooks.agents().includes(agent)) throw new Error('사용 가능한 CLI가 지정된 역할을 선택하세요.')
@@ -169,9 +186,13 @@ export class Cooperation {
     this.allowed(role.agent, role.model)
     return { ...role, name: role.name.trim(), instructions: role.instructions.trim() }
   }
-  start(a: TeamInput) {
+  start(a: TeamInput, decision?: TeamDecision) {
     const h = this.hooks
     const leader = this.leader(a.key)
+    if (!mayDelegate(leader)) throw new Error('계획 또는 읽기 전용 모드에서는 구현을 위임하지 않습니다.')
+    const inspect = !!decision?.board.inspect || inspectionOnly(a.prompt)
+    if (inspect && (!a.routing || (decision && !decision.board.inspect)))
+      throw new Error('조사만 요청한 경우에는 구현 단계 없이 일반 대화나 팀 구성에서 시작하세요.')
     const pick = (id: string) => {
       const role = h.roles().find(r => r.id === id)
       if (!role) throw new Error('역할을 다시 선택하세요.')
@@ -189,19 +210,19 @@ export class Cooperation {
       }
     }
     for (const active of this.runs.values()) {
-      if ((active.routing || routing) && active.leader.dir === leader.dir)
+      if ((active.routing || routing) && sameFolder(active.leader.dir,leader.dir))
         throw new Error('이 작업 폴더에서 이미 협업 중입니다. 별도 워크트리에서 시작하세요.')
     }
     const level = routing ? (routing.advisor ? 'thorough' : 'standard') : a.level ?? 'standard'
-    const limit = teamLimit(level, a.limit)
+    const limit = inspect ? 0 : teamLimit(level, a.limit)
     const now = h.now()
     const id = randomUUID()
     const root: Job = { id, group: id, dir: leader.workspace ?? leader.dir, key: leader.key, sessionId: leader.sessionId ?? undefined,
       source: 'app', created: now, updated: now, status: 'running', agent: leader.agent, model: leader.model ?? '', effort: leader.effort ?? '',
       prompt: a.prompt, roleName: routing ? '리드 + 팀' : '자동 협업', team: { stage: 'plan', round: 0, limit, level,
-        ...(routing && { board: { parallel: routing.parallel, tasks: [] } }) },
+        ...(routing && { board: decision?.board ?? { parallel: routing.parallel, tasks: [], ...(inspect && { inspect:true }) } }), ...(decision && { decisionId: decision.id }) },
       worktree: !!leader.worktree, environment: '', files: [], artifacts: [], updates: [], answer: '', error: '' }
-    const run: Run = { root, leader, crew, routing, builders: new Map(), stopped: false, abort: new AbortController(), tasks: new Map() }
+    const run: Run = { root, leader, crew, routing, decision, builders: new Map(), stopped: false, abort: new AbortController(), tasks: new Map() }
     h.manager.holdForTeam!(leader.key, id)
     this.runs.set(id, run)
     try { h.insert(root) } catch (err) {
@@ -209,7 +230,7 @@ export class Cooperation {
       void h.manager.releaseTeam?.(id)
       throw err
     }
-    void this.perform(run).catch(err => console.error('WWG: 협업 종료 상태를 저장하지 못했습니다.', err))
+    run.done = this.perform(run).catch(err => console.error('WWG: 협업 종료 상태를 저장하지 못했습니다.', errorText(err)))
     return root
   }
   private async perform(run: Run) {
@@ -217,10 +238,12 @@ export class Cooperation {
     const h = this.hooks
     let problem = ''
     let status: Job['status'] = 'done'
+    let wake!: () => void
+    const interrupted = new Promise<never>((_, reject) => { wake = () => reject(new Error(canceled)) })
+    run.abort.signal.addEventListener('abort', wake, { once: true })
     try {
-      const interrupted = new Promise<never>((_, reject) => run.abort.signal.addEventListener('abort', () => reject(new Error(canceled)), { once: true }))
       const result = await Promise.race([interrupted, runTeam(root.prompt, root.team!.limit, step => this.step(run, step), root.team!.level,
-        run.routing && { dir: run.leader.dir, parallel: run.routing.parallel, publish: board => {
+        run.routing && { dir: run.leader.dir, parallel: run.routing.parallel, planned: run.decision?.board, publish: board => {
           this.check(run)
           root.team!.board = board
           h.change(root, 'running')
@@ -237,7 +260,10 @@ export class Cooperation {
       problem = run.stopped ? canceled : errorText(err)
       await this.stop(run)
     } finally {
-      try { await h.manager.releaseTeam?.(root.id, undefined, { status, text: problem || '검토와 테스트를 통과했습니다.' }) }
+      run.abort.signal.removeEventListener('abort', wake)
+      const success = root.team!.board?.inspect ? '조사와 근거 교차 검토를 마쳤습니다.' :
+        root.team!.level === 'quick' ? '테스트를 통과했습니다.' : '검토와 테스트를 통과했습니다.'
+      try { await h.manager.releaseTeam?.(root.id, undefined, { status, text: problem || success }) }
       finally {
         this.runs.delete(root.id)
         root.sessionId = run.leader.sessionId ?? undefined
@@ -258,6 +284,7 @@ export class Cooperation {
       if (!kind) throw new Error('리드가 배정한 작업을 찾지 못했습니다.')
       return kind === 'worker' ? run.crew.build : run.routing[kind]
     }
+    if (stage === 'inspect') throw new Error('조사 담당 범위를 찾지 못했습니다.')
     return run.crew[stage]
   }
   private async step(run: Run, step: StepRequest) {
@@ -270,7 +297,8 @@ export class Cooperation {
       if (!back || !step.taskId || !role || run.stopped || (back.agent === role.agent && back.model === role.model) ||
           !/\b429\b|rate[ _-]?limit|quota exceeded|usage limit|(?:hit|reached) (?:your |the )?(?:weekly |daily )?limit|한도(?:에)? (?:초과|도달)|사용량 제한/i.test(errorText(err))) throw err
       return this.attempt(run, { ...step, fallback: true,
-        instructions: step.instructions + '\n\n이전 담당자가 사용 한도에 도달했습니다. 이미 변경한 파일을 먼저 확인하고, 남은 작업만 이어서 처리하세요.' },
+        instructions: step.instructions + (step.stage === 'inspect' ? '\n\n이전 조사자가 사용 한도에 도달했습니다. 직접 근거를 확인하세요.' :
+          '\n\n이전 담당자가 사용 한도에 도달했습니다. 이미 변경한 파일을 먼저 확인하고, 남은 작업만 이어서 처리하세요.') },
         { ...role, ...back })
     }
   }
@@ -281,13 +309,15 @@ export class Cooperation {
     const { stage, round } = step
     const assignment = root.team?.board?.tasks.find(t => t.id === step.taskId)
     const agent = role?.agent ?? leader.agent
+    const instructions = root.team!.board?.inspect && role
+      ? '담당 범위의 자료를 읽고 근거를 정리하세요. 구현하거나 변경하지 마세요.' : role?.instructions
     this.allowed(agent, role?.model ?? leader.model)
     const now = h.now()
     const job: Job = { id: randomUUID(), group: root.id, dir: root.dir, source: 'app', created: now, updated: now,
       status: 'starting', agent, model: role?.model ?? leader.model ?? '', effort: role?.effort ?? leader.effort ?? '',
       prompt: root.prompt, worktree: !!leader.worktree, environment: '', files: [], artifacts: [], updates: [], answer: '', error: '',
       step: { stage, round, ...(step.taskId && { taskId: step.taskId }), ...(step.fallback && { fallback: true }) },
-      role: role?.id, roleName: role?.name ?? (run.routing ? '리드' : '메인 에이전트'), roleInstructions: role?.instructions }
+      role: role?.id, roleName: role?.name ?? (run.routing ? '리드' : '메인 에이전트'), roleInstructions: instructions }
     root.updated = now
     root.team!.stage = stage === 'test' ? 'review' : stage
     root.team!.round = round
@@ -302,27 +332,36 @@ export class Cooperation {
         } else {
           view = await h.manager.open(root.dir, null, agent, {
             delegated: true, ...(leader.worktree ? { worktreeOf: leader.key } : {}),
-            ...(run.routing && (stage === 'review' || stage === 'check') && { reviewOnly: true }),
+            ...((stage === 'review' || stage === 'check' || stage === 'inspect') && { reviewOnly: true }),
           })
-          if (run.stopped) { await h.manager.releaseTeam?.(root.id, view.key); throw new Error(canceled) }
-          this.check(run)
-          if (view.dir !== leader.dir) throw new Error('작업 폴더가 달라 협업을 중단했습니다.')
-          h.manager.holdForTeam!(view.key, root.id)
+          try {
+            this.check(run)
+            if (view.dir !== leader.dir) throw new Error('작업 폴더가 달라 협업을 중단했습니다.')
+            if (agent === CLAUDE && leader.agent === agent && leader.provider && leader.provider !== view.provider) {
+              if (!h.manager.setProvider) throw new Error('리드와 같은 Claude 계정을 사용할 수 없습니다.')
+              h.manager.setProvider(view.key, leader.provider)
+            }
+            h.manager.holdForTeam!(view.key, root.id)
+          } catch (err) {
+            // 열기가 늦게 끝나거나 인계에 실패한 세션은 아직 팀 목록에서 찾을 수 없다.
+            await h.manager.releaseTeam?.(root.id, view.key)
+            throw err
+          }
           job.key = view.key
           h.opened(view)
           if (stage === 'build' || stage === 'fix') run.builders.set(step.taskId ?? 0, { view, role })
           await h.manager.models(view.key)
           this.check(run)
-          if (job.model) await h.manager.setModel(view.key, job.model)
+          if (job.model && view.model !== job.model) await h.manager.setModel(view.key, job.model)
           this.check(run)
-          if (job.effort) await h.manager.setEffort(view.key, job.effort)
+          if (job.effort && view.effort !== job.effort) await h.manager.setEffort(view.key, job.effort)
         }
       } else await h.manager.models(view.key)
       this.check(run)
       job.key = view.key
       job.sessionId = view.sessionId ?? undefined
       if (!role) root.sessionId = job.sessionId
-      const header = role ? ['담당 역할 · ' + role.name, role.instructions, step.instructions].join('\n\n') : step.instructions
+      const header = role ? ['담당 역할 · ' + role.name, instructions, step.instructions].join('\n\n') : step.instructions
       const shown = stage === 'report' ? '' : assignment ? '[' + role!.name + ' · #' + assignment.id + '] ' + assignment.title +
         (stage === 'fix' ? ' · 재수정 ' + round + '회차' : '') + '\n' + assignment.task :
         stage === 'fix' ? '검토 의견 반영 · ' + round + '회차' :
@@ -356,8 +395,11 @@ export class Cooperation {
     run.tasks.delete(job.id)
     done?.(job.status === 'done' ? undefined : job.error || '작업이 중단되었습니다.')
   }
-  private async stop(run: Run) {
-    if (run.stopped) return
+  private stop(run: Run) {
+    // 취소 버튼과 실행 루프가 동일한 중단 처리를 기다려야 폴더를 조기에 해제하지 않는다.
+    return run.stopping ??= this.stopActive(run)
+  }
+  private async stopActive(run: Run) {
     run.stopped = true
     run.abort.abort()
     const running = this.hooks.list().filter(j => j.group === run.root.id && j.step && !ended(j.status))
@@ -369,6 +411,8 @@ export class Cooperation {
   }
   async cancel(id: string) {
     const run = this.runs.get(id)
-    if (run) await this.stop(run)
+    if (!run) return
+    await this.stop(run)
+    await run.done
   }
 }

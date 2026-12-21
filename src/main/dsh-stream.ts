@@ -4,9 +4,13 @@ import { fileURLToPath } from 'node:url'
 import type { MeterListener, TurnLive, TurnTokens } from '../shared/turn-tokens'
 import type { AgentDef } from './agents'
 
+export function isDshAcp(def: AgentDef) {
+  return def.id === 'deepseek' && basename(def.command) === 'dsh' && def.args[0] === 'acp'
+}
+
 // 하네스 프로필은 변경하지 않는다. CoralBricks 등 기존 --patch 뒤에 추가한다.
 export function dshOverlay(def: AgentDef) {
-  if (def.id !== 'deepseek' || basename(def.command) !== 'dsh' || def.args[0] !== 'acp') return
+  if (!isDshAcp(def)) return
   const dir = import.meta.url.includes('/app.asar/')
     ? join(process.resourcesPath, 'dsh-meter')
     : fileURLToPath(new URL('../../resources/dsh-meter/', import.meta.url))

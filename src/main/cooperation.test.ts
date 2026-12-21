@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -23,6 +23,7 @@ function setup() {
   const leader = view('main')
   const manager = {
     teamView: () => leader, holdForTeam: vi.fn(), releaseTeam: vi.fn(async () => {}),
+    openTeamMember: vi.fn(async () => view('restored')),
     open: vi.fn(async (_dir: string, _session: unknown, _agent: string, _opts: unknown) => view('k' + views.size)),
     models: vi.fn(async () => [] as ModelChoice[]),
     setModel: vi.fn(async (_key: string, _model: string) => {}), setEffort: vi.fn(async (_key: string, _effort: string | null) => {}),
@@ -65,7 +66,8 @@ test('협업은 승인을 존중하고 같은 워크트리에서 독립 검토�
   expect(prompts).toHaveLength(2)
   await answer('k1','작업 내용')
   expect(manager.open).toHaveBeenCalledTimes(3)
-  expect(manager.open.mock.calls.map(c => c[3])).toEqual(Array(3).fill({ delegated: true, worktreeOf: 'main' }))
+  const delegated = { delegated: true, worktreeOf: 'main' }
+  expect(manager.open.mock.calls.map(c => c[3])).toEqual([delegated, { ...delegated, reviewOnly: true }, delegated])
   expect(manager.setModel).toHaveBeenCalledWith('k3', 'm')
   expect(manager.setEffort).toHaveBeenCalledWith('k3', 'high')
   expect(prompts.slice(2).map(p => p.stage)).toEqual(['review','test'])
@@ -82,7 +84,15 @@ test('협업은 승인을 존중하고 같은 워크트리에서 독립 검토�
   expect(job).toMatchObject({ status: 'done', team: { outcome: 'pass', round: 1 }, answer: '종합 답변' })
   expect(manager.releaseTeam).toHaveBeenCalledTimes(1)
   expect(desk.active).toBe(0)
-  expect(new Desk(deps).get(job.id)).toMatchObject({ status: 'done', team: { outcome: 'pass' } })
+  const restored = new Desk(deps)
+  expect(restored.get(job.id)).toMatchObject({ status: 'done', team: { outcome: 'pass' } })
+  const testJob = restored.jobs.find(j => j.agent === 'deepseek' && j.step?.stage === 'test')!
+  await expect(restored.openTeamMember(testJob.id)).resolves.toMatchObject({ key:'restored' })
+  expect(manager.openTeamMember).toHaveBeenCalledWith(deps.root,'s-k3','deepseek',true)
+  await expect(restored.openTeamMember(job.id)).rejects.toThrow('담당자별 결과')
+  await expect(new Desk({ ...deps,agents:() => ['codex'] }).openTeamMember(testJob.id)).rejects.toThrow('담당자별 결과')
+  await expect(new Desk({ ...deps,folders:() => [] }).openTeamMember(testJob.id)).rejects.toThrow('담당자별 결과')
+  expect(manager.openTeamMember).toHaveBeenCalledTimes(1)
   desk.remove(job.id)
   expect(desk.jobs).toHaveLength(0)
 })
@@ -225,6 +235,8 @@ test('빠름 수준은 코드 검토를 건너뛰고 재수정 횟수를 0으로
   expect(prompts.at(-1)).toMatchObject({ stage: 'report', key: 'main' })
   await answer('main', '요약')
   expect(job).toMatchObject({ status: 'done', team: { outcome: 'pass', level: 'quick', limit: 0 } })
+  expect(prompts.at(-1)?.instructions).toContain('WWG 자동 협업 종료 · 테스트 통과')
+  expect(manager.releaseTeam).toHaveBeenCalledWith(job.id,undefined,{ status:'done',text:'테스트를 통과했습니다.' })
 })
 
 test('정밀 수준은 구현 전에 계획 검토 단계를 한 번 더 실행한다', async () => {
@@ -360,4 +372,118 @@ test('알 수 없는 CLI와 의도하지 않은 권한, 병렬도 초과, 같은
   await desk.control(root.id, 'cancel')
   await wait()
   expect(desk.active).toBe(0)
+})
+
+test('중복 취소 시 실행 중인 동료를 모두 중단한 뒤에만 팀을 해제한다', async () => {
+  const { req, desk, manager, answer } = setup()
+  const job = desk.collaborate(req)
+  await wait()
+  await answer('main', '구현 계획')
+  await answer('k1', '작업 완료')
+  const stopping: (() => void)[] = []
+  manager.interrupt.mockImplementation(() => new Promise<void>(resolve => stopping.push(resolve)))
+  const a = desk.control(job.id, 'cancel')
+  const b = desk.control(job.id, 'cancel')
+  await wait()
+  expect(manager.interrupt).toHaveBeenCalledTimes(2)
+  expect(manager.releaseTeam).not.toHaveBeenCalled()
+  expect(desk.active).toBeGreaterThan(0)
+  stopping[0]()
+  await wait()
+  expect(manager.releaseTeam).not.toHaveBeenCalled()
+  stopping[1]()
+  await Promise.all([a,b])
+  await wait()
+  expect(manager.releaseTeam).toHaveBeenCalledTimes(1)
+  expect(desk.active).toBe(0)
+  expect(job.status).toBe('canceled')
+})
+
+test('새 담당자의 폴더 검증이 실패하면 아직 인계하지 않은 세션도 닫는다', async () => {
+  const { req, desk, manager, answer, leader } = setup()
+  manager.open.mockResolvedValueOnce({ ...leader, key: 'wrong', dir: join(leader.dir, 'wrong'), subagent: true })
+  const job = desk.collaborate(req)
+  await wait()
+  await answer('main', '구현 계획')
+  expect(job.status).toBe('failed')
+  expect(manager.releaseTeam).toHaveBeenCalledWith(job.id, 'wrong')
+  expect(desk.active).toBe(0)
+})
+
+test('실패한 단계와 루트 작업에 인증 헤더나 키 원문을 저장하지 않는다', async () => {
+  const { req, desk, answer, deps } = setup()
+  const secret = 'testkey_0123456789abcdef'
+  const job = desk.collaborate(req)
+  await wait()
+  await answer('main', '구현 계획')
+  await answer('k1', '', '오류 Authorization: Bearer ' + secret)
+  expect(job.status).toBe('failed')
+  expect(job.error).toContain('••••')
+  expect(JSON.stringify(new Desk(deps).jobs)).not.toContain(secret)
+})
+
+test('자동 검토는 단계별 협업에서도 실행과 쓰기 도구를 열지 않는다', async () => {
+  const { req, desk, answer, manager } = setup()
+  const job = desk.collaborate({ ...req, level: 'thorough' })
+  await wait()
+  await answer('main', '구현 계획')
+  expect(manager.open.mock.calls.at(-1)?.[3]).toMatchObject({ reviewOnly: true })
+  await answer('k1', '계획 확인')
+  await answer('k2', '구현')
+  expect(manager.open.mock.calls[2][3]).toMatchObject({ reviewOnly: true })
+  expect(manager.open.mock.calls[3][3]).not.toHaveProperty('reviewOnly')
+  await desk.control(job.id, 'cancel')
+})
+
+test('팀을 직접 실행해도 명시한 조사 제한을 배정과 교차 검토까지 지킨다', async () => {
+  const { req, desk, manager, prompts, answer } = setup()
+  const prompt = '소스는 건드리지 말고 목록과 검색창을 나누어 조사해 줘.'
+  expect(() => desk.collaborate({ ...req,prompt })).toThrow('조사만 요청')
+  expect(manager.send).not.toHaveBeenCalled()
+  const root = desk.collaborate({ ...req, prompt, routing })
+  await wait()
+  expect(prompts[0].instructions).toContain('조사 전용')
+  expect(root.team).toMatchObject({ limit:0, board:{ inspect:true } })
+  await answer('main', JSON.stringify({ tasks:JSON.parse(split).tasks.slice(0,2) }))
+  await vi.waitFor(() => expect(prompts).toHaveLength(3))
+  expect(prompts.slice(1).every(p => p.stage === 'inspect' && p.instructions.includes('구현하거나 변경하지 마세요'))).toBe(true)
+  await answer('k1', '검색 목록 현황')
+  await answer('k2', '검색 UI 현황')
+  await vi.waitFor(() => expect(prompts.at(-1)?.stage).toBe('review'))
+  expect(manager.open.mock.calls).toHaveLength(3)
+  for (const c of manager.open.mock.calls) expect(c[3]).toMatchObject({ reviewOnly:true })
+  await answer('k3', passed)
+  await vi.waitFor(() => expect(prompts.at(-1)?.stage).toBe('report'))
+  await answer('main','조사 결과입니다.')
+  await vi.waitFor(() => expect(root.status).toBe('done'))
+  expect(prompts.map(p => p.stage)).toEqual(['plan','inspect','inspect','review','report'])
+})
+
+test('잘못된 조사 계획을 일반 구현 작업으로 대체하지 않는다', async () => {
+  const { req, desk, manager, answer } = setup()
+  const root = desk.collaborate({ ...req, prompt:'파일 수정 없이 두 가지 원인을 분석만 해줘.', routing })
+  await wait()
+  await answer('main', '배정할 수 없음')
+  await vi.waitFor(() => expect(root.status).toBe('failed'))
+  expect(root.error).toContain('조사 범위')
+  expect(manager.open).not.toHaveBeenCalled()
+  expect(desk.active).toBe(0)
+})
+
+test('같은 작업 폴더의 다른 별칭으로도 두 팀이 동시에 수정하지 않는다', async () => {
+  const { req,desk,leader,manager } = setup()
+  const alias = join(leader.workspace!, 'alias')
+  const other = join(leader.workspace!, 'other')
+  mkdirSync(leader.dir)
+  mkdirSync(other)
+  symlinkSync(leader.dir,alias,'dir')
+  const root = desk.collaborate({ ...req,routing })
+  const second = { ...leader,key:'alias',dir:alias }
+  manager.teamView = () => second
+  expect(desk.canDelegate(second,2)).toBe(false)
+  expect(desk.canDelegate({ ...second,dir:other },2)).toBe(true)
+  expect(() => desk.collaborate({ ...req,routing,key:second.key })).toThrow('이미 협업')
+  await desk.control(root.id,'cancel')
+  await wait()
+  expect(desk.canDelegate(second,2)).toBe(true)
 })

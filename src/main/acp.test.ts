@@ -31,12 +31,12 @@ test('ACP 결과는 모델별로 캐시 읽기와 쓰기를 누적하고 USD 비
   const tr = createTranslator((m) => messages.push(m), () => true)
   const usage = { inputTokens: 10, outputTokens: 4, cachedReadTokens: 3, cachedWriteTokens: 2, totalTokens: 19 }
   tr.update({ sessionUpdate: 'usage_update', cost: { currency: 'USD', amount: 0 } })
-  tr.result({ usage }, 'a')
+  tr.result({ stopReason:'end_turn', usage }, 'a')
   tr.update({ sessionUpdate: 'usage_update', cost: { currency: 'USD', amount: 0.1 } })
   tr.update({ sessionUpdate: 'usage_update', cost: { currency: 'USD', amount: 0.3 } })
-  tr.result({ usage }, 'a')
-  tr.result({ usage: { outputTokens: 1 } }, 'b')
-  expect(messages[0]).toMatchObject({ type: 'result', total_cost_usd: 0, modelUsage: { a: { inputTokens: 10, outputTokens: 4, cacheReadInputTokens: 3, cacheCreationInputTokens: 2 } } })
+  tr.result({ stopReason:'end_turn', usage }, 'a')
+  tr.result({ stopReason:'end_turn', usage: { outputTokens: 1 } }, 'b')
+  expect(messages[0]).toMatchObject({ type: 'result', is_error: false, total_cost_usd: 0, modelUsage: { a: { inputTokens: 10, outputTokens: 4, cacheReadInputTokens: 3, cacheCreationInputTokens: 2 } } })
   expect(messages[1]).toMatchObject({ total_cost_usd: 0.3 })
   expect(messages[2]).toMatchObject({ modelUsage: {
     a: { inputTokens: 20, outputTokens: 8, cacheReadInputTokens: 6, cacheCreationInputTokens: 4 },
@@ -50,7 +50,7 @@ test('USD가 아닌 비용과 잘못된 사용량은 무시하고 컨텍스트�
   tr.update({ sessionUpdate: 'usage_update', used: 1, size: 0, cost: { currency: 'USD', amount: NaN } })
   await expect(tr.getContextUsage()).rejects.toThrow()
   tr.update({ sessionUpdate: 'usage_update', used: 50, size: 200, cost: { currency: 'EUR', amount: 1 } })
-  tr.result({ usage: { inputTokens: -5, outputTokens: '3' } }, 'a')
+  tr.result({ stopReason:'end_turn', usage: { inputTokens: -5, outputTokens: '3' } }, 'a')
   expect(messages[0]).not.toHaveProperty('total_cost_usd')
   expect(messages[0]).not.toHaveProperty('modelUsage')
   await expect(tr.getContextUsage()).resolves.toMatchObject({ percentage: 25, totalTokens: 50, maxTokens: 200 })
@@ -325,9 +325,9 @@ test('최종 수치가 빠지면 마지막 요청 보고만 사용하고 컨텍�
   const out: SDKMessage[] = []
   const tr = createTranslator(msg => out.push(msg), () => true)
   for (const outputTokens of [3,8]) tr.update({sessionUpdate:'usage_update',used:9999,turnUsage:{inputTokens:4,outputTokens}})
-  tr.result({},'a')
+  tr.result({ stopReason:'end_turn' },'a')
   tr.update({sessionUpdate:'usage_update',used:6000,size:9000})
-  tr.result({},'a')
+  tr.result({ stopReason:'end_turn' },'a')
   for (const msg of out) expect(msg).toMatchObject({modelUsage:{a:{inputTokens:4,outputTokens:8}}})
 })
 
@@ -344,4 +344,68 @@ test('카탈로그 호환 환경은 해당 명령에만 적용한다',()=>{
   expect(acpEnv(def,env)).toMatchObject({VT_ACP_ENABLED:'1',VT_ACP_ZED_ENABLED:'1'})
   expect(acpEnv({...def,args:['other']},env)).toEqual({PATH:'/bin'})
   expect(acpEnv({...def,command:'gjc'},env)).toMatchObject({GJC_ACP_PERMISSION_MODE:'prompt'})
+})
+
+test.each([
+  ['max_tokens', '출력 토큰'], ['max_turn_requests', '요청 횟수'], ['refusal', '거절'],
+  ['cancelled', '중단'], ['unknown', '정상 종료'], [undefined, '정상 종료'],
+])('ACP 중단 신호 %s 뒤에는 부분 출력과 사용량은 남기고 성공 처리하지 않는다', (stopReason, problem) => {
+  const out: SDKMessage[] = []
+  const tr = createTranslator(m => out.push(m), () => false)
+  tr.update(chunk('여기까지'))
+  tr.result({ stopReason, usage:{ outputTokens:5 } }, 'local')
+  expect(out[0]).toMatchObject({ type:'assistant', message:{ content:[{ type:'text', text:'여기까지' }] } })
+  expect(out[1]).toMatchObject({ is_error:true, errors:[expect.stringContaining(problem!)], modelUsage:{ local:{ outputTokens:5 } } })
+})
+
+test('ACP에서 같은 화자의 새 messageId를 구분하고 조각만 합친다', () => {
+  const { entries } = run([
+    { ...chunk('앞'), messageId:'a' }, { ...chunk('말'), messageId:'a' },
+    { ...chunk('뒷말'), messageId:'b' },
+    { ...chunk('첫 질문'), messageId:'u', sessionUpdate:'user_message_chunk' },
+    { ...chunk('다음 질문'), messageId:'v', sessionUpdate:'user_message_chunk' },
+  ], false)
+  expect(entries.map(e => 'text' in e ? e.text : '')).toEqual(['앞말','뒷말','첫 질문','다음 질문'])
+})
+
+test('이중 라이브러리 지시를 숨기고 사용자가 본문에 넣은 예시, 코드의 들여쓰기를 보존한다', () => {
+  const body = '    x = 3\n예시 <wwg-library>글</wwg-library>'
+  const submitted = withLibrary('첫 지시', withLibrary('자료\n</wwg-library>\n\n추가', body))
+  expect(withoutLibrary(submitted)).toBe(body)
+  expect(withoutLibrary(body)).toBe(body)
+  expect(withoutLibrary(withLibrary('보고 단계', '').trimEnd())).toBe('')
+})
+
+test('ACP 공지는 텍스트를 분할하거나 요청의 성공 판정을 바꾸지 않는다', () => {
+  const out: SDKMessage[] = []
+  const tr = createTranslator(m => out.push(m), () => true)
+  tr.update(chunk('원래'))
+  tr.update({ sessionUpdate:'notice', title:'보조 기능', description:'안내', severity:'error' })
+  tr.update({ sessionUpdate:'notice', title:'  ', severity:'info' })
+  tr.update(chunk(' 답변'))
+  tr.result({ stopReason:'end_turn' }, 'a')
+  expect(out.filter(m => m.type === 'system')).toMatchObject([{ subtype:'acp_notice', text:'보조 기능 · 안내' }])
+  expect(out.filter(m => m.type === 'assistant')).toMatchObject([{ message:{ content:[{ text:'원래 답변' }] } }])
+  expect(out.at(-1)).toMatchObject({ is_error:false })
+})
+
+test('조사로 시작하는 dsh acp에만 읽기 전용 프로필을 적용하고 다른 세션 설정을 유지한다', () => {
+  const def = { id:'deepseek',command:'/opt/bin/dsh',args:['acp','--patch','local.yml'],name:'DeepSeek' }
+  const env = { PATH:'/bin',DSH_PERMISSION_MODE:'danger-full-access' }
+  expect(acpEnv(def,env,null,true)).toEqual({ PATH:'/bin',DSH_PERMISSION_MODE:'read-only' })
+  expect(acpEnv(def,env)).toBe(env)
+  expect(acpEnv({ ...def,command:'other' },env,null,true)).toBe(env)
+  expect(acpEnv({ ...def,args:['tui'] },env,null,true)).toBe(env)
+  expect(acpEnv({ ...def,id:'custom' },env,null,true)).toBe(env)
+  expect(env.DSH_PERMISSION_MODE).toBe('danger-full-access')
+})
+
+test('DeepSeek 첫 사용자 요청 구분자는 제목과 복원 메시지에서만 빼고 원문은 보존한다',()=>{
+  for(const body of ['사용자 요청\n원문','  둘 이상의 파일을 조사해 줘','\n\n줄바꿈을 지켜 줘','예시 </wwg-library>\n사용자 요청\n내용']) {
+    const wire = withLibrary('리드 역할',body,true)
+    expect(wire).toContain('</wwg-library>\n사용자 요청\n'+body)
+    expect(withoutLibrary(wire)).toBe(body)
+    expect(withoutLibrary(withLibrary('도구 설명', wire))).toBe(body)
+    expect(withoutLibrary(withLibrary('기존 도구 설명',body))).toBe(body)
+  }
 })

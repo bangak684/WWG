@@ -10,7 +10,22 @@ export function needsDshCopy(image: ImageInput) {
 export async function dshImages(images: ImageInput[]): Promise<ImageInput[]> {
   const result: ImageInput[] = []
   // 여러 장의 디코딩 버퍼를 동시에 올리지 않는다.
-  for (const image of images) result.push(needsDshCopy(image) ? await dshCopy(image) : image)
+  for (const image of images) {
+    if (needsDshCopy(image)) {
+      result.push(await dshCopy(image))
+      continue
+    }
+    // 일부 PNG는 브라우저에서 미리 보이더라도 하네스의 디코더가 거절한다.
+    // 전송이 확정되기 전에 같은 방식으로 한 프레임을 검사해 초안과 세션을 유지한다.
+    const bytes = Buffer.from(image.data, 'base64')
+    if (signature(bytes) !== image.mediaType) throw new Error('이미지 파일 형식을 확인하세요.')
+    try { await sharp(bytes, { limitInputPixels: 64_000_000, pages: 1 }).resize(1, 1).raw().toBuffer() }
+    catch (error) {
+      if (error instanceof Error && error.message.includes('pixel limit')) throw new Error('이미지를 6,400만 화소 이하로 줄여 주세요.')
+      throw new Error('DeepSeek에서 이미지를 읽을 수 없습니다. 손상된 파일인지 확인하거나 PNG 또는 JPEG로 다시 저장해 주세요.')
+    }
+    result.push(image)
+  }
   return result
 }
 

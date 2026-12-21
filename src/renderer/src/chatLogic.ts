@@ -1,4 +1,4 @@
-import { findModel } from '../../shared/models'
+import { findModel, modelLabel } from '../../shared/models'
 import { CLAUDE, type Entry, type ModelChoice, type PendingRequest, type Question, type SessionView } from '../../shared/types'
 
 export const freshSession = (view: Pick<SessionView, 'key' | 'entries'>) => view.key.startsWith('new:') && view.entries.length === 0
@@ -19,7 +19,7 @@ export function inputGuide(imageInput?: boolean) {
 export { findModel }
 
 export function startModel(view: Pick<SessionView, 'agent' | 'model'>, models: ModelChoice[]) {
-  return findModel(models, view.model)?.displayName ?? view.model ?? (view.agent === CLAUDE ? '기본 모델' : '모델 이름을 아직 받지 못했습니다.')
+  return findModel(models, view.model)?.displayName ?? modelLabel(view.model) ?? (view.agent === CLAUDE ? '기본 모델' : '모델 이름을 아직 받지 못했습니다.')
 }
 
 export function modelStatus(models: ModelChoice[] | null | 'error') {
@@ -50,7 +50,7 @@ export function matchIndex(found: Match[], previous: Match | undefined, index: n
   return same !== undefined && same >= 0 ? same : index < found.length ? index : 0
 }
 
-type CardPosition = Pick<PendingRequest, 'id' | 'kind'> & { top: number; bottom: number }
+type CardPosition = Pick<PendingRequest, 'id' | 'kind'> & { top: number; bottom: number; sessionKey?: string }
 
 export function requestJump(cards: CardPosition[], top: number, bottom: number) {
   const below = cards.filter((card) => card.top >= bottom)
@@ -58,7 +58,7 @@ export function requestJump(cards: CardPosition[], top: number, bottom: number) 
   if (!hidden.length) return null
   const questions = hidden.filter((card) => card.kind === 'question').length
   const label = questions === hidden.length ? `질문 ${questions}건` : hidden.length === 1 ? '승인 요청' : `응답 ${hidden.length}건`
-  return { id: hidden[0].id, label: `${label} 보기 ${below.length ? '↓' : '↑'}` }
+  return { id: hidden[0].id, ...(hidden[0].sessionKey && { sessionKey: hidden[0].sessionKey }), label: `${label} 보기 ${below.length ? '↓' : '↑'}` }
 }
 
 // 보내는 동안 다른 세션에 다녀오면 같은 카드가 다시 만들어질 수 있다.
@@ -91,7 +91,8 @@ export function groupTurns(entries: Entry[]): ThreadItem[] {
   for (const entry of entries) {
     // 이미지 결과는 중간에 오더라도 도구 기록을 접을 때 사라지지 않게 한다.
     const visual = entry.kind === 'assistant' && (entry.picture || /!\[[^\]\n]*\]\(|\.(?:png|jpe?g|gif|webp)(?:\s|[)`]|$)/i.test(entry.text))
-    if (entry.kind !== 'user' && entry.kind !== 'note' && !visual) {
+    const board = 'decisionId' in entry && !!entry.decisionId
+    if (entry.kind !== 'user' && entry.kind !== 'note' && !visual && !board) {
       turn.push(entry)
       continue
     }

@@ -1,7 +1,7 @@
 {
   "name": "wwg",
   "productName": "WWG",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "private": true,
   "author": "bangak684",
   "homepage": "https://github.com/bangak684/WWG",
@@ -17,6 +17,11 @@
     "build": "electron-vite build && node scripts/build-dsh-meter.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
+    "test:desktop": "node scripts/desktop/run.mjs",
+    "test:packaged": "node scripts/desktop/package-run.mjs",
+    "test:installed": "node scripts/installed/run.mjs",
+    "test:teams": "node --expose-gc scripts/team-soak.mjs",
+    "test:soak": "node --expose-gc scripts/soak.mjs",
     "package": "npm run build && electron-builder --mac --arm64 --publish never"
   },
   "dependencies": {

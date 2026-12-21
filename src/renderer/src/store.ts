@@ -262,7 +262,40 @@ export function rowDetails(row: Row, agents: AgentChoice[], folder?: string) {
   return [chatAgent(row.agent) ? '' : folder, row.subagent && '하위', cli, row.worktree && '워크트리'].filter(Boolean).join(' · ')
 }
 
-// 왼쪽 목록에 보이는 차례: 고정한 세션, 그다음 폴더별(접은 폴더는 건너뛴다). 글쇠로 세션 사이를 옮길 때 쓴다
+// 현재 리드 아래에서 별도로 보여 주는 담당자는 같은 위치에 중복 표시하지 않는다.
+// 고정, 검색과 작업함, 다음 승인 단축키 등은 원래 행을 사용한다.
+export function withoutTeamDuplicates(list: ReturnType<typeof sessionList>, members: { key:string }[]) {
+  if (!members.length) return list
+  const dedicated = new Set(members.map(r => r.key))
+  const visible = (r: Row) => !r.key || !dedicated.has(r.key)
+  return {
+    ...list,
+    waiting:list.waiting.filter(f => visible(f.row)), working:list.working.filter(f => visible(f.row)),
+    folders:list.folders.map(folder => {
+      const rows = folder.rows.filter(visible)
+      return rows.length === folder.rows.length ? folder :
+        { ...folder, rows, waiting:rows.filter(r => r.needsAnswer || r.unread).length }
+    }),
+  }
+}
+
+// 반복해서 팀을 쓰면 오래된 담당자들이 메인 대화를 밀어낸다. 사용자가 연 세션과
+// 확인할 일이 있는 세션은 항상 보이고, 고정·검색·작업함에는 원래 목록을 쓴다.
+export function foldChildHistory(list: ReturnType<typeof sessionList>, selected: string | null, expanded: string[]) {
+  const folders = list.folders.map(folder => {
+    const keep = (r: Row) => !r.subagent || r.state !== 'idle' || r.opening || r.needsAnswer || r.unread || (r.key && r.key === selected)
+    const compact = folder.rows.filter(keep)
+    const historyCount = folder.rows.length - compact.length
+    const historyOpen = expanded.includes(folder.dir)
+    return {
+      ...folder, historyCount, historyOpen,
+      rows:historyOpen || historyCount < 2 ? folder.rows : compact,
+    }
+  })
+  return { ...list, folders }
+}
+
+// 왼쪽 목록에 보이는 순서로 세션을 옮긴다. 접힌 폴더와 접어 둔 하위 기록은 건너뛴다.
 export function visibleRows({ pinned, folders, remote }: ReturnType<typeof sessionList>, closed: string[]): Found[] {
   const inFolders = folders.filter(({ dir }) => !closed.includes(dir)).flatMap(({ dir, rows }) => rows.map((row) => ({ dir, row })))
   return [...pinned, ...remote, ...inFolders]

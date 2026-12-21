@@ -67,12 +67,14 @@ function QuestionCard({ request, sending, answer }: { request: QuestionRequest; 
   )
 }
 
-export function requestCard(id: string) {
-  return document.querySelector<HTMLElement>(`[data-request="${CSS.escape(id)}"]`)
+export function requestCard(id: string, sessionKey: string) {
+  const selector = `[data-session-key="${CSS.escape(sessionKey)}"][data-request="${CSS.escape(id)}"]`
+  const focused = document.activeElement?.closest<HTMLElement>(selector)
+  return focused ?? Array.from(document.querySelectorAll<HTMLElement>(selector)).find(card => card.getClientRects().length)
 }
 
-export function focusRequest(id: string) {
-  const card = requestCard(id)
+export function focusRequest(id: string, sessionKey: string) {
+  const card = requestCard(id, sessionKey)
   card?.scrollIntoView({ block: 'start' })
   card?.focus({ preventScroll: true })
 }
@@ -91,7 +93,7 @@ export function RequestCard({ sessionKey, request }: { sessionKey: string; reque
     })
   }
   return (
-    <section className="card" data-request={request.id} data-kind={request.kind} tabIndex={-1} aria-label={request.kind === 'question' ? '질문' : '권한 요청'}>
+    <section className="card" data-session-key={sessionKey} data-request={request.id} data-kind={request.kind} tabIndex={-1} aria-label={request.kind === 'question' ? '질문' : '권한 요청'}>
       {request.kind === 'question' ? (
         <QuestionCard sending={sending} request={request} answer={answer} />
       ) : (

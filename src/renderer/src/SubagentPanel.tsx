@@ -6,6 +6,7 @@ import { RequestCard } from './RequestCard'
 import { MiniThread } from './Chat'
 import { STATE_LABEL, StateDot } from './SessionList'
 import { TurnMeter } from './TurnMeter'
+import { PermissionSelect, permissionTiming } from './PermissionSelect'
 
 // 사이드바에서 고른 하위 에이전트 세션을 오른쪽 패널에 보여 준다. 메인 대화는 그대로 둔다
 export function SubagentPanel({ view, cli, onClose, onOpenMain, meterState }: {
@@ -65,7 +66,13 @@ export function SubagentPanel({ view, cli, onClose, onOpenMain, meterState }: {
         {(view.turnId || view.turnLive || view.turnUsage) &&
           <TurnMeter key={view.turnId ?? view.key} id={view.turnId ?? view.key} view={meterState ? { ...view, state: meterState } : view} compact />}
         {error && <p className="notice notice-error" role="alert">{error}</p>}
-        {view.teamId ? <small>협업 중에는 리드가 지시를 전달합니다.</small> : <form onSubmit={(e) => { e.preventDefault(); void send() }}>
+        {view.teamId ? <>
+          {view.teamRole === 'worker' && <div className="member-permission">
+            <PermissionSelect inline view={view} models={[]} onError={setError} />
+            <small>{permissionTiming(view) ?? '이 담당자의 권한만 변경합니다.'}</small>
+          </div>}
+          {view.teamRole === 'reviewer' && <small>조사·검토 전용</small>}
+        </> : <form onSubmit={(e) => { e.preventDefault(); void send() }}>
             <textarea
               aria-label="하위 에이전트에 추가 지시"
               rows={1}

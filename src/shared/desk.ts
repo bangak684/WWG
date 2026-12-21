@@ -17,7 +17,7 @@ export type TeamRouting = {
   fallback?: Pick<Role, 'agent' | 'model' | 'effort'>
 }
 export const teamSlots = (routing?: TeamRouting) => Math.max(2, routing?.parallel ?? 1)
-export type TeamBoard = { parallel: number; tasks: Assignment[]; notice?: string }
+export type TeamBoard = { parallel: number; tasks: Assignment[]; notice?: string; inspect?: boolean }
 // 협업 수준. 검증 단계와 재수정 한도, 구현 전 계획 검토 여부를 정한다
 export type TeamLevel = 'quick' | 'standard' | 'thorough'
 export const TEAM_LEVELS: Record<TeamLevel, { name: string; summary: string; checks: ('review' | 'test')[]; planCheck: boolean; minLimit: number; maxLimit: number; defaultLimit: number }> = {
@@ -42,11 +42,18 @@ export type DesktopStatus = {
   installed: boolean; running: boolean; enabled: boolean; registered: boolean
   lastContact: number; lastPoll: number; issue: string
 }
-export const STAGES = { plan: '설계', check: '계획 검토', build: '구현', review: '코드 검토', test: '테스트', fix: '재수정', report: '결과 정리' }
+export const STAGES = { plan: '설계', check: '계획 검토', inspect: '조사', build: '구현', review: '코드 검토', test: '테스트', fix: '재수정', report: '결과 정리' }
 export type Stage = keyof typeof STAGES
 export type TeamStep = { stage: Stage; round: number; taskId?: number; fallback?: boolean }
 export type Verdict = 'pass' | 'fix' | 'blocked'
 export const OUTCOMES = { pass: '검토·테스트 통과', fix: '추가 수정 필요', blocked: '판정 확인 필요' }
+export function outcomeLabel(outcome: Verdict, board?: TeamBoard, level?: TeamLevel) {
+  if (outcome !== 'pass') return OUTCOMES[outcome]
+  if (board?.inspect) return '조사·교차 검토 완료'
+  return level === 'quick' ? '테스트 통과' : OUTCOMES.pass
+}
+export const stageLabel = (stage: Stage, board?: TeamBoard) =>
+  board?.inspect && stage === 'review' ? '근거 교차 검토' : STAGES[stage]
 export type TeamInput = {
   key: string; prompt: string; build: string; review: string; test: string; limit: number; level?: TeamLevel
   roles?: Record<TeamSlot, Role> // AI가 정한 역할을 그대로 쓴다. 없으면 build/review/test id로 설정의 역할을 찾는다
@@ -67,13 +74,28 @@ export type JobInput = {
 export type Update = { at: number; kind: 'progress' | 'question' | 'answer' | 'extra' | 'cancel'; text: string }
 export type Job = Omit<JobInput, 'files'> & {
   id: string; group: string; dir: string; created: number; updated: number; status: JobStatus
-  team?: TeamStep & { limit: number; level?: TeamLevel; outcome?: Verdict; board?: TeamBoard }
-  step?: TeamStep & { verdict?: Verdict }
+  team?: TeamStep & { limit: number; level?: TeamLevel; outcome?: Verdict; board?: TeamBoard; decisionId?: string }
+  step?: TeamStep & { verdict?: Verdict; turnId?: string; meter?: import('./team-activity').TeamMeter }
   imageUsage?: ImageUsage
   thread?: string; source: 'app' | 'desktop'; roleName?: string; roleInstructions?: string; key?: string; sessionId?: string; usedModel?: string; usedEffort?: string
   files: DeskFile[]; artifacts: DeskFile[]; updates: Update[]; answer: string; error: string
 }
+// 오래된 협업은 요약만 전달한다. 사용자가 펼칠 때만 작업 본문과 답변을 불러온다.
+export type TeamReceipt = Pick<Job,'id' | 'key' | 'sessionId' | 'agent' | 'dir' | 'worktree' | 'status' | 'created' | 'updated'> & {
+  decisionId:string; count:number; summary:string; output?:string
+}
+export function teamReceipt(root: Job): TeamReceipt | undefined {
+  const team = root.team
+  if (!team?.decisionId || !team.board || !ended(root.status)) return
+  return {
+    id:root.id, key:root.key, sessionId:root.sessionId, agent:root.agent,dir:root.dir,worktree:root.worktree,
+    created:root.created, updated:root.updated, status:root.status,
+    decisionId:team.decisionId, count:team.board.tasks.length,
+    summary:team.outcome ? outcomeLabel(team.outcome,team.board,team.level) : STATUSES[root.status],
+  }
+}
 export type DeskSnapshot = {
+  earlier?: TeamReceipt[]
   jobs: Job[]; active: number; roles: Role[]; desktop: DesktopStatus
 }
 export type DeskAction =

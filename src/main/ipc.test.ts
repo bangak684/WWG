@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest'
+import { DEFAULT_TEAM } from '../shared/team-settings'
 import type { FileDiff } from '../shared/types'
 import { CONFIRM_EXTERNAL, registerIpc, replaceMessage } from './ipc'
 
@@ -15,6 +16,9 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
     send: vi.fn(async () => {}),
     followup: vi.fn(async()=>null),
     interrupt: vi.fn(async () => {}),
+    reconnect: vi.fn(async () => {}),
+    unloadWorkers: vi.fn(),
+    processSample: vi.fn(async () => null),
     answer: vi.fn(),
     removeAllowRule: vi.fn(async () => {}),
     models: vi.fn(async () => []),
@@ -66,7 +70,7 @@ function setup(over: { needsConfirm?: boolean; confirm?: boolean; picked?: strin
 test('WwgApi의 모든 메서드에 채널이 있다', () => {
   const { handlers } = setup()
   expect([...handlers.keys()].sort()).toEqual(
-    ['addWorkspace', 'agents', 'answer', 'diff', 'discardImages', 'followup', 'importPicture', 'installLibrary', 'interrupt', 'library', 'models', 'open', 'openSubagent', 'picture', 'providers', 'removeAllowRule', 'removeLibrary', 'removeProvider', 'removeWorkspace', 'revealLink', 'saveProvider', 'send', 'sessions', 'setAgent', 'setEffort', 'setFastMode', 'setFolderProvider', 'setModel', 'setPermissionMode', 'setProvider', 'stageImage', 'usage', 'workspaces'].map((n) => `wwg:${n}`),
+    ['addWorkspace', 'agents', 'answer', 'diff', 'discardImages', 'followup', 'importPicture', 'installLibrary', 'interrupt', 'library', 'models', 'open', 'openSubagent', 'picture', 'processSample', 'providers', 'reconnect', 'removeAllowRule', 'removeLibrary', 'removeProvider', 'removeWorkspace', 'revealLink', 'saveProvider', 'send', 'sessions', 'setAgent', 'setEffort', 'setFastMode', 'setFolderProvider', 'setModel', 'setPermissionMode', 'setProvider', 'stageImage', 'unloadWorkers', 'usage', 'workspaces'].map((n) => `wwg:${n}`),
   )
 })
 
@@ -313,4 +317,38 @@ test('웹 그림은 첨부를 취소하면 요청하지 않고 주소의 서명 
   for (const args of [[ref, 'file'], [null, 'attach'], [new Uint8Array(), 'file'], [new Uint8Array([1]), 'view']])
     await expect(call('wwg:importPicture', ...args)).rejects.toThrow('잘못된 요청')
   await expect(call('wwg:importPicture', 'file:///Users/example.png', 'view')).resolves.toEqual({ problem: 'imageAddress' })
+})
+
+test('다시 연결은 열린 세션 키 한 개만 받는다', async () => {
+  const { manager, call } = setup()
+  await expect(call('wwg:reconnect', { pid: 123 })).rejects.toThrow('잘못된 요청')
+  await call('wwg:reconnect', 'k')
+  expect(manager.reconnect.mock.calls).toEqual([['k']])
+})
+
+test('자원 진단은 세션 키만 받고 렌더러에서 PID나 명령을 넘길 수 없다', async () => {
+  const { call, manager } = setup()
+  await expect(call('wwg:processSample', { pid: 1 })).rejects.toThrow()
+  await expect(call('wwg:processSample', 2)).rejects.toThrow()
+  await call('wwg:processSample', 'k')
+  expect(manager.processSample).toHaveBeenCalledExactlyOnceWith('k')
+})
+
+test('일반 전송은 구조가 맞는 팀 설정만 받으며 세션 키나 작업 배정표를 설정에 섞을 수 없다', async () => {
+  const { call, manager } = setup()
+  for (const bad of [{ key:'다른 세션' }, { board:{} }, { parallel:0 }, { parallel:5 }, { limit:3 }, { overrides:{ build:{ agent:'fake' } } }]) {
+    await expect(call('wwg:send','k','요청',undefined,undefined,{ ...DEFAULT_TEAM, ...bad })).rejects.toThrow('자동 협업 설정')
+  }
+  expect(manager.send).not.toHaveBeenCalled()
+  await call('wwg:send','k','내용',undefined,undefined,DEFAULT_TEAM)
+  expect(manager.send).toHaveBeenCalledWith('k','내용',[],false,undefined,undefined,DEFAULT_TEAM)
+})
+
+test('종료된 담당자 화면 정리는 한정된 키 목록만 받는다',async () => {
+  const { call, manager } = setup()
+  for (const v of [null,'x',[],[''],[1],Array(65).fill('x'),['x'.repeat(2049)]])
+    await expect(call('wwg:unloadWorkers',v)).rejects.toThrow()
+  expect(manager.unloadWorkers).not.toHaveBeenCalled()
+  await call('wwg:unloadWorkers',['a','b'])
+  expect(manager.unloadWorkers).toHaveBeenCalledWith(['a','b'])
 })

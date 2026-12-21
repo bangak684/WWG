@@ -88,3 +88,16 @@ test('직접 연 세션과 위임한 세션을 구분하고 이어서 말하거�
   const restored = createSessionIndex(file).list('same', '/p')
   expect(restored.filter((s) => s.subagent).map((s) => s.sessionId)).toEqual(['child'])
 })
+
+test('많은 협업을 수행해도 직접 만든 세션이 먼저 사라지지 않고 하위 목록도 제한된다', () => {
+  const file = join(temp(),'sessions.json')
+  const common = { agent:'codex',dir:'/test',title:'직접 연 대화',lastModified:100 }
+  const rows = Array.from({ length:500 },(_,i) => ({ ...common,sessionId:'s'+i,subagent:true }))
+  writeFileSync(file,JSON.stringify({ sessions:[...rows,{ ...common,sessionId:'main' }] }))
+  createSessionIndex(file).touch({ ...common,subagent:true,sessionId:'new' })
+  const restored = createSessionIndex(file).registered()
+  expect(restored).toHaveLength(501)
+  expect(restored.at(-1)?.sessionId).toBe('main')
+  expect(restored[0].sessionId).toBe('new')
+  expect(restored.some(s => s.sessionId === 's499')).toBe(false)
+})

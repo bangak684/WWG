@@ -149,3 +149,17 @@ test('Codex는 본문 속도, 도구 대기 중 구간 평균과 짧은 응답�
   expect(done).toContain('출력 5')
   expect(done).not.toMatch(/Codex 답변 추정|출력 약 50|속도 측정 대기/)
 })
+
+test('일반 CLI의 본문 추정과 짧은 응답의 요청 평균도 구분한다', () => {
+  const view = harnessView({ agent: 'claude', turnLive: { source: 'cli', phase: 'answer', estimated: true, outputTokens: 19, rate: 13.2 } })
+  const render = (v: SessionView) => renderToStaticMarkup(<TurnMeter id="turn" view={v} />)
+  const running = render(view)
+  expect(running).toContain('CLI 답변 추정')
+  expect(running).toContain('13.2 토큰/초')
+  expect(running).not.toContain('하네스')
+  const done = render({ ...view, state: 'idle', turnLive: undefined, turnStartedAt: 1500,
+    health: { connection: 'connected', lastSignalAt: 3500, finishedAt: 3500 },
+    turnUsage: { inputTokens: 16, outputTokens: 3, totalTokens: 19 } })
+  expect(done).toContain('요청 평균 약 1.5 토큰/초')
+  expect(done).not.toContain('속도 측정 대기')
+})

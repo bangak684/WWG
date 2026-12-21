@@ -2,8 +2,9 @@ import { dirname } from 'node:path'
 import { writeFile } from 'node:fs/promises'
 import { dialog, type BrowserWindow } from 'electron'
 import { z } from 'zod'
-import { DESKTOP, FILE_LIMIT, ended, type DeskSnapshot } from '../shared/desk'
+import { DESKTOP, FILE_LIMIT, type DeskSnapshot } from '../shared/desk'
 import { RATIOS } from '../shared/image-generation'
+import { recentJobs } from './desk-history'
 import { ImageUploads } from './image-uploads'
 import { MAX_IMAGE_BYTES } from '../shared/attachments'
 import type { DesktopLink } from './desktop-link'
@@ -38,12 +39,7 @@ export function registerDesk(
   desk: Desk, desktop: DesktopLink, window: () => BrowserWindow | null, uploads = new ImageUploads(),
 ) {
   function snapshot(): DeskSnapshot {
-    // 목록 제한이 묶음 중간에 걸려도 결과를 함께 복사할 수 있게 한다.
-    const visible = desk.jobs
-    const recent = new Set(visible.slice(0, 100).map((job) => job.group))
-    for (const j of visible) if (!ended(j.status)) recent.add(j.group)
-    const jobs = visible.filter((j) => j.thread || j.agent === DESKTOP || recent.has(j.group))
-    return { roles: desk.roles, desktop: desktop.snapshot(), jobs, active: desk.active }
+    return { roles:desk.roles, desktop:desktop.snapshot(), ...recentJobs(desk.jobs), active:desk.active }
   }
   const pick = async () => {
     const win = window()
@@ -65,6 +61,18 @@ export function registerDesk(
   })
   handle('wwg:deskFiles', async () => desk.files.pick(await pick()))
   handle('wwg:teamPlan', async (input) => desk.planTeam(input))
+  handle('wwg:openTeamMember', async input => {
+    const parsed = id.safeParse(input)
+    if (!parsed.success) throw new Error('협업 작업 번호를 확인하세요.')
+    return desk.openTeamMember(parsed.data)
+  })
+  handle('wwg:teamHistory', async (input) => {
+    const parsed = id.safeParse(input)
+    if (!parsed.success) throw new Error('협업 작업 번호를 확인하세요.')
+    const root = desk.get(parsed.data)
+    if (!root.team?.decisionId || root.source !== 'app') throw new Error('이 협업 기록을 열 수 없습니다.')
+    return desk.jobs.filter(j => j.group === root.id)
+  })
   handle('wwg:desk', async (input) => {
     const args = action.safeParse(input)
     if (!args.success) throw new Error('잘못된 요청')

@@ -44,15 +44,19 @@ export class PendingRequests {
   ask(toolName: string, input: Record<string, unknown>, opts: { signal: AbortSignal; toolUseID: string } & AskOptions): Promise<AskResult> {
     const id = opts.toolUseID
     const questions = toolName === 'AskUserQuestion' ? toQuestions(input.questions) : []
-    if (opts.signal.aborted) return Promise.resolve({ behavior: 'deny', message: CANCEL_MESSAGE })
+    if (opts.signal.aborted || this.waiting.has(id)) return Promise.resolve({ behavior: 'deny', message: CANCEL_MESSAGE })
     if (toolName !== 'AskUserQuestion' && this.policy.autoAllow?.(toolName, input)) return Promise.resolve({ behavior: 'allow', updatedInput: input })
     const always = questions.length || toolName === 'AskUserQuestion' ? null : (this.policy.always?.(toolName, input, opts) ?? null)
     const request: PendingRequest = questions.length
       ? { id, kind: 'question', questions }
       : { id, kind: 'permission', toolName, input, ...(always ? { always: always.labels } : {}) }
     return new Promise((resolve) => {
-      this.waiting.set(id, { request, input, always, resolve })
-      opts.signal.addEventListener('abort', () => this.settle(id, { behavior: 'deny', message: CANCEL_MESSAGE }), { once: true })
+      const cancel = () => this.settle(id, { behavior: 'deny', message: CANCEL_MESSAGE })
+      this.waiting.set(id, { request, input, always, resolve: result => {
+        opts.signal.removeEventListener('abort', cancel)
+        resolve(result)
+      } })
+      opts.signal.addEventListener('abort', cancel, { once: true })
       this.onChange(this.list())
     })
   }

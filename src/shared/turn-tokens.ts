@@ -2,10 +2,11 @@ export type TurnLive = {
   outputTokens: number
   estimated: boolean
   phase: 'reasoning' | 'answer' | 'tool' | 'waiting' | 'done'
-  source?: 'codex'
+  source?: 'codex' | 'cli'
   trend?: number[]
   averageScope?: 'request'
   rate?: number
+  peakRate?: number
   average?: number
 }
 

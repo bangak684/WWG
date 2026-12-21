@@ -15,7 +15,9 @@ import { ImageRail, useImageLink } from './ImageChat'
 import { RemoteRail } from './RemoteChat'
 import { remoteSessions, remoteKey, remoteName, type RemoteActions } from './remoteSessions'
 import { useDesk } from './useDesk'
-import { Chat, bindDraft, recoverDraft, moveDraft, NoticeBar, seedDraft } from './Chat'
+import { batchedReads } from './batchedReads'
+import { workerCacheOverflow } from '../../shared/team-activity'
+import { Chat, bindDraft, hasComposer, recoverDraft, moveDraft, NoticeBar, seedDraft } from './Chat'
 import { errorText, startModel } from './chatLogic'
 import { cliChoices, cliValue, needsNewSession, switchCli, type CliChoice } from './cli'
 import { Batch, type BatchRequest } from './Batch'
@@ -29,15 +31,15 @@ import { Rail, useModels, type RailMode } from './Rail'
 import { Recover } from './Recover'
 import { focusRequest, requestCard } from './RequestCard'
 import { SessionList } from './SessionList'
-import { LeadBoard, LeadPlans, plansFor } from './LeadBoard'
+import { LeadBoard, LeadPlans, plansFor, sidebarTeam, TeamActivities, teamRail } from './LeadBoard'
 import { SubagentPanel } from './SubagentPanel'
 import { SessionSheet } from './SessionSheet'
 import { Settings, type Section } from './Settings'
 import { applyLook, onSystemChange } from './applyLook'
 import type { Look } from '../../shared/themes'
-import { permissionTarget, repeatedPermissionKey, shortcutOf } from './shortcuts'
+import { groupPermissionTarget, repeatedPermissionKey, shortcutOf } from './shortcuts'
 import { useStored } from './stored'
-import { sessionRoles, sessionDisplay, CHAT_MIN, RAIL_MIN, railVisible, listLimit, revealFolder, addNotice, resultNotice, type Notice, activeSessions, archivePreview, archiveResult, sessionList, forkId, initialState, newSessionTarget, openId, reducer, staleSessions, stepRow, titleOf, visibleRows, workspaceOf, type Found, type Sort } from './store'
+import { sessionRoles, sessionDisplay, CHAT_MIN, RAIL_MIN, railVisible, listLimit, revealFolder, addNotice, resultNotice, type Notice, activeSessions, archivePreview, archiveResult, sessionList, forkId, initialState, newSessionTarget, openId, reducer, staleSessions, stepRow, titleOf, visibleRows, withoutTeamDuplicates, foldChildHistory, workspaceOf, type Found, type Sort } from './store'
 
 function subscribeResize(update: () => void) {
   window.addEventListener('resize', update)
@@ -110,6 +112,7 @@ export function App() {
   const [listWidth, setListWidth] = useStored('wwg.listWidth', 240)
   const [pins, setPins] = useStored<string[]>('wwg.pins', [])
   const [closed, setClosed] = useStored<string[]>('wwg.closedFolders', [])
+  const [childFolders, setChildFolders] = useState<string[]>([])
   const [sort, setSort] = useStored<Sort>('wwg.sort', 'recent')
   const [picked, setPicked] = useState<string | null>(null)
   const [preferred, setPreferred] = useStored('wwg.launchAgent', 'codex')
@@ -139,15 +142,39 @@ export function App() {
   const run = useCallback((work: Promise<unknown>, retry?: () => void) => {
     work.catch((err) => notify({ kind: 'error', text: errorText(err), retry }))
   }, [notify])
+  // 첫 변경에서 500ms 뒤 최신 선택 상태로 판단한다. 연속 협업 중에도 정리가 무한히 밀리지 않는다.
+  const protectedWorkers = useRef({ subagentKey, allTabs, pins })
+  protectedWorkers.current = { subagentKey, allTabs, pins }
+  const prune = useMemo(() => batchedReads<void,void>(500,
+    async () => {
+      const current = latestRaw.current
+      const { subagentKey, allTabs, pins } = protectedWorkers.current
+      const keep = new Set([current.selected, subagentKey, ...allTabs, ...pins])
+      const keys = workerCacheOverflow(current.views, v => keep.has(v.key) || keep.has(v.sessionId) || hasComposer(v.key))
+      if (keys.length) await window.wwg.unloadWorkers(keys)
+    },
+    () => {},
+    (err,retry) => notify({ kind:'error', text:errorText(err), retry }),
+  ),[notify])
+  useEffect(() => prune.clear,[prune])
+  useEffect(() => {
+    prune.request()
+  }, [rawState.rowVersion, rawState.selected, subagentKey, allTabs, pins, prune])
   const report = useCallback(function report(work: () => Promise<string | null>) {
     run(work().then((text) => notify(resultNotice(text))), () => report(work))
   }, [run, notify])
-  const refreshList = useCallback(function refreshList(dir: string) {
-    run(window.wwg.sessions(dir).then((sessions) => dispatch({ type: 'list', dir, sessions })), () => refreshList(dir))
-  }, [run])
-  const refreshUsage = useCallback(function refreshUsage() {
-    run(window.wwg.usage().then((report) => setUsage(totalOf(report))), refreshUsage)
-  }, [run])
+  // 작업자 여러 명이 함께 끝나면 폴더와 사용량을 한 번씩 읽는다. 본문과 승인 이벤트는 즉시 반영한다.
+  const { request: refreshList, clear: clearLists } = useMemo(() => batchedReads(80,
+    (dir: string) => window.wwg.sessions(dir),
+    (sessions, dir) => dispatch({ type: 'list', dir, sessions }),
+    (err, retry) => notify({ kind: 'error', text: errorText(err), retry }),
+  ), [notify])
+  const usageReads = useMemo(() => batchedReads(100,
+    (_key: void) => window.wwg.usage(),
+    report => setUsage(totalOf(report)),
+    (err, retry) => notify({ kind: 'error', text: errorText(err), retry }),
+  ), [notify])
+  const refreshUsage = usageReads.request
   const setWorkspaces = useCallback((dirs: string[]) => {
     dispatch({ type: 'workspaces', dirs })
     dirs.forEach(refreshList)
@@ -175,7 +202,7 @@ export function App() {
       dispatch({ type: 'event', event })
       // 차례가 끝나면 제목과 최근 순서가 바뀌므로 그 폴더의 목록을 다시 읽는다
       // 워크트리를 지워 세션이 빠졌을 때도 다시 읽는다. latest는 아직 이 이벤트 전의 상태다
-      const changed = (event.type === 'patch' && event.patch.state === 'idle') || event.type === 'gone' ? latestRaw.current.views[event.key] : undefined
+      const changed = (event.type === 'patch' && event.patch.state === 'idle') || (event.type === 'gone' && !event.unloaded) ? latestRaw.current.views[event.key] : undefined
       const dir = changed ? workspaceOf(changed) : undefined
       if (dir) refreshList(dir)
       if (event.type === 'patch' && event.patch.usage) refreshUsage() // 차례가 끝나 누적 사용량이 바뀌었다
@@ -187,11 +214,13 @@ export function App() {
     return () => {
       current = false
       window.clearInterval(usageTimer)
+      clearLists()
+      usageReads.clear()
       unsubscribeAwake()
       unsubscribe()
       window.removeEventListener('focus', onFocus)
     }
-  }, [run, refreshList, refreshUsage, setWorkspaces, notify])
+  }, [run, refreshList, refreshUsage, clearLists, usageReads, setWorkspaces, notify])
 
   // 같은 화면 갱신 안에서 단축키와 클릭이 겹쳐도 한 번만 연다.
   const loading = useRef(new Set<string>())
@@ -222,10 +251,14 @@ export function App() {
   // 집중 모드는 이 창에서만 사용한다. 저장된 패널 상태와 폭은 그대로 둔다.
   const [focused, setFocused] = useState(false)
   const toggleFocus = useCallback(() => setFocused((on) => !on), [])
+  const viewport = useSyncExternalStore(subscribeResize, () => window.innerWidth)
+  // 담당자 패널과 요약을 함께 열 때도 본문을 읽을 폭을 남긴다.
+  const fitsRail = !subagentKey || viewport >= (list ? listWidth : 0) + 560 + 380 + (railMode === 'summary' ? 316 : 380)
   const toggleRail = useCallback(() => {
-    if (focused) { setFocused(false); setRail(true) }
+    if (!fitsRail) setSubagentKey(null)
+    if (focused || !fitsRail) { setFocused(false); setRail(true) }
     else setRail((on) => !on)
-  }, [focused, setRail])
+  }, [focused, fitsRail, setRail])
   const toggleList = useCallback(() => {
     if (focused) { setFocused(false); setList(true) }
     else setList((on) => !on)
@@ -282,6 +315,11 @@ export function App() {
 
   const rows = useMemo(() => sessionList(state, pins, sort), [state.rowVersion, state.lists, state.workspaces, state.opening, state.unread, pins, sort])
 
+  const view = state.selected ? (state.views[state.selected] ?? null) : null
+  const members = useMemo(() => sidebarTeam(view,desk?.jobs,rawState.views),[view,desk?.jobs,rawState.views])
+  const groupedRows = useMemo(() => withoutTeamDuplicates(rows,members),[rows,members])
+  const shownRows = useMemo(() => foldChildHistory(groupedRows,state.selected,childFolders),[groupedRows,state.selected,childFolders])
+
   // 단축키. 대화 상자가 떠 있을 때는 받지 않는다
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -312,7 +350,7 @@ export function App() {
         if (!view) return
         setFindAt(Date.now())
       } else if (shortcut.type === 'step') {
-        const target = stepRow(visibleRows(rows, closed), s.selected, shortcut.delta)
+        const target = stepRow(visibleRows(shownRows, closed), s.selected, shortcut.delta)
         if (target) pickSession(target)
       }
       else if (shortcut.type === 'list') {
@@ -333,22 +371,21 @@ export function App() {
         }
       } else {
         if (!view) return
-        const focused = document.activeElement?.closest<HTMLElement>('[data-request]')?.dataset.request
-        const request = permissionTarget(view.pending, focused)
+        const focused = document.activeElement?.closest<HTMLElement>('[data-request]')?.dataset
+        const request = groupPermissionTarget(view, latestRaw.current.views, focused && { key: focused.sessionKey, id: focused.request })
         if (!request) {
           if (focused !== undefined) e.preventDefault()
           return
         }
-        if (request.focus) focusRequest(request.id)
-        else requestCard(request.id)?.querySelector<HTMLButtonElement>(`[data-answer="${shortcut.type}"]`)?.click()
+        if (request.focus) focusRequest(request.id, request.key)
+        else requestCard(request.id, request.key)?.querySelector<HTMLButtonElement>(`[data-answer="${shortcut.type}"]`)?.click()
       }
       e.preventDefault()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [run, open, pickSession, toggleRail, toggleList, toggleFocus, rows, closed, picked, worktree, tabs, launchAgent, notify, questions, remote, accept])
+  }, [run, open, pickSession, toggleRail, toggleList, toggleFocus, rows, shownRows, closed, picked, worktree, tabs, launchAgent, notify, questions, remote, accept])
 
-  const view = state.selected ? (state.views[state.selected] ?? null) : null
   const modelState = useModels(!selectedRemote && (railMode === 'summary' || view?.model) ? view : null)
   const chat: RemoteActions | undefined = selectedRemote && view ? {
     info: selectedRemote.agent === IMAGE ? { ...selectedRemote, connected: !!imageLink?.ready } : selectedRemote,
@@ -385,6 +422,8 @@ export function App() {
     if (chatAgent(job.agent)) return select(remoteKey(job.agent, job.thread ?? job.id))
     if (job.role || job.source === 'desktop') setMainOnly(false)
     if (job.key && rawState.views[job.key]) select(job.key)
+    else if (job.sessionId && job.step && job.role)
+      requestOpen(openId(job.dir, job.sessionId), () => window.wwg.openTeamMember(job.id))
     else if (job.sessionId) open(job.dir, job.sessionId)
   }
   useEffect(() => {
@@ -422,11 +461,10 @@ export function App() {
   }
   useEffect(() => { if (!view) setFocused(false) }, [view?.key])
   const listOpen = (list && !focused) || !view // 세션을 고르기 전에는 목록이 있어야 한다
-  const leadPlans = useMemo(() => plansFor(desk?.jobs ?? [], view?.key ?? '', view?.sessionId ?? null), [desk?.jobs, view?.key, view?.sessionId])
+  const leadPlans = useMemo(() => plansFor(desk?.jobs ?? [], view ?? null), [desk?.jobs, view?.key, view?.sessionId,view?.dir,view?.workspace,view?.worktree,view?.agent])
   const boardRoot = view?.teamId && desk?.jobs.find(j => j.id === view.teamId && j.key === view.key && j.team?.board)
-  const viewport = useSyncExternalStore(subscribeResize, () => window.innerWidth)
-  const railOpen = !!view && !focused && railVisible(state, rail) &&
-    (!subagentView || viewport >= (listOpen ? listWidth : 0) + CHAT_MIN + 300 + RAIL_MIN[railMode])
+  const railOpen = !!view && !focused && fitsRail && railVisible(state, rail)
+  const railView = useMemo(() => teamRail(view,desk?.jobs),[view,desk?.jobs])
   const goHome = () => dispatch({ type: 'select', key: null })
   const hideTab = (key: string) => {
     setTabs((old) => old.filter((k) => k !== key))
@@ -475,7 +513,7 @@ export function App() {
         update={update} onShowUpdate={() => setSettingsAt('update')}
         awake={awake}
         state={state}
-        rows={rows}
+        rows={shownRows}
         agents={agents}
         providers={providers}
         onFolderProvider={folderProvider}
@@ -495,6 +533,7 @@ export function App() {
         pins={pins}
         closed={closed}
         onToggleFolder={(dir) => setClosed(toggle(dir))}
+        onToggleHistory={(dir) => setChildFolders(toggle(dir))}
         width={width}
         maxWidth={limit}
         onWidth={setListWidth}
@@ -503,7 +542,7 @@ export function App() {
         onSelect={select}
         onAddWorkspace={addWorkspace}
         onRemoveWorkspace={removeWorkspace}
-        subagents={view?.subagents ?? []}
+        subagents={members}
         selectedSubagent={subagentKey}
         onOpenSubagent={openSubagentView}
       />
@@ -511,9 +550,16 @@ export function App() {
         agent={launchAgent} onAgent={setPreferred} folder={target?.dir} onPickFolder={setPicked} onWorktree={setWorktree}
         onBatch={() => target && setBatch({ dir: target.dir, first: chatAgent(launchAgent) ? agents[0]?.id ?? '' : launchAgent, worktree })}
         onTools={setSettingsAt} onOpen={open} options={target?.options} onSelect={select} onAddWorkspace={addWorkspace} />}
-      {view && <LeadPlans.Provider value={leadPlans}><Chat remote={chat} tasks={<ChatTasks openImage={() => newChat(IMAGE)} data={desk} onData={accept} connect={setSettingsAt} sessionKey={view.key}
+      {view && <TeamActivities agents={agents} jobs={desk?.jobs} earlier={desk?.earlier} leader={view} views={rawState.views} inspecting={subagentView?.key} open={job => {
+        if (job.key && rawState.views[job.key]) setSubagentKey(job.key)
+        else if (job.sessionId && job.role) run(window.wwg.openTeamMember(job.id).then(member => {
+          dispatch({ type:'opened',view:member })
+          if (latestRaw.current.selected === view.key) setSubagentKey(member.key)
+        }))
+        else goJob(job)
+      }}><LeadPlans.Provider value={leadPlans}><Chat remote={chat} tasks={<ChatTasks openImage={() => newChat(IMAGE)} data={desk} onData={accept} connect={setSettingsAt} sessionKey={view.key}
         mainOnly={mainOnly} page={taskPage} setPage={setTaskPage} folders={state.workspaces} dir={target?.dir} agents={agents}
-        first={view.agent} worktree={worktree} views={rawState.views} go={goJob} />} tabs={<Tabs state={state} keys={tabs} onHome={goHome} onSelect={select} onHide={hideTab} />} onDiagnostics={() => setSettingsAt('diagnostics')} model={startModel(view, modelState.models)} cli={chat ? remoteName(chat.info.agent) : cli?.label ?? view.agent} picker={{ clis, onManage: () => setSettingsAt('providers'), onRemote: newChat, settings: models, models: modelState.models, onPick: pickCli }} notice={!settingsAt && notice} view={view} opening={state.opening} title={title} findAt={findAt} onCloseFind={closeFind} list={listOpen} onToggleList={toggleList} rail={railOpen} onToggleRail={toggleRail} focused={focused} onToggleFocus={toggleFocus} onOrigin={goOrigin} onRewind={rewind} onFork={fork} skills={skillRefs} /></LeadPlans.Provider>}
+        first={view.agent} worktree={worktree} views={rawState.views} go={goJob} />} tabs={<Tabs state={state} keys={tabs} onHome={goHome} onSelect={select} onHide={hideTab} />} onDiagnostics={() => setSettingsAt('diagnostics')} model={startModel(view, modelState.models)} cli={chat ? remoteName(chat.info.agent) : cli?.label ?? view.agent} picker={{ clis, onManage: () => setSettingsAt('providers'), onRemote: newChat, settings: models, models: modelState.models, onPick: pickCli }} notice={!settingsAt && notice} view={view} opening={state.opening} title={title} findAt={findAt} onCloseFind={closeFind} list={listOpen} onToggleList={toggleList} rail={railOpen} onToggleRail={toggleRail} focused={focused} onToggleFocus={toggleFocus} onOrigin={goOrigin} onRewind={rewind} onFork={fork} skills={skillRefs} /></LeadPlans.Provider></TeamActivities>}
       {subagentView && (
         <SubagentPanel
           key={subagentView.key}
@@ -526,10 +572,10 @@ export function App() {
       )}
       <aside className="rail" aria-label="세션 요약" hidden={!railOpen}>
         <Recover key={view?.key} title="오른쪽 칸을 그리지 못했습니다">
-          {boardRoot && desk && <LeadBoard root={boardRoot} jobs={desk.jobs} views={rawState.views} rail open={job => {
+          {boardRoot && !boardRoot.team?.decisionId && desk && <LeadBoard agents={agents} root={boardRoot} jobs={desk.jobs} views={rawState.views} rail open={job => {
             if (job.key && rawState.views[job.key]) setSubagentKey(job.key)
           }} />}
-          {chat?.info.agent === IMAGE ? <ImageRail remote={chat} /> : chat ? <RemoteRail remote={chat} /> : <Rail compactAt={compactAt} view={view} clis={clis} hidden={view ? hiddenModels(models, cliValue(view)) : []} modelState={modelState} mode={railMode} onMode={setRailMode} onResult={report} agents={agents} onOpenSubagent={openSubagentView} onStartSubagent={(agent, title, task) => { if (view) startSubagent(view.key, agent, title, task) }} />}
+          {chat?.info.agent === IMAGE ? <ImageRail remote={chat} /> : chat ? <RemoteRail remote={chat} /> : <Rail compactAt={compactAt} view={railView} clis={clis} hidden={view ? hiddenModels(models, cliValue(view)) : []} modelState={modelState} mode={railMode} onMode={setRailMode} onResult={report} agents={agents} onOpenSubagent={openSubagentView} onStartSubagent={(agent, title, task) => { if (view) startSubagent(view.key, agent, title, task) }} />}
           <ActiveSessions state={state} onSelect={select} />
         </Recover>
       </aside>

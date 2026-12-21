@@ -12,8 +12,8 @@ export function loadJson<T>(file: string, isValid: (v: unknown) => v is T, fallb
 }
 
 // 쓰다가 죽어도 기존 파일이 깨지지 않게 임시 파일에 쓰고 바꿔치기한다
-export function saveJson(file: string, value: unknown): void {
+export function saveJson(file: string, value: unknown, compact = false): void {
   mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 2))
+  writeFileSync(`${file}.tmp`, JSON.stringify(value, null, compact ? 0 : 2))
   renameSync(`${file}.tmp`, file)
 }

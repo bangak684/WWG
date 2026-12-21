@@ -215,6 +215,7 @@ button.folder-name[aria-expanded='false'] .folder-chevron { transform: rotate(-9
   font-size: var(--text-xs);
 }
 .folder-more { margin-top: 2px; font-size: var(--text-s); }
+.folder-history { display: flex; align-items: center; gap: 4px; margin: 0 3px 3px; font-size: var(--text-xs); color: var(--muted); }
 
 .row-time {
   flex: none;
@@ -2092,6 +2093,7 @@ kbd {
 .subagent-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); border-left: 1px solid var(--line); }
 .subagent-panel-head { flex: none; display: flex; align-items: center; gap: 6px; height: var(--bar-h); padding: 0 10px 0 14px; border-bottom: 1px solid var(--line); }
 .subagent-panel-title { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.subagent-panel-title > div { min-width: 0; }
 .subagent-panel-title h2 { margin: 0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subagent-panel-title p { margin: 0; color: var(--muted); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subagent-panel-head .quiet { width: auto; flex: none; padding: 4px 7px; font-size: var(--text-xs); }
@@ -2118,3 +2120,66 @@ kbd {
 .coral-actions, .coral-settings .form.coral-form { display: flex; flex-flow: row wrap; gap: 8px; }
 .storage-group .limits-head span { font-size: var(--text-xs); color: var(--muted); }
 .storage-group small { line-height: 1.6; }
+
+/* 세션 진단 */
+.health-trigger {
+  -webkit-app-region: no-drag;
+  cursor: pointer;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  transition: border-color .14s, background-color .14s;
+}
+.health-trigger.chat-state-idle { border-color: var(--line); color: var(--ink-soft); }
+.health-trigger:hover { border-color: var(--line-strong); background: var(--hover); }
+.health-trigger > svg { opacity: .78; }
+.health-dialog {
+  -webkit-app-region: no-drag;
+  width: min(478px, 94vw);
+  max-height: min(780px, 92vh);
+  overflow: hidden;
+  padding: 0;
+  font-size: var(--text-s);
+  font-variant-numeric: tabular-nums;
+}
+.health-dialog[open] { display: flex; flex-direction: column; }
+.health-body { padding: 0 20px 14px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.health-dialog header, .health-title, .health-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.health-dialog header { flex: none; padding: 12px 16px 12px 20px; border-bottom: 1px solid var(--line-soft); }
+.health-dialog h2 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.02em; }
+.health-dialog h3 { font-size: var(--text-s); font-weight: 600; margin: 17px 0 7px; }
+.health-title { padding-top: 12px; }
+.health-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.health-title .chat-state-idle { background: var(--bg); color: var(--ink-soft); }
+.health-hint, .health-muted { line-height: 1.55; word-break: keep-all; overflow-wrap: anywhere; }
+.health-hint { color: var(--ink-soft); margin: 8px 0 0; }
+.health-attention { background: var(--wait-soft); border-radius: 6px; padding: 8px 10px; color: var(--wait-text); }
+.health-muted { margin: 7px 0 0; color: var(--muted); font-size: var(--text-xs); }
+.health-grid, .health-resources { margin: 0; }
+.health-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 15px; gap: 1px; background: var(--line-soft); border: 1px solid var(--line-soft); border-radius: 9px; overflow: hidden; }
+.health-grid > div { padding: 9px 12px; background: var(--bg); }
+.health-grid > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.health-grid dt, .health-resources dt { font-size: var(--text-xs); color: var(--muted); }
+.health-dialog dd { margin: 0; }
+.health-grid dd { margin: 4px 0 0; font-weight: 600; font-size: 14px; }
+.health-resources > div { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; line-height: 1.7; }
+.health-resources dd { color: var(--ink-soft); font-size: var(--text-xs); }
+.health-dialog footer { flex: none; padding: 12px 20px; border-top: 1px solid var(--line); }
+.health-dialog footer .quiet { width: auto; font-size: var(--text-xs); }
+.health-actions { gap: 2px; flex-wrap: wrap; }
+.health-dialog > .health-hint, .health-dialog > .notice { flex: none; margin: 0; padding: 9px 20px; max-height: 16vh; overflow: auto; }
+@media (max-height: 620px) {
+  .health-dialog header, .health-dialog footer { padding-block: 8px; }
+  .health-grid > div { padding-block: 6px; }
+}
+@container (max-width: 620px) {
+  .health-trigger .chat-elapsed { display: none; }
+}
+@container (max-width: 480px) {
+  .health-trigger { padding: 0 5px; gap: 4px; }
+  .health-trigger > svg { display: none; }
+}

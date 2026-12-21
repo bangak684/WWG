@@ -190,3 +190,47 @@ test('긴 결과 목록에서도 처음 여덟 장까지 표시하고 로그는 
   expect(ops[0]).toMatchObject({ op: 'result', result: list })
   expect(ops.flatMap(op => op.op === 'add' && op.entry.kind === 'assistant' ? [op.entry.picture] : [])).toEqual(paths.slice(0, 8))
 })
+
+test('긴 대화의 이전 배열을 두 갈래로 다시 편집해도 ID 색인과 도구 결과가 섞이지 않는다', () => {
+  const old: Entry[] = Array.from({ length: 300 }, (_, i) => ({ kind: 'note', id: 'n' + i, text: String(i) }))
+  const tool: Entry = { kind: 'tool', id: 'shared', name: 'Read', input: {} }
+  const base = [...old, tool, { ...tool, name: 'Edit' }]
+  const left = applyOps(base, [{ op: 'add', entry: { kind: 'note', id: 'left', text: '왼쪽' } }])
+  const right = applyOps(base, [{ op: 'add', entry: { kind: 'note', id: 'right', text: '오른쪽' } }])
+  const result = (result: string): EntryOp => ({ op: 'result', toolId: 'shared', isError: false, result })
+  const left2 = applyOps(left, [result('왼쪽 결과'), { op: 'add', entry: { kind: 'note', id: 'right', text: '분기 1' } }])
+  expect(left2).toHaveLength(304)
+  expect(left2.slice(300,302).every(e => e.kind === 'tool' && e.result === '왼쪽 결과')).toBe(true)
+  const right2 = applyOps(right, [{ op: 'add', entry: { kind: 'assistant', id: 'shared', text: '교체' } }, result('다른 결과')])
+  expect(right2[300]).toMatchObject({ kind: 'assistant', text: '교체' })
+  expect(right2[301]).toMatchObject({ kind: 'tool', result: '다른 결과' })
+  expect(right2[302].id).toBe('right')
+  expect(left).toHaveLength(303)
+  expect(base).toHaveLength(302)
+  expect(tool).not.toHaveProperty('result')
+  expect(applyOps(right2, [{ op: 'result', toolId: 'left', result: '', isError: false }])).toBe(right2)
+})
+
+test('겹치는 ID의 무작위 묶음 적용이 단순 순차 처리와 일치하며 이전 기록을 바꾸지 않는다', () => {
+  let seed = 72
+  const pick = (max: number) => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) % max
+  let entries: Entry[] = Array.from({ length: 450 }, (_, i) => ({ kind: 'tool', id: String(i % 429), name: 'Edit', input: {} }))
+  let reference = entries
+  for (let batch = 0; batch < 60; ++batch) {
+    const ops: EntryOp[] = Array.from({ length: 1 + pick(24) }, () => {
+      const id = String(pick(800))
+      if (pick(3) === 1) return { op: 'result', toolId: id, result: String(batch), isError: false }
+      return { op: 'add', entry: pick(5) < 2 ? { kind: 'tool', id, name: 'Read', input: {} } : { kind: 'assistant', id, text: String(batch) } }
+    })
+    for (const o of ops) {
+      if (o.op === 'add') {
+        const index = reference.findIndex(e => e.id === o.entry.id)
+        reference = index < 0 ? [...reference, o.entry] : reference.map((e, i) => i === index ? o.entry : e)
+      } else reference = reference.map(e => e.id === o.toolId && e.kind === 'tool' ? { ...e, result: o.result, isError: o.isError } : e)
+    }
+    const before = Object.freeze(entries)
+    entries = applyOps(entries, ops)
+    expect(entries).toEqual(reference)
+    expect(Object.isFrozen(before)).toBe(true)
+  }
+})

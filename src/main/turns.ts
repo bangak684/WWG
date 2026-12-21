@@ -9,7 +9,7 @@ import type { Vault } from './providers'
 
 export type TurnRef = { dir: string; agent: string; sessionId: string }
 type Identity = { id: string; text: string; chain: string }
-export type Point = Identity & { data?: Checkpoint; reason?: string }
+export type Point = Identity & { data?: Checkpoint; reason?: string; team?: boolean }
 export type Book = {
   branch?: Branch
   history?: Line[]
@@ -51,16 +51,17 @@ export function linked(view: SessionView, book: Book) {
   const match = new Map<string, number>()
   const rolled = book.undo ? book.points.findIndex(p => p.id === book.undo!.target) : -1
   for (const [i, p] of book.points.entries()) {
-    if (rolled >= 0 && i > rolled) continue
+    if (rolled >= 0 && !book.points[rolled].team && i > rolled) continue
     const entry = users.find(e => (e.id === p.id && e.text === p.text) || e.chain === p.chain)
     if (!entry || match.has(entry.id)) continue
     const undo = book.undo?.target === p.id
     const point = undo ? book.undo!.data : p.data
-    const tail = book.points.slice(i, rolled >= 0 && !undo ? rolled : undefined)
+    // Claude의 일반 질문은 CLI 자체 기록을 사용한다. 앱이 기록한 각 팀의 파일은 서로 독립적이다.
+    const tail = p.team ? [p] : book.points.slice(i, rolled >= 0 && !undo ? rolled : undefined)
     const unavailable = tail.find(q => q.reason || q.data?.anchor !== p.data?.anchor)
     const reason = undo ? undefined : unavailable?.reason ?? (unavailable ? '중간에 작업 폴더 또는 Git 기준점이 바뀌었습니다.' : undefined)
     match.set(entry.id, i)
-    marks.push({ id: entry.id, undo, count: undo ? point!.changes.length :
+    marks.push({ id: entry.id, undo, ...(p.team && { team:true }), count: undo ? point!.changes.length :
       new Set(tail.flatMap(q => q.data?.changes.map(c => c.path) ?? [])).size, reason })
   }
   return { marks, match }
@@ -86,7 +87,7 @@ export function remember(book: Book, view: SessionView, fallback: boolean, branc
 export function discardUndone(book: Book) {
   if (!book.undo) return
   const i = book.points.findIndex(p => p.id === book.undo?.target)
-  if (i >= 0) book.points.splice(i)
+  if (i >= 0) book.points.splice(i, book.points[i].team ? 1 : book.points.length - i)
   delete book.undo
 }
 

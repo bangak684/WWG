@@ -6,22 +6,30 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { EffortLevel, Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { findModel } from '../shared/models'
 import type { ImageInput } from '../shared/attachments'
-import { dshImages, needsDshCopy } from './image-format'
+import { dshImages } from './image-format'
 import { acpDraft, draftsFromSuggestions, matchesAcp, ruleLabel, ruleString, type RuleDraft } from '../shared/allowRules'
 import { contextReading, EMPTY_CONTEXT, type ContextSample } from '../shared/context-window'
 import { compactNote, compactReason, idleLong, type CompactReason, type CompactSettings } from '../shared/compaction'
 import { applyOps, toOps, type RawMessage } from '../shared/entries'
-import { deriveState, summarize } from '../shared/summarize'
+import { deriveState, summarize, summaryAfter } from '../shared/summarize'
 import { createPictureStore, readPicture, signature, stagePictures } from './pictures'
 import { previewRead, thumbnail } from './thumbnail'
 import { withLibrary } from './acp'
+import { interruption } from './turn-end'
+import { claudeTeamServer, teamProposal, type TeamBridge } from './team-tool'
+import { TEAM_NAME, TEAM_SERVER } from './team-call'
 import { acceptsEffort, Followups, type Backup, type Followup } from './followups'
 import type { FollowupAction } from '../shared/types'
 import { branchFrom, contextOf, type Branch } from './branch'
 import { capture, difference, restoreFiles, type Capture } from './checkpoints'
 import { discardUndone, linked, pointFor, remember, type Book, type TurnRef, type TurnStore } from './turns'
-import type { Stage } from '../shared/desk'
+import type { Stage, TeamInput } from '../shared/desk'
+import { leadRequest, mayDelegate, type TeamSettings } from '../shared/team-settings'
+import { AutoLead, TeamText, PRINTED_CALL_ERROR, directOnly, visibleMessages, visibleTitle, type TeamDecision } from './auto-lead'
 import { working } from './awake'
+import { activity, STOP_TIMEOUT_MS, type SessionHealth } from '../shared/session-health'
+import { causeOf } from '../shared/diagnostics'
+import { redactCredentials } from './redact'
 import { applyTaskMessage } from '../shared/tasks'
 import type { MeterListener, MeterReading, TurnTokens } from '../shared/turn-tokens'
 import { usageOfResult, usageDelta, type Usage } from '../shared/usage'
@@ -34,6 +42,8 @@ import { PendingRequests, type Always, type AlwaysPolicy } from './permissions'
 import type { ProviderStore } from './providers'
 import type { UsageStore } from './usage'
 import { late } from './limits'
+import { localClaudePid } from './paths'
+import { readProcessSample } from './process-sample'
 import { createQueue } from './queue'
 import { isEffort, isMode } from './validate'
 import { isExpired, type Archived } from '../shared/archive'
@@ -43,12 +53,14 @@ import type { WorktreeRecord } from './worktrees'
 // 세션 관리가 실제로 쓰는 만큼만 적는다. Claude SDK가 그대로 맞고, ACP 에이전트는 acp.ts의 어댑터가 이 모양을 만든다
 export type AgentRun = AsyncIterable<SDKMessage> & Pick<Query, 'interrupt' | 'supportedModels' | 'setModel' | 'setPermissionMode' | 'close'> & Partial<Pick<Query, 'applyFlagSettings' | 'rewindFiles'>> & {
   getContextUsage(): Promise<ContextSample & { percentage: number; totalTokens: number }>
+  processId?(): number | undefined
+  acpTeamTool?(): boolean
   acpEffort?(): { current: string | null; choices: EffortChoice[] } | null
   setEffort?(value: string | null): Promise<void>
   setAcpMode?(mode: PermissionModeChoice): Promise<void>
 }
 export type Sdk = {
-  query: (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options; acpMode?: PermissionModeChoice; acpEffort?: string; onContext?: (usage: ContextSample) => void; onUsage?: (sample: TurnTokens, interim?: boolean) => void; onMeter?: MeterListener; delegated?: boolean; compact?: () => CompactSettings; initialPrompt?: string; ephemeral?: boolean; reviewOnly?: boolean }) => AgentRun
+  query: (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options; acpMode?: PermissionModeChoice; acpEffort?: string; onContext?: (usage: ContextSample) => void; onUsage?: (sample: TurnTokens, interim?: boolean) => void; onMeter?: MeterListener; onSignal?: (phase?: SessionHealth['phase']) => void; teamBridge?: TeamBridge; delegated?: boolean; compact?: () => CompactSettings; initialPrompt?: string; ephemeral?: boolean; reviewOnly?: boolean }) => AgentRun
   listSessions: (options: { dir: string; limit: number; includeWorktrees: boolean }) => Promise<Array<{ sessionId: string; summary?: string; firstPrompt?: string; subagent?: boolean; lastModified: number }>>
   getSessionMessages: (sessionId: string, options: { dir: string }) => Promise<RawMessage[]>
   forkSession?: (sessionId: string, options: { dir: string; upToMessageId: string; title: string }) => Promise<{ sessionId: string }> // Claude만
@@ -108,8 +120,11 @@ type Patch = Partial<Omit<SessionView, 'key' | 'entries'>>
 // fresh: 이어 하기가 아니라 새로 시작한 실행. 사용량의 첫 누적값을 그대로 세도 되는지 가른다
 // owed: 보냈지만 아직 결과가 오지 않은 글의 수
 type Run = {
+  lead?: AutoLead
+  teamText?: TeamText
+  teamTool?: boolean
   query: AgentRun
-  queue: ReturnType<typeof createQueue<SDKUserMessage>>
+  queue: ReturnType<typeof createQueue<() => SDKUserMessage>>
   pending: PendingRequests
   replaying: boolean
   history?: EntryOp[]
@@ -121,14 +136,24 @@ type Run = {
   initialPrompt?: string
   turnDone?: boolean
   dshSeq?: number
+  textFactory?: typeof import('./codex-stream').textStream
+  textMeter?: ReturnType<typeof import('./codex-stream').textStream>
   bypassEnabled?: boolean // 이 Claude 프로세스가 풀 액세스를 허용하는 시작 옵션으로 열렸는가
   resetPermissions?: boolean // ACP가 모드 변경을 확인하지 않아 다음 전송 전에 다시 연결해야 한다
+  ready?: boolean
+  resumable?: boolean
+  stopping?: { timer: ReturnType<typeof setTimeout>; resolve: () => void }
+  ended?: boolean
 }
 type Session = {
+  delegating?: boolean
+  retryConnection?: ReturnType<typeof setTimeout>
+  retried?: boolean
   outbox: Followups
   branch?: Branch
   restored?: Book
   fallback?: boolean
+  savedWorkerEntries?: number
   snapshot?: { id: string; before?: Capture; reason?: string }
   preparing?: { canceled: boolean }
   saving?: boolean
@@ -159,9 +184,13 @@ type Session = {
 export type LibraryOptions = { append?: string; mcpServers?: Options['mcpServers']; allowedTools?: string[] }
 
 type Deps = {
+  reportFailure?: (error: string) => void
   confirmAccess?: (message: string, button: string) => Promise<boolean>
   turns?: TurnStore
   fileCheckpoints?: () => boolean
+  teamMembers?: (workspace: string, agent: string) => ReadonlySet<string>
+  canDelegate?: (view: SessionView, parallel: number) => boolean
+  delegate?: (input: TeamInput, decision: TeamDecision) => void
   cancelTeam?: (id: string) => Promise<void> | undefined
   turnEnded?: (key: string, error?: string) => void
   sdk: Sdk
@@ -214,12 +243,16 @@ export class SessionManager {
     // WWG가 만든 워크트리의 세션은 그 워크트리 폴더를 cwd로 이어 하므로 따로 읽어 이 작업공간 아래에 묶는다
     const places: Array<{ cwd: string; worktree?: WorktreeRef }> = [{ cwd: dir }, ...(this.deps.worktrees?.list(dir) ?? []).map((r) => ({ cwd: r.cwd, worktree: { path: r.path, branch: r.branch } }))]
     const agents = [CLAUDE, ...Object.keys(this.deps.agents ?? {})]
+    // 별도로 연 Claude 담당자도 일반 세션으로 기록되므로 팀의 원본 번호로 분류한다.
+    const members = this.deps.teamMembers?.(dir,CLAUDE)
     const lists = await Promise.all(
       places.flatMap(({ cwd, worktree }) => agents.map(async (agent): Promise<SessionMeta[]> => {
         try {
           // 다른 도구가 만든 워크트리의 세션은 이 폴더를 cwd로 이어 할 수 없어서 뺀다
-          const infos = await this.sdkOf(agent).listSessions({ dir: cwd, limit: 200, includeWorktrees: false })
-          return infos.map((info) => ({ sessionId: info.sessionId, dir: cwd, title: info.summary || info.firstPrompt || '(제목 없음)', lastModified: info.lastModified, agent, ...(info.subagent === true ? { subagent: true } : {}), ...(worktree ? { worktree } : {}) }))
+          const team = agent === CLAUDE ? members : undefined
+          const limit = 200 + Math.min(500,team?.size ?? 0)
+          const infos = await this.sdkOf(agent).listSessions({ dir: cwd, limit, includeWorktrees: false })
+          return infos.map((info) => ({ sessionId: info.sessionId, dir: cwd, title: visibleTitle(info.summary, info.firstPrompt), lastModified: info.lastModified, agent, ...(info.subagent === true || team?.has(info.sessionId) ? { subagent: true } : {}), ...(worktree ? { worktree } : {}) }))
         } catch {
           return []
         }
@@ -297,6 +330,7 @@ export class SessionManager {
   // 한 번 묻고 최종 답만 받는 임시 세션. 화면에 열지 않고 기록도 남기지 않으며 끝나면 정리한다
   async ask(prompt: string, opts: { dir: string; agent: string; model?: string | null; effort?: string | null; timeoutMs?: number }): Promise<string> {
     this.checkAgent(opts.agent, opts.model)
+    if (!prompt.trim()) throw new Error('질문을 입력하세요.')
     const timeoutMs = opts.timeoutMs ?? 120_000
     const temp = this.create('ask:' + randomUUID(), opts.dir, null, '임시 질의', [], await this.deps.readGit(opts.dir), 0, opts.agent, undefined, false, undefined, undefined, undefined, true)
     try {
@@ -328,7 +362,7 @@ export class SessionManager {
       }
       return reply
     } finally {
-      this.idleWaiters.delete(temp.view.key)
+      this.idleWaiters.get(temp.view.key)?.()
       this.drop(temp)
     }
   }
@@ -336,6 +370,41 @@ export class SessionManager {
   // 목록에서 본 적이 있는 세션인가. ACP 에이전트의 세션 id는 모양이 제각각이라 이것으로 확인한다
   knows(sessionId: string): boolean {
     return this.metas.has(sessionId)
+  }
+
+  // UUID를 쓰는 다른 CLI도 있다. 이전 담당자의 원본이 사라져도 Claude 세션으로 추측하지 않는다.
+  async openTeamMember(workspace: string, sessionId: string, agent: string, worktree: boolean) {
+    const unavailable = () => new Error('이전 담당자 세션을 열 수 없습니다. 팀 카드의 담당자별 결과에서 답변을 확인하세요.')
+    const matches = (v: SessionView) => v.sessionId === sessionId && v.agent === agent &&
+      (v.workspace ?? v.dir) === workspace && !!v.worktree === worktree
+    if (this.deps.archive?.has(sessionId)) throw unavailable()
+    const current = [...this.sessions.values()].find(s => s.view.sessionId === sessionId)
+    if (current) {
+      if (!matches(current.view)) throw unavailable()
+      return current.view
+    }
+    if (!this.metas.has(sessionId)) await this.list(workspace)
+    const meta = this.metas.get(sessionId)
+    if (!meta || this.deps.archive?.has(sessionId) || meta.agent !== agent || !!meta.worktree !== worktree ||
+        (agent !== CLAUDE && !meta.subagent)) throw unavailable()
+    const belongs = meta.worktree
+      ? this.deps.worktrees?.list(workspace).some(w => w.path === meta.worktree?.path && w.cwd === meta.dir)
+      : meta.dir === workspace
+    if (!belongs) throw unavailable()
+    // Claude 목록에는 WWG 역할 구분이 없다. 팀 기록을 확인한 세션에만 표시한다.
+    this.metas.set(sessionId, { ...meta, subagent: true })
+    const view = await this.open(workspace,sessionId)
+    if (!matches(view)) throw unavailable()
+    const s = this.get(view.key)
+    if (!s.view.teamId && !s.view.parentKey && !this.hasWork(s) && !s.preparing && !s.saving) {
+      this.patch(s, { workerEndedAt:(this.deps.now ?? Date.now)(), subagent:true })
+      // ACP는 원본을 다시 보낼 때만 필요하다. 후속 지시가 들어오면 sendNow가 autoClose를 해제한다.
+      if (s.run && s.run.owed === 0) {
+        s.autoClose = true
+        this.settle(s,s.run)
+      }
+    }
+    return view
   }
 
   // agent는 새 세션에만 쓴다. 지난 세션의 에이전트는 목록이 안다
@@ -392,7 +461,7 @@ export class SessionManager {
   teamView(key: string) {
     const s = this.get(key)
     if (s.view.changingMode) throw new Error(SESSION_BUSY)
-    if (this.isRestoring(s.view.dir) || this.isActive(key) || s.view.pending.length || s.run?.owed || s.view.tasks.some(t => t.status === 'running')) throw new Error(SESSION_BUSY)
+    if (this.isRestoring(s.view.dir) || (!s.delegating && this.isActive(key)) || s.view.teamId || s.preparing || s.saving || this.hasWork(s)) throw new Error(SESSION_BUSY)
     if (this.needsConfirm(key)) throw new Error('다른 곳에서 실행 중일 수 있습니다. 상태를 확인하고 메인 대화에서 이어서 작업하세요.')
     this.checkAgent(s.view.agent, s.view.model)
     return s.view
@@ -400,7 +469,10 @@ export class SessionManager {
 
   holdForTeam(key: string, id: string) {
     this.teamView(key)
-    this.patch(this.get(key), { teamId: id, teamResult: undefined })
+    const s = this.get(key)
+    const team: Patch = { teamId: id, teamRole: !s.view.subagent ? 'lead' : s.reviewOnly ? 'reviewer' : 'worker', teamResult: undefined }
+    if (s.delegating) this.sync(s, team)
+    else this.patch(s, team)
   }
 
   async releaseTeam(id: string, lateKey?: string, result?: SessionView['teamResult']) {
@@ -414,22 +486,35 @@ export class SessionManager {
       }
       if (s.view.subagent || (unfinished && s.run?.owed)) this.park(s)
       s.reviewOnly = false
-      this.sync(s, { teamId: undefined, ...(!s.view.subagent && result && { teamResult: result }) })
+      if (result && result.status !== 'done') s.outbox.stop('협업이 완료되지 않았습니다. 대기 메시지를 확인한 뒤 다시 시작하세요.')
+      const replay = s.view.agent === CLAUDE || (s.view.health?.canResume &&
+        (!s.fallback || s.savedWorkerEntries === s.view.entries.length))
+      const reusable = s.view.subagent && result && s.view.sessionId && replay && !s.view.parentKey && !s.run
+      this.sync(s, { teamId: undefined, teamRole: undefined, outbox: s.outbox.snapshot(),
+        ...(reusable && { workerEndedAt:(this.deps.now ?? Date.now)() }),
+        ...(!s.view.subagent && result && { teamResult: result }) })
+      // 팀이 사용한 슬롯과 작업 폴더를 풀고 나서 다음 요청을 판단한다.
+      if (s.outbox.items.length) setImmediate(() => {
+        if (this.sessions.get(s.view.key) === s) this.advance(s)
+      })
     }
   }
 
   // auto: 사용자가 아니라 WWG가 스스로 보내는 글(예약 실행). 그 일이 끝나면 프로세스를 닫는다. 사용자가 이어서 보내면 풀린다
   async send(key: string, text: string, images: ImageInput[] = [], auto = false,
-    team?: { id: string; stage: Stage; instructions: string }, effort?: string | null): Promise<void> {
+    team?: { id: string; stage: Stage; instructions: string }, effort?: string | null, cooperation?: TeamSettings): Promise<void> {
     const s = this.get(key)
     if (s.run?.resetPermissions) throw new Error(MODE_UNCONFIRMED)
     this.checkAgent(s.view.agent, s.view.model)
-    if (!team && !auto && s.view.agent !== CLAUDE && !s.view.teamId && (text.trim() || images.length)) {
+    const teamLead = !!s.view.teamId && !s.view.subagent
+    const canQueue = teamLead || (!s.view.teamId && (s.view.agent !== CLAUDE || !!s.run?.lead || !!cooperation || s.outbox.items.length > 0))
+    if (!team && !auto && canQueue && (text.trim() || images.length)) {
       if (this.isRestoring(s.view.dir)) throw new Error('파일 복원을 마친 뒤 보내세요.')
       if (effort !== undefined && !acceptsEffort(s.view, effort)) throw new Error('지원하지 않는 추론 강도입니다.')
-      if (s.outbox.items.length || s.outbox.delivering || s.saving || s.preparing || s.run?.owed ||
+      if (teamLead || s.outbox.items.length || s.outbox.delivering || s.saving || s.preparing || s.run?.owed || s.run?.lead?.ready ||
         s.sdkState === 'running' || s.sdkState === 'requires_action' || s.view.pending.length) {
         const item = s.outbox.add(s.view, text, images, effort)
+        item.cooperation = cooperation
         if (item.record) void s.outbox.backup(item).then(() => {
           if (this.sessions.get(s.view.key) === s && s.outbox.items.includes(item)) this.queueState(s)
         })
@@ -439,7 +524,7 @@ export class SessionManager {
       }
       if (effort !== undefined && effort !== s.view.effort) await this.setEffort(key, effort)
     }
-    await this.sendNow(s, text, images, auto, team)
+    await this.sendNow(s, text, images, auto, team, cooperation)
   }
 
   private queueState(s: Session) {
@@ -466,6 +551,7 @@ export class SessionManager {
     if (action === 'pause') q.stop('자동 전송을 잠시 멈췄습니다.')
     else if (action === 'resume') q.paused = undefined
     else if (action === 'now') {
+      if (s.view.teamId) throw new Error('협업 중에는 대기 메시지로 전환할 수 없습니다.')
       const run = s.run
       if (!run || run.owed !== 1 || s.saving || s.preparing || s.view.pending.length || s.view.state !== 'running') {
         throw new Error('현재 응답이 바뀌었습니다. 대기 메시지를 확인하세요.')
@@ -475,7 +561,7 @@ export class SessionManager {
       q.paused = undefined
       q.interrupting = id
       this.queueState(s)
-      try { await run.query.interrupt() }
+      try { await this.requestStop(s, run) }
       catch (err) {
         if (q.interrupting === id) q.stop('현재 응답을 중단하지 못했습니다.')
         this.queueState(s)
@@ -488,8 +574,42 @@ export class SessionManager {
     return null
   }
 
+  // 리드의 차례가 정상 종료되고 승인과 백그라운드 작업까지 끝난 시점에 한 번만 인계한다.
+  // 팀이 잡힌 뒤에도 대기열과 원래 사용자 메시지의 복원 지점은 그대로 유지한다.
+  private handoff(s: Session, run: Run) {
+    const lead = run.lead
+    if (!lead?.ready || s.run !== run || s.sdkState !== 'idle' || s.view.changingMode || this.hasWork(s)) return
+    run.lead = undefined
+    const decision = lead.decision()
+    try {
+      if (!decision || run.stopping || run.ended || run.resetPermissions || !mayDelegate(s.view)) {
+        throw new Error('현재 권한 또는 중단 요청으로 작업을 배정하지 않았습니다.')
+      }
+      s.delegating = true
+      this.deps.delegate?.(leadRequest(s.view, lead.prompt, lead.settings, decision.board), decision)
+      if (!s.view.teamId) throw new Error('협업을 시작할 수 없습니다.')
+      // 일부 ACP 구현은 MCP 호출 인자를 기록에서 생략한다.
+      if (!s.view.entries.some(e => 'decisionId' in e && e.decisionId === decision.id))
+        this.apply(s,[{ op:'add', entry:{ kind:'assistant', id:'team:' + decision.id, decisionId:decision.id, text:'리드가 작업을 나누었습니다.' } }])
+    } catch (err) {
+      this.note(s, '팀을 시작하지 못했습니다. ' + (err instanceof Error ? redactCredentials(err.message) : '설정을 확인하세요.'))
+      s.outbox.stop('작업 배정에 실패했습니다. 대기 메시지를 확인하세요.')
+      if (s.outbox.items.length) this.queueState(s)
+      if (s.snapshot && !s.saving && !s.view.teamId) void this.saveTurn(s).finally(() => {
+        if (this.sessions.get(s.view.key) === s) this.sync(s)
+      })
+      else this.sync(s)
+    } finally {
+      s.delegating = false
+    }
+  }
+
   // CLI가 이전 결과와 idle을 모두 보낸 뒤에만 다음 요청의 강도를 바꾼다.
   private advance(s: Session) {
+    if (s.run?.lead?.ready) {
+      this.handoff(s, s.run)
+      if (s.run?.lead?.ready) return
+    }
     const q = s.outbox
     const next = q.items[0]
     if (!next || q.paused || q.delivering || s.view.changingMode || s.run?.resetPermissions || s.run?.owed || s.saving || s.preparing || s.view.teamId ||
@@ -517,11 +637,11 @@ export class SessionManager {
     if (s.view.effort !== item.effort) await this.setEffort(s.view.key, item.effort)
     if (s.run !== run || s.outbox.paused) throw new Error('메시지 전송을 중단했습니다.')
     if (item.effort && s.view.effort !== item.effort) throw new Error('CLI가 선택한 추론 강도를 적용하지 않았습니다.')
-    await this.sendNow(s, item.text, item.images, false)
+    await this.sendNow(s, item.text, item.images, false, undefined, item.cooperation)
   }
 
   private async sendNow(s: Session, text: string, images: ImageInput[], auto: boolean,
-    team?: { id: string; stage: Stage; instructions: string }) {
+    team?: { id: string; stage: Stage; instructions: string }, cooperation?: TeamSettings) {
     if (s.view.changingMode) throw new Error('권한 모드 변경이 끝난 뒤 보내세요.')
     const key = s.view.key
     this.checkAgent(s.view.agent, s.view.model)
@@ -529,47 +649,49 @@ export class SessionManager {
     if (s.preparing || s.saving) throw new Error('파일 변경을 확인 중입니다. 잠시 뒤 다시 보내세요.')
     if (s.view.teamId !== team?.id) throw new Error('자동 협업이 끝난 후 대화를 이어 가세요.')
     if (!text.trim() && !images.length && !team) return
-    let filePrompt: string | undefined
+    let files: string[] = []
     let outgoing = images
     if (images.length && s.view.agent !== CLAUDE) {
-      // 아직 연결 중이거나 쉬고 있던 CLI라면 이번 프로세스의 초기화가 끝나야 지원 여부를 안다.
+      // 초기화 대기부터 파일 복사까지 한 요청이 앞자리를 차지한다. 다음 요청은 대기열에 남긴다.
       const target = s.run ?? this.start(s)
-      if (target.initialModel) await late(target.initialModel)
-      const changed = () => s.run !== target || this.sessions.get(key) !== s
-      const retry = '세션이 바뀌었습니다. 첨부 이미지를 확인하고 다시 보내세요.'
-      if (changed()) throw new Error(retry)
-      this.checkAgent(s.view.agent, s.view.model)
-      if (!s.view.imageInput) {
-        const staged = await stagePictures(images)
-        if (changed()) {
-          staged.discard()
-          throw new Error(retry)
-        }
-        s.attachments ??= []
-        s.attachments.push(staged.discard)
-        filePrompt = [text.trimEnd(), ...staged.paths.map(path => '첨부 이미지 파일 ' + path)].filter(Boolean).join('\n\n')
-      } else if (s.view.agent === 'deepseek' && images.some(needsDshCopy)) {
-        if (s.preparing || s.saving || s.view.changingMode) throw new Error(SESSION_BUSY)
-        const gate = s.preparing = { canceled: false }
-        this.sync(s)
-        try {
-          outgoing = await dshImages(images)
-          if (changed()) throw new Error(retry)
-          if (gate.canceled) throw new Error('이미지 전송을 중단했습니다.')
-        } catch (err) {
-          s.preparing = undefined
-          if (this.sessions.get(key) === s) {
-            this.sync(s)
-            this.advance(s)
-          }
-          throw err
-        }
-        s.preparing = undefined
+      const gate = s.preparing = { canceled: false }
+      this.sync(s)
+      const check = () => {
+        if (gate.canceled || (s.outbox.delivering && s.outbox.paused)) throw new Error('이미지 전송을 중단했습니다.')
+        if (s.run !== target || target.ended || this.sessions.get(key) !== s) throw new Error('세션이 바뀌었습니다. 첨부 이미지를 확인하고 다시 보내세요.')
+        if (this.isRestoring(s.view.dir) || s.view.changingMode || s.saving || s.view.teamId !== team?.id) throw new Error(SESSION_BUSY)
+        this.checkAgent(s.view.agent, s.view.model)
       }
+      let staged: Awaited<ReturnType<typeof stagePictures>> | undefined
+      try {
+        if (target.initialModel) await late(target.initialModel)
+        check()
+        if (!s.view.imageInput) {
+          staged = await stagePictures(images)
+          check()
+          s.attachments ??= []
+          s.attachments.push(staged.discard)
+          files = staged.paths
+        } else if (s.view.agent === 'deepseek') {
+          outgoing = await dshImages(images)
+          check()
+        }
+      } catch (err) {
+        staged?.discard()
+        s.preparing = undefined
+        if (this.sessions.get(key) === s) {
+          if (s.outbox.items.length) {
+            s.outbox.stop('이미지를 보내지 못했습니다. 대기 메시지를 확인하고 다시 시작하세요.')
+            this.queueState(s)
+          }
+          this.sync(s)
+        }
+        throw err
+      }
+      s.preparing = undefined
     }
-    if (this.isRestoring(s.view.dir) || s.view.changingMode || s.preparing || s.saving || s.view.teamId !== team?.id) throw new Error(SESSION_BUSY)
     if (s.outbox.delivering && s.outbox.paused) throw new Error('메시지 전송을 중단했습니다.')
-    s.autoClose = auto || !!(team && s.view.subagent && ['review', 'check', 'test'].includes(team.stage))
+    s.autoClose = auto || !!(team && s.view.subagent && ['review', 'check', 'test', 'inspect'].includes(team.stage))
     // 기록에 같은 uuid로 남아서 되돌리기와 갈라내기가 이 글을 가리킬 수 있다
     const uuid = randomUUID()
     const previews = images.map((img) => this.pictures.keep(key, 'data:' + img.mediaType + ';base64,' + img.data))
@@ -592,17 +714,41 @@ export class SessionManager {
     const skills = mentionedSkills(text, this.deps.skills?.() ?? [])
     const mention = skills.length ? skillIntro(skills, s.view.agent === CLAUDE ? 'tool' : 'file') : ''
     const body = mention ? `${text}\n\n${mention}` : text
-    const sent = team ? withLibrary(team.instructions.replaceAll('<wwg-library>', '〈wwg-library〉').replaceAll('</wwg-library>', '〈/wwg-library〉'), body) : body
-    const content = filePrompt ?? (images.length
-      ? [...outgoing.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mediaType as 'image/png', data: i.data } })), ...(text.trim() ? [{ type: 'text' as const, text }] : [])]
-      : sent)
+    // 첨부 원본은 선택한 CLI에만 보낸다. 하위 작업, 예약, 명령, 읽기 전용 대화는 재위임하지 않는다.
+    const plain = !team && !auto && !run.owed && !s.ephemeral && !s.reviewOnly &&
+      !images.length && text.trim().length <= 16000 && !text.trimStart().startsWith('/')
+    const lead = plain && cooperation && !directOnly(text) && mayDelegate(s.view) &&
+      this.deps.delegate && (this.deps.canDelegate?.(s.view, cooperation.parallel) ?? true)
+      ? new AutoLead(text, cooperation,s.view.dir) : undefined
+    const request = (): SDKUserMessage => {
+      // 일부 CLI는 단독 차례에도 연결 초기의 도구 목록과 앞선 리드 지시를 계속 보여 준다.
+      const native = plain && run.teamTool && (run.query.acpTeamTool?.() ?? true)
+      const rules = team?.instructions ?? lead?.instructions(native) ?? (native ? '이번 메시지는 단독 작업입니다. 직접 처리하고 답하세요. 팀 배정 도구를 호출하거나 호출 문법을 답변에 적지 마세요.' : undefined)
+      // DSH가 뒤에 붙이는 시스템 안내와 태그를 작업 파일명으로 오인하지 않도록 본문을 표시한다.
+      const sent = rules ? withLibrary(rules, body, s.view.agent === 'deepseek' && !!lead && native) : body
+      const content = files.length
+        ? [sent.trimEnd(), ...files.map(path => '첨부 이미지 파일 ' + path)].filter(Boolean).join('\n\n')
+        : images.length
+        ? [...outgoing.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mediaType as 'image/png', data: i.data } })), ...(sent.trim() ? [{ type: 'text' as const, text: sent }] : [])]
+        // Claude의 세션 목록은 XML로 시작하는 텍스트 블록을 내부 메시지로 건너뛴다.
+        // 원문을 독립 블록으로 보내야 대화 제목과 목록이 남는다. toOps가 블록 사이에 줄바꿈 하나를 넣는다.
+        : s.view.agent === CLAUDE && rules && body
+        ? [{ type:'text' as const,text:withLibrary(rules,'').slice(0,-1) }, { type:'text' as const,text:body }]
+        : sent
+      return { type: 'user', uuid, message: { role: 'user', content }, parent_tool_use_id: null }
+    }
     s.errored = false
     s.sdkState = 'running'
     run.dshSeq = undefined
-    this.sync(s, { turnId: uuid, turnLive: undefined, turnUsage: null, turnUsageInterim: false, turnStartedAt: (this.deps.now ?? Date.now)() })
-    if (this.deps.turns && s.view.agent !== CLAUDE) {
+    run.textMeter?.dispose()
+    run.textMeter = undefined
+    const started = (this.deps.now ?? Date.now)()
+    this.sync(s, { turnId: uuid, turnLive: undefined, turnUsage: null, turnUsageInterim: false, turnStartedAt: started,
+      ...(!team && { teamResult: undefined }),
+      health: { connection: run.ready ? 'connected' : 'connecting', connectedAt: s.view.health?.connectedAt, canResume: run.resumable, lastSignalAt: started, phase: 'waiting' } })
+    if (this.deps.turns) {
       this.markConcurrent(s)
-      if (!auto && !s.view.subagent && (!team || team.stage === 'plan')) {
+      if (!auto && !s.view.subagent && (team ? team.stage === 'plan' : s.view.agent !== CLAUDE)) {
         if (!run.owed) {
           const gate = s.preparing = { canceled: false }
           await this.startSnapshot(s, uuid)
@@ -621,19 +767,30 @@ export class SessionManager {
     }
     const reason = await this.shouldCompact(s, run)
     if (s.run !== run) throw new Error('전송 중에 CLI가 종료되었습니다. 다시 보내세요.')
+    if (run.stopping) {
+      if (!run.owed) {
+        s.snapshot = undefined
+        s.sdkState = 'idle'
+        this.sync(s)
+        this.settle(s, run)
+      }
+      throw new Error('메시지를 보내기 전에 작업이 중단되었습니다.')
+    }
     if (reason && !s.compacting) {
       s.compacting = reason
       run.owed++
-      run.queue.push({ type: 'user', message: { role: 'user', content: '/compact' }, parent_tool_use_id: null })
+      run.queue.push(() => ({ type: 'user', message: { role: 'user', content: '/compact' }, parent_tool_use_id: null }))
     }
     run.owed++
     run.turnDone = false
-    run.queue.push({ type: 'user', uuid, message: { role: 'user', content }, parent_tool_use_id: null })
+    run.lead = lead
+    run.teamText = lead ?? (plain || run.teamTool ? new TeamText() : undefined)
+    run.queue.push(request)
   }
 
   private reference(s: Session): TurnRef | null {
     const { sessionId, agent, dir } = s.view
-    return sessionId && agent !== CLAUDE ? { sessionId, agent, dir } : null
+    return sessionId ? { sessionId, agent, dir } : null
   }
 
   private isRestoring(dir: string) {
@@ -670,6 +827,7 @@ export class SessionManager {
     const ref = this.reference(s)
     const store = this.deps.turns
     const snap = s.snapshot
+    s.savedWorkerEntries = undefined
     if (!ref || !store || (!snap && !s.branch && !s.fallback)) { s.snapshot = undefined; return }
     s.saving = true
     try {
@@ -681,10 +839,19 @@ export class SessionManager {
           if (!snap.reason && snap.before) data = difference(snap.before, await capture(ref.dir))
         } catch (err) { snap.reason = err instanceof Error ? err.message : '변경 범위를 확인하지 못했습니다.' }
         point = pointFor(s.view, snap.id, snap.reason ? undefined : data, snap.reason)
+        if (s.view.agent === CLAUDE) point.team = true
         snap.before = undefined
       }
       remember(book, s.view, !!s.fallback, s.branch, point)
       await store.write(ref, book)
+      // resume만 지원하는 CLI에서는 도구 결과나 이미지가 있는 화면을 닫으면 내용이 유실된다.
+      // 담당자의 질문·답변을 한 글자도 빠짐없이 저장한 경우에만 오래된 화면을 비운다.
+      if (s.view.subagent && s.fallback && !book.clipped && book.history?.length &&
+          book.history.length === s.view.entries.length && book.history.every((line,i) => {
+            const e = s.view.entries[i]
+            return ((e.kind === 'user' && !e.images && !e.previews?.length) ||
+              (e.kind === 'assistant' && !e.picture)) && e.kind === line.kind && e.id === line.id && e.text === line.text
+          })) s.savedWorkerEntries = book.history.length
       this.patch(s, { checkpoints: linked(s.view, book).marks })
     } catch {
       this.note(s, '이 차례의 복원 기록을 저장하지 못했습니다. 여유 공간과 데이터 보관 설정을 확인하세요. 암호화를 켰다면 키체인 접근도 확인하세요.')
@@ -707,14 +874,15 @@ export class SessionManager {
       const mark = marks.find(m => m.id === entryId)
       if (index === undefined || !mark) throw new Error(NO_CHECKPOINT)
       if (mark.reason) throw new Error(mark.reason)
-      const target = book.points[index].id
+      const selected = book.points[index]
+      const target = selected.id
       const previous = { ...book, points: [...book.points] }
       let protectedUndo = false
       if (!mark.undo) discardUndone(book)
-      const points = mark.undo ? [book.undo!.data] : book.points.slice(index).map(point => point.data!)
+      const points = mark.undo ? [book.undo!.data] : selected.team ? [selected.data!] : book.points.slice(index).map(point => point.data!)
       if (!points.length || points.some(p => !p)) throw new Error(NO_CHECKPOINT)
       const result = await restoreFiles(ref.dir, points, async (message, more) => {
-        if (!await ask(message, more)) return false
+        if (!await ask(selected.team ? '선택한 팀 작업에서 기록한 변경만 적용합니다.\n' + message : message, more)) return false
         if (this.sessions.get(s.view.key) !== s || s.run?.owed || s.view.sessionId !== ref.sessionId) throw new Error(REWIND_BUSY)
         return true
       }, mark.undo, mark.undo ? undefined : async data => {
@@ -759,7 +927,7 @@ export class SessionManager {
     const last = s.lastTurnAt ?? this.metas.get(s.view.sessionId)?.lastModified
     const idleMs = last === undefined ? 0 : (this.deps.now ?? Date.now)() - last
     if (settings.maxTokens === null && !idleLong(settings, idleMs)) return null
-    const usage = await run.query.getContextUsage().catch(() => null)
+    const usage = await late(run.query.getContextUsage()).catch(() => null)
     return typeof usage?.totalTokens === 'number' ? compactReason(settings, { tokens: usage.totalTokens, idleMs, floor: s.compactFloor }) : null
   }
 
@@ -767,7 +935,8 @@ export class SessionManager {
   async rewind(key: string, entryId: string, ask: (message: string, more?: boolean) => Promise<boolean>): Promise<string | null> {
     const s = this.get(key)
     this.userEntry(s, entryId)
-    if (s.view.agent !== CLAUDE) return this.rewindLocal(s, entryId, ask)
+    if (s.view.agent !== CLAUDE || s.view.checkpoints?.some(p => p.id === entryId && p.team))
+      return this.rewindLocal(s, entryId, ask)
     if (s.view.state === 'running' || s.view.state === 'requires_action') throw new Error(REWIND_BUSY)
     if (!s.view.sessionId) throw new Error(NO_CHECKPOINT)
     const query = (s.run ?? this.start(s)).query // 되돌리기는 살아 있는 실행에만 물을 수 있다
@@ -841,11 +1010,89 @@ export class SessionManager {
     if (s.preparing) { s.preparing.canceled = true; return }
     const run = s.run
     if (!run) return
+    await this.requestStop(s, run)
+  }
+
+  // 사용자가 중단한 요청만 시간을 제한한다. 긴 추론이나 승인 대기를 임의로 재실행하지 않는다.
+  private async requestStop(s: Session, run: Run) {
+    if (run.stopping || run.ended) return
+    if (run.lead) run.lead.canceled = true
+    if (!this.hasWork(s)) return
+    const stopped = new Promise<void>(resolve => {
+      const timer = setTimeout(() => {
+        if (s.run !== run || !run.stopping || run.ended) return resolve()
+        if (s.saving) {
+          this.clearStop(run)
+          this.link(s, 'connected')
+          return
+        }
+        const message = '중단 응답 시간 초과로 CLI 연결을 닫았습니다. 작업 결과를 확인한 뒤 다시 연결하세요.'
+        void this.endRun(s, run, message).finally(resolve)
+      }, STOP_TIMEOUT_MS)
+      timer.unref()
+      run.stopping = { timer, resolve }
+    })
+    this.link(s, 'stopping')
+    run.pending.cancelAll()
     try {
-      await run.query.interrupt()
-    } finally {
-      run.pending.cancelAll()
+      await Promise.race([run.query.interrupt(), stopped])
+    } catch (err) {
+      if (s.run === run && !run.ended) {
+        this.clearStop(run)
+        this.link(s, run.ready ? 'connected' : 'connecting')
+      }
+      throw err
     }
+  }
+
+  private clearStop(run: Run) {
+    if (!run.stopping) return
+    clearTimeout(run.stopping.timer)
+    run.stopping.resolve()
+    run.stopping = undefined
+  }
+
+  async processSample(key: string) {
+    const s = this.get(key)
+    const run = s.run
+    const id = () => run && !run.ended ? run.query.processId?.() ?? localClaudePid(run.query) : undefined
+    const before = id()
+    const sample = await readProcessSample(before)
+    if (this.sessions.get(key) !== s || s.run !== run || id() !== before) return null
+    return sample
+  }
+
+  async reconnect(key: string) {
+    const s = this.get(key)
+    this.checkAgent(s.view.agent)
+    if (this.hasWork(s) || s.preparing || s.saving || s.view.teamId || s.outbox.delivering ||
+        s.view.changingMode || this.isRestoring(s.view.dir) || s.run?.stopping ||
+        (s.run && !s.run.ready && s.view.agent !== CLAUDE)) throw new Error(SESSION_BUSY)
+    if (s.run?.ready && s.view.agent !== CLAUDE && s.view.sessionId && !s.run.resumable) {
+      throw new Error('이 CLI는 같은 대화에 다시 연결할 수 없습니다. 현재 연결을 유지합니다.')
+    }
+    if (s.outbox.items.length) {
+      s.outbox.stop('연결을 변경했습니다. 대기 메시지를 확인하고 전송을 재개하세요.')
+      this.queueState(s)
+    }
+    this.park(s)
+    s.errored = false
+    this.sync(s)
+    if (s.view.agent === CLAUDE) {
+      // Claude Code는 실제 메시지를 받을 때에만 세션을 시작한다.
+      this.link(s, 'standby')
+      return
+    }
+    let run: Run
+    try { run = this.start(s) }
+    catch (err) {
+      s.errored = true
+      this.link(s, 'lost', causeOf(String(err)))
+      this.sync(s)
+      throw err
+    }
+    if (run.initialModel) await late(run.initialModel)
+    if (s.run !== run || !run.ready) throw new Error('연결을 복원하지 못했습니다. 대화의 오류 안내를 확인하세요.')
   }
 
   answer(key: string, requestId: string, answer: RequestAnswer): void {
@@ -933,7 +1180,7 @@ export class SessionManager {
     const before = s.view.contextTokens
     if (run) await run.query.setModel(next ?? undefined)
     if (s.run !== run) return
-    if (s.view.agent === CLAUDE) s.startModel = next
+    s.startModel = next
     const choices = effortChoices(s, next)
     const effort = choices.some((c) => c.value === s.view.effort) ? s.view.effort : null
     const reset = !effort && s.view.effort !== null
@@ -985,7 +1232,7 @@ export class SessionManager {
     s.startEffort = null
     s.models = []
     const provider = agent === CLAUDE ? (this.deps.providers?.forSession(null, s.view.workspace ?? s.view.dir) ?? LOGIN_PROVIDER) : null
-    this.sync(s, { agent, provider, imageInput: undefined, sessionId: null, model: null, effort: null, effortChoices: [], permissionMode: null, permissionChoices: undefined, planMode: undefined, ...EMPTY_CONTEXT, turnUsage: null, turnId: undefined, allowRules: this.rules.list(agent, s.view.dir) })
+    this.sync(s, { agent, provider, health: { connection: 'standby', lastSignalAt: (this.deps.now ?? Date.now)() }, imageInput: undefined, sessionId: null, model: null, effort: null, effortChoices: [], permissionMode: null, permissionChoices: undefined, planMode: undefined, ...EMPTY_CONTEXT, turnUsage: null, turnId: undefined, allowRules: this.rules.list(agent, s.view.dir) })
     if (agent !== CLAUDE) this.start(s)
   }
 
@@ -999,7 +1246,8 @@ export class SessionManager {
     const s = this.get(key)
     if (s.reviewOnly || s.ephemeral) throw new Error('독립 검토 중에는 권한 모드를 바꿀 수 없습니다.')
     if (s.view.changingMode) throw new Error('이미 권한 모드를 변경하고 있습니다.')
-    if (s.view.teamId) throw new Error('자동 협업이 끝나면 권한을 변경할 수 있습니다.')
+    const teamId = s.view.teamId
+    if (teamId && (s.view.teamRole !== 'worker' || !s.view.turnId)) throw new Error('팀 작업 중에는 실행 중인 담당자 세션에서 권한을 선택하세요.')
     if (s.outbox.delivering || s.preparing || s.saving || this.isRestoring(s.view.dir)) throw new Error('메시지 또는 파일을 처리 중입니다. 잠시 뒤 다시 선택하세요.')
     const claude = s.view.agent === CLAUDE
     const elevated = mode === 'fullAccess' || mode === 'allowAll'
@@ -1007,7 +1255,7 @@ export class SessionManager {
     this.patch(s, { changingMode: true })
     try {
       if (run?.initialModel) await late(run.initialModel)
-      if (this.sessions.get(key) !== s || s.run !== run) throw new Error(SESSION_BUSY)
+      if (this.sessions.get(key) !== s || s.run !== run || teamId !== s.view.teamId) throw new Error(SESSION_BUSY)
       if (claude) {
         if (mode === 'allowAll' || mode === 'readOnly' || mode === 'autoApprove') throw new Error('Claude에서 지원하지 않는 권한 모드입니다.')
       } else if (!s.view.permissionChoices?.includes(mode)) {
@@ -1023,10 +1271,11 @@ export class SessionManager {
         const timing = this.hasWork(s) && (codex || (claude && !run?.bypassEnabled))
           ? '현재 작업이 끝난 뒤 다음 요청부터 적용됩니다.' : '이후의 도구 요청부터 적용됩니다.'
         const yes = await this.deps.confirmAccess?.(['이 대화에서 ' + label + '을 켤까요?', s.view.agent + ' · ' + s.view.dir,
+          ...(teamId ? ['현재 담당자 한 세션에만 적용됩니다. 다른 담당자와 리드의 권한은 그대로입니다.'] : []),
           scope, timing + ' 이미 표시된 요청은 직접 응답하세요. 같은 메뉴에서 언제든 권한을 낮출 수 있습니다.'].join('\n\n'), label + ' 켜기')
         if (!yes) return
       }
-      if (this.sessions.get(key) !== s || s.run !== run) throw new Error(SESSION_BUSY)
+      if (this.sessions.get(key) !== s || s.run !== run || teamId !== s.view.teamId || run?.stopping) throw new Error(SESSION_BUSY)
       const current = s.view.turnPermissionMode !== undefined ? s.view.turnPermissionMode : s.view.permissionMode
       let deferred = false
       if (claude && run) {
@@ -1138,6 +1387,7 @@ export class SessionManager {
         this.park(s)
         if (keepSettings) { this.sync(s); continue }
         s.startMode = null
+        s.startModel = null
         s.startEffort = null
         this.sync(s, { model: null, effort: null, effortChoices: [], permissionMode: null, permissionChoices: undefined, planMode: undefined })
       }
@@ -1156,11 +1406,28 @@ export class SessionManager {
     return [...this.sessions.values()].some((s) => s.view.worktree?.path === path && this.isActive(s.view.key))
   }
 
+  // 화면에서 고른 오래된 담당자만 정리한다. 요청 도착 전에 다시 시작한 세션은 남겨 둔다.
+  unloadWorkers(keys: string[]) {
+    for (const key of keys) {
+      const s = this.sessions.get(key)
+      if (!s || s.run || this.isActive(key) || this.children.has(key) || s.saving || s.preparing) continue
+      const v = s.view
+      if (!v.subagent || v.workerEndedAt === undefined || !v.sessionId || v.changingMode ||
+          v.parentKey || v.pending.length || v.tasks.some(t => t.status === 'running')) continue
+      this.metas.set(v.sessionId,{ sessionId:v.sessionId, agent:v.agent, dir:v.dir, title:v.title, subagent:true,
+        lastModified:s.lastTurnAt ?? v.workerEndedAt, ...(v.worktree && { worktree:v.worktree }) })
+      this.drop(s,true)
+    }
+  }
+
   // 세션을 닫고 화면에서도 뺀다
-  private drop(s: Session): void {
+  private drop(s: Session, unloaded = false): void {
+    this.cancelRetry(s)
     const run = s.run
     s.run = null
     if (run) {
+      run.textMeter?.dispose()
+      this.clearStop(run)
       run.pending.cancelAll()
       run.queue.end()
       run.query.close()
@@ -1168,11 +1435,11 @@ export class SessionManager {
     this.releaseAttachments(s)
     this.pictures.drop(s.view.key)
     this.sessions.delete(s.view.key)
-    if (s.view.sessionId) this.metas.delete(s.view.sessionId)
+    if (!unloaded && s.view.sessionId) this.metas.delete(s.view.sessionId)
     const children = this.children.get(s.view.key)
     if (children) for (const key of [...children]) { const c = this.sessions.get(key); if (c) this.drop(c) }
     this.removeChild(s)
-    this.deps.emit({ type: 'gone', key: s.view.key })
+    this.deps.emit({ type: 'gone', key: s.view.key, ...(unloaded && { unloaded:true }) })
   }
 
   // 워크트리를 지우기 전에 그 안의 세션을 닫는다
@@ -1298,10 +1565,17 @@ export class SessionManager {
 
   // 프로세스만 닫는다. 대화는 화면에 남고, 다음 전송에서 같은 세션을 이어서 다시 띄운다
   private park(s: Session): boolean {
+    this.cancelRetry(s)
     const run = s.run
-    if (!run) return false
+    if (!run) {
+      if (s.view.health?.connection === 'recovering') this.link(s, 'standby')
+      return false
+    }
     s.run = null
     s.sdkState = null
+    run.textMeter?.dispose()
+    this.clearStop(run)
+    this.link(s, 'standby')
     this.clearTurnMode(s, run)
     run.pending.cancelAll()
     run.queue.end()
@@ -1317,7 +1591,12 @@ export class SessionManager {
 
   // 차례의 결과와 idle, 승인 요청과 하위 작업 종료를 모두 확인한 후에만 프로세스를 교체한다.
   private settle(s: Session, run: Run): void {
-    if (s.run !== run || s.view.changingMode || s.sdkState !== 'idle' || this.hasWork(s)) return
+    if (s.run !== run || run.ended || s.view.changingMode || s.sdkState !== 'idle' || this.hasWork(s)) return
+    if (run.lead?.ready) this.handoff(s, run)
+    if (run.stopping) {
+      this.clearStop(run)
+      this.link(s, 'connected')
+    }
     const restartClaude = s.view.agent === CLAUDE && (s.view.turnPermissionMode !== undefined ||
       (run.bypassEnabled && s.view.permissionMode !== 'fullAccess'))
     if (run.resetPermissions || restartClaude || (s.autoClose && !s.outbox.items.length)) {
@@ -1358,7 +1637,7 @@ export class SessionManager {
     const list = parent.view.subagents ?? []
     if (!list.some(r => r.key === 'tool:' + id && r.state === 'running')) return
     this.patch(parent, { subagents: list.map(r => r.key === 'tool:' + id ? { ...r, ...reading } : r) })
-    if (reading.turnLive.phase === 'done' && reading.turnLive.source !== 'codex') void this.deps.dshMeter?.(id, seq).catch(() => {})
+    if (reading.turnLive.phase === 'done' && !reading.turnLive.source) void this.deps.dshMeter?.(id, seq).catch(() => {})
   }
 
   private finishChildSession(parent: Session, sessionId: string, error?: string): void {
@@ -1393,10 +1672,17 @@ export class SessionManager {
       s.branch = branch
       view.origin = branch.origin
     }
+    view.health = { connection: 'standby', lastSignalAt: s.startedAt }
     this.sessions.set(key, s)
-    if (sessionId && agent === 'deepseek') void this.readDsh(s, false)
     // ACP 에이전트는 열 때 띄운다. 기록을 파일로 읽을 수 없어 띄워야 지난 대화를 다시 보내 주고, 새 세션도 첫 글 전에 모델을 고를 수 있다
-    if (agent !== CLAUDE) this.start(s)
+    if (agent !== CLAUDE) {
+      try { this.start(s) }
+      catch (err) {
+        this.sessions.delete(key)
+        throw err
+      }
+    }
+    if (sessionId && agent === 'deepseek') void this.readDsh(s, false)
     return s
   }
 
@@ -1404,19 +1690,30 @@ export class SessionManager {
     const agent = meta?.agent ?? CLAUDE
     const dir = meta?.dir ?? workspace // 워크트리 세션은 워크트리 안에서 이어 한다
     const [messages, git] = await Promise.all([this.sdkOf(agent).getSessionMessages(sessionId, { dir }).catch(() => []), this.deps.readGit(dir)])
-    const entries = applyOps([], messages.flatMap((m, i) => toOps(m, i, (source) => this.pictures.keep(sessionId, source))))
+    const entries = applyOps([], messages.flatMap((m, i) => visibleMessages(toOps(m, i, (source) => this.pictures.keep(sessionId, source)))))
     const title = meta?.title ?? summarize(entries).goal?.slice(0, 60) ?? NEW_SESSION_TITLE
-    const restored = agent !== CLAUDE ? await this.deps.turns?.read({ dir, agent, sessionId }).catch(() => undefined) : undefined
+    const restored = await this.deps.turns?.read({ dir, agent, sessionId }).catch(() => undefined)
     const prefix = restored?.branch?.prefix ?? []
     const s = this.create(sessionId, dir, sessionId, title, prefix.length ? [...prefix, ...entries] : entries, git, messages.length, agent,
-      meta?.worktree ? { workspace, worktree: meta.worktree } : undefined, false, restored?.branch, restored)
+      meta?.worktree ? { workspace, worktree: meta.worktree } : undefined, false, restored?.branch, agent === CLAUDE ? undefined : restored)
+    if (agent === CLAUDE && restored?.points.length) s.view.checkpoints = linked(s.view,restored).marks
     return s.view
   }
 
   private start(s: Session): Run {
     this.checkAgent(s.view.agent, s.startModel)
-    const queue = createQueue<SDKUserMessage>()
+    if (s.view.workerEndedAt !== undefined) this.patch(s,{ workerEndedAt:undefined })
+    this.cancelRetry(s)
+    // ACP는 session/new 또는 load가 끝나야 도구 지원을 알 수 있다. 첫 질문도 초기화 뒤
+    // CLI가 실제로 꺼내는 순간에 지시를 붙인다. 전송이나 중단, 대기열은 초기화를 기다리지 않는다.
+    const queue = createQueue<() => SDKUserMessage>()
+    const prompt: AsyncIterable<SDKUserMessage> = {
+      async *[Symbol.asyncIterator]() {
+        for await (const request of queue.iterable) yield request()
+      },
+    }
     const pending = new PendingRequests((list) => {
+      if (s.run && s.run.queue !== queue) return
       this.sync(s, { pending: list })
       if (!list.length && s.run?.queue === queue && s.sdkState === 'idle') {
         this.settle(s, s.run)
@@ -1449,13 +1746,42 @@ export class SessionManager {
     }
     // 한 번 묻고 버리는 세션에는 라이브러리와 위임 도구를 붙이지 않는다
     const library = s.ephemeral || s.reviewOnly ? {} : (this.deps.library?.(s.view.agent) ?? {})
-    const subagents = s.view.agent === CLAUDE && !s.ephemeral && !s.reviewOnly ? this.deps.subagents?.({ dir: s.view.dir, env: options.env as Record<string, string>, ask: (n, i, o) => pending.ask(n, i, o),
+    const subagents = s.view.agent === CLAUDE && !s.ephemeral && !s.reviewOnly && !s.view.subagent ? this.deps.subagents?.({ dir: s.view.dir, env: options.env as Record<string, string>, ask: (n, i, o) => pending.ask(n, i, o),
       onMeter: (id, reading) => { if (s.run?.queue === queue) this.delegatedReading(s, id, reading) },
       sessionId: (def, sessionId) => this.recordChildSession(s, def.id, sessionId), sessionDone: (_def, sessionId, error) => this.finishChildSession(s, sessionId, error) }) : undefined
     const append = [library.append, subagents?.append, !options.resume && s.branch && contextOf(s.branch.prefix), s.view.subagent ? this.parentContext(s) : ''].filter(Boolean).join('\n\n')
     if (append) options.systemPrompt = { type: 'preset', preset: 'claude_code', append }
     if (library.mcpServers || subagents?.mcpServers) options.mcpServers = { ...library.mcpServers, ...subagents?.mcpServers }
     if (library.allowedTools?.length) options.allowedTools = library.allowedTools
+    const activeLead = () => {
+      const current = s.run
+      if (current?.queue !== queue || !current.ready || current.ended || current.stopping || current.replaying ||
+          current.owed !== 1 || !mayDelegate(s.view) || s.view.changingMode) return
+      return current.lead
+    }
+    const teamBridge: TeamBridge | undefined = this.deps.delegate && !s.ephemeral && !s.reviewOnly && !s.view.subagent &&
+      !options.mcpServers?.[TEAM_SERVER] && [CLAUDE, 'codex', 'deepseek'].includes(s.view.agent) ? {
+        accepts(input) {
+          const parsed = teamProposal.safeParse(input)
+          return parsed.success && !!activeLead()?.accepts(parsed.data.wwg_ticket,parsed.data.mode)
+        },
+        propose(request) {
+          const lead = activeLead()
+          if (!lead) throw new Error('이 요청은 팀을 시작할 수 없습니다. 직접 처리하세요.')
+          lead.propose(request)
+        },
+      } : undefined
+    if (s.view.agent === CLAUDE && teamBridge) {
+      options.mcpServers = { ...options.mcpServers, [TEAM_SERVER]:claudeTeamServer(teamBridge.propose) }
+      // SDK가 출처를 확인한 자체 도구만 처리한다. 같은 이름의 외부 도구와 사용자 확인 규칙은 그대로 둔다.
+      options.canUseTool = async (name, input, opts) => {
+        if (name !== TEAM_NAME || opts.mcpServer?.source !== 'sdk' || opts.mcpServer.name !== TEAM_SERVER ||
+            opts.matchedAskRule || opts.autoModeUnchecked || opts.defaultToNo || opts.blockedPath) return pending.ask(name,input,opts)
+        if (opts.agentID || opts.signal.aborted || !teamBridge.accepts(input))
+          return { behavior:'deny', message:'이 요청에는 작업을 배정할 수 없습니다.' }
+        return { behavior:'allow', updatedInput:input }
+      }
+    }
     const mode = !s.reviewOnly && !s.ephemeral ? s.startMode : null
     if (s.view.agent === CLAUDE && mode) {
       if (mode === 'fullAccess') {
@@ -1470,23 +1796,28 @@ export class SessionManager {
     const replaying = s.view.agent !== CLAUDE && options.resume !== undefined && s.view.entries.length > (s.branch?.prefix.length ?? 0)
     const acpEffort = s.view.agent !== CLAUDE && s.startEffort
     const onContext = (usage: ContextSample) => {
-      if (s.run?.queue === queue) this.patch(s, this.reading(s, usage))
+      if (s.run?.queue === queue && !s.run.ended) this.patch(s, this.reading(s, usage))
     }
     const onUsage = (turnUsage: TurnTokens, interim = false) => {
-      if (s.run?.queue !== queue || s.run.owed !== 1) return
+      if (s.run?.queue !== queue || s.run.ended || s.run.owed !== 1) return
       this.patch(s, { turnUsage, turnUsageInterim: interim })
     }
     const initialPrompt = s.view.subagent && !options.resume ? s.view.entries.find((e) => e.kind === 'user')?.text : undefined
     const onMeter: MeterListener = (id, { seq, ...reading }) => {
-      if (s.run?.queue !== queue || s.run.owed !== 1 || s.view.sessionId !== id) return
+      if (s.run?.queue !== queue || s.run.ended || s.run.owed !== 1 || s.view.sessionId !== id) return
       if (seq !== undefined && seq !== s.run.dshSeq) {
         s.run.dshSeq = seq
         if (reading.turnUsage) void this.readDsh(s, false)
       }
-      this.patch(s, reading)
+      const { phase, rate, peakRate } = reading.turnLive
+      const health = s.view.health && activity(s.view.health, (this.deps.now ?? Date.now)(), phase === 'done' ? undefined : phase, peakRate ?? rate)
+      this.patch(s, health ? { ...reading, health } : reading)
     }
-    const query = this.sdkOf(s.view.agent).query({ prompt: queue.iterable, options, ...(acpEffort && { acpEffort }), ...(initialPrompt && { initialPrompt }), ...(s.ephemeral && { ephemeral: true }), ...(s.reviewOnly && { reviewOnly: true }), ...(s.view.agent !== CLAUDE && { ...(mode && { acpMode:mode }), onContext, onUsage, onMeter, delegated: s.view.subagent, compact: this.deps.compact }) })
-    const run: Run = { query, queue, pending, replaying, fresh: options.resume === undefined, owed: 0, initialPrompt, bypassEnabled: options.allowDangerouslySkipPermissions }
+    const onSignal = (phase?: SessionHealth['phase']) => {
+      if (s.run?.queue === queue && !s.run.ended) this.pulse(s, phase)
+    }
+    const query = this.sdkOf(s.view.agent).query({ prompt, options, ...(acpEffort && { acpEffort }), ...(initialPrompt && { initialPrompt }), ...(s.ephemeral && { ephemeral: true }), ...(s.reviewOnly && { reviewOnly: true }), ...(s.view.agent !== CLAUDE && { ...(mode && { acpMode:mode }), onContext, onUsage, onMeter, onSignal, teamBridge, delegated: s.view.subagent, compact: this.deps.compact }) })
+    const run: Run = { query, queue, pending, teamTool:!!teamBridge, replaying, fresh: options.resume === undefined, owed: 0, initialPrompt, bypassEnabled: options.allowDangerouslySkipPermissions }
     if (s.view.agent !== CLAUDE) {
       if (!run.fresh && !replaying) run.history = []
       // ACP는 초기화 응답이 와야 모델을 고를 수 있고 그때의 값이 기본 모델이다.
@@ -1494,7 +1825,12 @@ export class SessionManager {
       if (s.view.usage) run.acpBase = s.view.usage
     }
     s.run = run
+    // CLI를 실행하는 동안 사전을 준비한다. 준비가 늦으면 그 차례는 화면 추정을 유지한다.
+    if (s.view.agent === CLAUDE && !s.ephemeral) void import('./codex-stream').then(module => {
+      if (s.run === run && !run.ended) run.textFactory = module.textStream
+    }, () => {})
     s.started = true
+    this.link(s, 'connecting')
     void this.pump(s, run)
     return run
   }
@@ -1548,13 +1884,80 @@ export class SessionManager {
     return applied.every(Boolean)
   }
 
+  private link(s: Session, connection: SessionHealth['connection'], cause?: SessionHealth['cause']) {
+    const now = (this.deps.now ?? Date.now)()
+    const health = { ...s.view.health, connection, lastSignalAt: now, cause, canResume: s.run?.resumable ?? s.view.health?.canResume }
+    if (connection === 'connected') health.connectedAt ??= now
+    else if (connection !== 'stopping') health.connectedAt = undefined
+    this.patch(s, { health })
+  }
+
+  // Claude의 기본 응답에서만 센다. 도구의 입력·결과 및 위임한 세션은 분리한다.
+  private answerText(s: Session, run: Run, piece: string) {
+    if (!piece || run.owed !== 1 || s.view.agent !== CLAUDE || run.ended) return
+    if (!run.textMeter && run.textFactory && !s.view.health?.firstOutputAt && !s.view.streamingText && s.view.turnId) {
+      run.textMeter = run.textFactory(s.view.turnId, (id, reading) => {
+        if (s.run !== run || run.ended || run.owed !== 1 || s.view.turnId !== id) return
+        const { phase, rate, peakRate } = reading.turnLive
+        const health = s.view.health && activity(s.view.health, (this.deps.now ?? Date.now)(), phase === 'done' ? undefined : phase, peakRate ?? rate)
+        this.patch(s, health ? { ...reading, health } : reading)
+      }, 'cli', this.deps.now ?? Date.now, s.view.turnStartedAt)
+    }
+    run.textMeter?.answer(piece)
+  }
+
+  private pulse(s: Session, phase?: SessionHealth['phase']) {
+    const old = s.view.health
+    if (!old || !s.run?.owed) return
+    if (phase && phase !== 'answer') s.run.textMeter?.pause(phase)
+    const health = activity(old, (this.deps.now ?? Date.now)(), phase)
+    if (health) this.patch(s, { health })
+  }
+
+  private cancelRetry(s: Session) {
+    clearTimeout(s.retryConnection)
+    s.retryConnection = undefined
+  }
+
   private async pump(s: Session, run: Run): Promise<void> {
+    let failure: string | undefined
     try {
-      for await (const msg of run.query) {
+      for await (const incoming of run.query) {
         try {
-          if (s.run !== run) continue
+          if (s.run !== run || run.ended) break
+          let msg = incoming
+          if (msg.type === 'result' && !msg.is_error) {
+            if (msg.subtype !== 'success') msg = { ...msg, is_error:true }
+            else {
+              const problem = interruption(msg.stop_reason) ?? (run.owed === 1 && run.teamText?.invalidCall ? PRINTED_CALL_ERROR : undefined)
+              if (problem) msg = { ...msg, is_error:true, result:problem }
+            }
+          }
           if (run.history?.length && msg.type !== 'assistant' && msg.type !== 'user') this.apply(s, [])
-          if (msg.type === 'result' && run.owed === 1 && (!s.view.teamId || s.view.subagent) && s.view.agent !== CLAUDE && this.deps.turns) {
+          if (msg.type === 'result' && run.owed === 1 && run.lead) {
+            const lead = run.lead
+            const decision = lead.decision()
+            // 다른 CLI가 바꾼 파일은 Claude 리드의 SDK 복원 기록에 없을 수 있다.
+            // 실제 구현 요청으로 인계될 때만, 첫 담당자가 시작하기 직전에 한 번 캡처한다.
+            if (this.deps.turns && s.view.agent === CLAUDE && s.view.turnId && !msg.is_error &&
+                decision && !decision.board.inspect && !run.stopping && !run.resetPermissions && mayDelegate(s.view)) {
+              s.saving = true
+              try { await this.startSnapshot(s,s.view.turnId) }
+              finally { s.saving = false }
+              if (s.run !== run || run.ended) { s.snapshot = undefined; continue }
+              if (run.stopping || lead.canceled) s.snapshot = undefined
+            }
+            if (!msg.is_error && decision && !lead.canceled && !run.stopping) lead.ready = true
+            else {
+              if (lead.attempted && !lead.canceled && !msg.is_error) {
+                this.note(s, lead.problem ?? '리드의 작업 목록을 확인할 수 없어 다른 세션을 시작하지 않았습니다. 요청을 다시 보내거나 단독 모드를 선택하세요.')
+                s.outbox.stop('팀 배정을 완료하지 못했습니다. 대기 메시지를 확인하세요.')
+                if (s.outbox.items.length) this.queueState(s)
+              }
+              run.lead = undefined
+            }
+          }
+          if (msg.type === 'result' && run.owed === 1 && !run.lead?.ready && (!s.view.teamId || s.view.subagent) && s.view.agent !== CLAUDE && this.deps.turns) {
             await this.saveTurn(s)
             if (s.run !== run) continue
           }
@@ -1565,31 +1968,63 @@ export class SessionManager {
         }
       }
     } catch (err) {
-      if (s.run === run) {
-        s.errored = true
-        this.addError(s, err instanceof Error ? err.message : String(err))
-      }
+      failure = err instanceof Error ? err.message : String(err)
     } finally {
-      run.onInit?.(null)
-      const current = s.run === run // closeAll이 먼저 버렸으면 건드리지 않는다
-      if (current) {
-        if (run.history?.length) this.apply(s, [])
-        if (s.outbox.items.length) {
-          s.outbox.stop('CLI가 종료되었습니다. 대기 메시지를 확인하고 다시 시작하세요.')
-          this.queueState(s)
-        }
-        if (s.snapshot && !s.view.teamId && !s.preparing) {
-          s.snapshot.reason = '실행이 끝나기 전에 CLI가 닫혔습니다.'
-          await this.saveTurn(s)
-        }
-        s.run = null
-        s.sdkState = null
-        this.clearTurnMode(s, run)
-      }
-      run.queue.end()
-      run.pending.cancelAll()
-      if (current && run.owed > 0) this.deps.turnEnded?.(s.view.key, '작업을 마치기 전에 CLI가 종료되었습니다.')
-      if (current) this.sync(s, { streamingText: '', ...(s.view.compacting ? { compacting: false } : {}) })
+      await this.endRun(s, run, failure)
+    }
+  }
+
+  private async endRun(s: Session, run: Run, failure?: string) {
+    if (run.ended) return
+    run.ended = true
+    run.textMeter?.dispose()
+    this.clearStop(run)
+    run.onInit?.(null)
+    run.queue.end()
+    if (s.run !== run) return
+    const interrupted = run.owed > 0 || !!run.lead?.ready || s.view.tasks.some(task => task.status === 'running')
+    const cause = failure ? causeOf(failure) : 'stopped'
+    // 응답을 기다리던 글은 실제 실행 여부를 알 수 없다. 유휴 연결에만 한 번 복원을 시도한다.
+    const retry = !!(failure && (cause === 'stopped' || cause === 'network') && run.ready && run.resumable &&
+      s.view.sessionId && !s.retried && !s.autoClose && !s.ephemeral && !s.view.subagent && !s.view.teamId &&
+      !s.view.changingMode && !s.outbox.items.length && !s.preparing && !s.saving && !this.hasWork(s))
+    if (run.history?.length) this.apply(s, [])
+    if (s.outbox.items.length) {
+      s.outbox.stop('CLI가 종료되었습니다. 대기 메시지를 확인하고 다시 시작하세요.')
+      this.queueState(s)
+    }
+    if (interrupted && s.view.streamingText) {
+      this.apply(s, [{ op: 'add', entry: { kind: 'assistant', id: 'partial:' + s.seq++, text: s.view.streamingText } }], { streamingText: '' })
+    }
+    if (failure || interrupted) {
+      s.errored = !retry
+      if (!retry) this.addError(s, failure ?? '작업을 마치기 전에 CLI가 종료되었습니다.')
+    }
+    run.pending.cancelAll()
+    try { run.query.close() } catch { this.deps.reportFailure?.('CLI가 종료되었습니다.') }
+    if (s.snapshot && !s.view.teamId && !s.preparing && !s.saving) {
+      s.snapshot.reason = '실행이 끝나기 전에 CLI가 닫혔습니다.'
+      await this.saveTurn(s)
+      if (s.run !== run) return
+    }
+    s.run = null
+    s.sdkState = null
+    this.clearTurnMode(s, run)
+    if (interrupted) this.deps.turnEnded?.(s.view.key, '작업을 마치기 전에 CLI가 종료되었습니다.')
+    this.link(s, retry ? 'recovering' : s.errored ? 'lost' : 'standby', failure || interrupted ? cause : undefined)
+    this.sync(s, { streamingText: '', ...(s.view.compacting ? { compacting: false } : {}) })
+    if (retry) {
+      s.retried = true
+      s.retryConnection = setTimeout(() => {
+        s.retryConnection = undefined
+        if (s.run || this.sessions.get(s.view.key) !== s) return
+        void this.reconnect(s.view.key).catch(() => {
+          if (!s.run && this.sessions.get(s.view.key) === s && s.view.health?.connection === 'recovering') {
+            this.link(s, 'lost', cause)
+          }
+        })
+      }, 1500)
+      s.retryConnection.unref()
     }
   }
 
@@ -1605,6 +2040,9 @@ export class SessionManager {
     switch (msg.type) {
       case 'system':
         if (msg.subtype === 'init') {
+          run.ready = true
+          run.resumable = 'supportsResume' in msg && msg.supportsResume === true
+          if (!run.stopping) this.link(s, 'connected')
           run.history = undefined
           if (s.view.agent !== CLAUDE) {
             s.fallback = ('supportsReplay' in msg && msg.supportsReplay === false) || ('resumedWithoutHistory' in msg && !!msg.resumedWithoutHistory)
@@ -1652,9 +2090,14 @@ export class SessionManager {
           if (compacting !== (s.view.compacting ?? false)) this.patch(s, { compacting })
         } else if (msg.subtype === 'session_state_changed') {
           s.sdkState = msg.state
+          this.pulse(s)
           if (msg.state === 'idle') this.advance(s)
           this.sync(s)
           this.settle(s, run)
+        } else if ((msg as { subtype?: string }).subtype === 'acp_notice') {
+          // 단순 공지는 작업 성공, 도구 승인, 리드의 판단이나 속도 계산에 사용하지 않는다.
+          const notice = msg as unknown as { text: string }
+          this.note(s, redactCredentials(notice.text))
         } else if ((msg as { subtype?: string }).subtype === 'session_mode') {
           // ACP 에이전트가 세션 모드를 바꿨다(계획 모드 등)
           const state = msg as unknown as Pick<SessionView,'permissionMode' | 'permissionChoices' | 'planMode'>
@@ -1668,17 +2111,46 @@ export class SessionManager {
         return
       case 'stream_event':
         if (msg.parent_tool_use_id === null && msg.event.type === 'content_block_delta' && msg.event.delta.type === 'text_delta') {
-          s.view.streamingText += msg.event.delta.text
-          this.deps.emit({ type: 'delta', key: s.view.key, text: msg.event.delta.text })
-        }
+          if (msg.event.delta.text) {
+            this.answerText(s, run, msg.event.delta.text)
+            this.pulse(s, 'answer')
+          }
+          const text = run.owed === 1 && run.teamText ? run.teamText.delta(msg.event.delta.text) : msg.event.delta.text
+          if (text) {
+            s.view.streamingText += text
+            this.deps.emit({ type: 'delta', key: s.view.key, text })
+          }
+        } else if (msg.parent_tool_use_id === null && msg.event.type === 'content_block_delta') {
+          this.pulse(s, msg.event.delta.type === 'thinking_delta' ? 'reasoning' : msg.event.delta.type === 'input_json_delta' ? 'tool' : undefined)
+        } else this.pulse(s)
         return
       case 'assistant':
       case 'user': {
         if (run.replaying) return
         // 압축 요약은 기록을 읽을 때만 알림이 된다. 실행 중에는 compact_boundary가 이미 알렸다
-        const ops = toOps(msg, s.seq++, (source) => this.pictures.keep(s.view.key, source)).filter((o) => !(o.op === 'add' && o.entry.kind === 'note'))
+        const raw = toOps(msg, s.seq++, (source) => this.pictures.keep(s.view.key, source)).filter((o) => !(o.op === 'add' && o.entry.kind === 'note'))
         // 하위 에이전트의 메시지는 본 대화의 스트리밍 글과 컨텍스트 사용량을 건드리지 않는다
         const main = msg.type === 'assistant' && msg.parent_tool_use_id === null
+        const live = run.ready && !run.history && run.owed === 1 && main && !!run.teamText
+        const ops = visibleMessages(raw, live)
+        if (run.ready && !run.history) {
+          if (live && run.lead) {
+            // 새 CLI가 포함하는 회신 ID가 다르거나 중단·복구된 응답이면 인계하지 않는다.
+            const invalid = msg.aborted || msg.error || msg.agent_id || msg.resume_reason ||
+              (msg.user_message_uuid && msg.user_message_uuid !== s.view.turnId) ||
+              (msg.user_message_uuids && (msg.user_message_uuids.length !== 1 || msg.user_message_uuids[0] !== s.view.turnId))
+            if (invalid) run.lead.invalidate()
+          }
+          if (live) run.teamText?.observe(raw)
+          else if (run.owed === 1 && msg.type === 'user') run.lead?.results(raw)
+          if (main && !s.view.streamingText && s.view.agent === CLAUDE) {
+            const text = raw.flatMap(o => o.op === 'add' && o.entry.kind === 'assistant' ? [o.entry.text] : []).join('')
+            if (text) this.answerText(s, run, text)
+          }
+          if (ops.some(o => o.op === 'add' && o.entry.kind === 'tool')) this.pulse(s, 'tool')
+          else if (main && ops.some(o => o.op === 'add' && o.entry.kind === 'assistant' && o.entry.text)) this.pulse(s, 'answer')
+          else if (ops.some(o => o.op === 'result')) this.pulse(s, 'waiting')
+        }
         // ACP가 session/load 중 연달아 보낸 기록만 묶는다. 다음 I/O까지 기다리거나
         // init이 도착하면 즉시 적용해 체크포인트 연결과 새 글보다 먼저 반영한다.
         if (run.history && !s.view.streamingText && !(msg.type === 'assistant' && msg.context_usage)) {
@@ -1717,6 +2189,10 @@ export class SessionManager {
         }
         s.sawContext = false
         if (!metered) this.recordUsage(s, run, msg)
+        if (run.owed === 1 && run.textMeter) {
+          run.textMeter.finish(s.view.turnUsage)
+          run.textMeter = undefined
+        }
         if (msg.is_error) {
           const reason = msg.subtype === 'success' ? msg.result : msg.errors.join('\n') || msg.subtype
           if (s.outbox.interrupting && reason === '작업을 중단했습니다.') this.note(s, '다음 메시지 전송을 위해 응답을 중단했습니다.')
@@ -1727,9 +2203,15 @@ export class SessionManager {
           }
         }
         run.owed = Math.max(0, run.owed - 1)
-        if (run.owed === 0) run.turnDone = true
-        if (run.owed === 0 && s.sdkState === 'idle') this.advance(s)
+        if (run.owed === 0) {
+          run.teamText = undefined
+          run.turnDone = true
+          if (!msg.is_error) s.retried = false
+          if (s.view.health) this.patch(s, { health: { ...s.view.health, finishedAt: s.lastTurnAt, lastSignalAt: s.lastTurnAt } })
+          if (s.sdkState === 'idle' && s.view.state === 'running') this.sync(s)
+        }
         if (run.owed === 0) this.deps.turnEnded?.(s.view.key, msg.is_error ? (msg.subtype === 'success' ? msg.result : msg.errors.join('\n')) || '작업 실패' : undefined)
+        if (run.owed === 0 && s.sdkState === 'idle') this.advance(s)
         if (run.owed === 0 && s.sdkState === 'idle') this.idleWaiters.get(s.view.key)?.()
         this.settle(s, run)
         return
@@ -1792,7 +2274,10 @@ export class SessionManager {
   }
 
   private addError(s: Session, raw: string): void {
-    const text = this.deps.providers?.redact(raw || '알 수 없는 오류', s.view.provider) ?? (raw || '알 수 없는 오류')
+    const text = redactCredentials(this.deps.providers?.redact(raw || '알 수 없는 오류', s.view.provider) ?? (raw || '알 수 없는 오류'))
+    if (text !== '작업을 중단했습니다.') {
+      if (s.view.health) this.patch(s, { health: { ...s.view.health, cause: causeOf(text) } })
+    }
     const { providers } = this.deps
     const login = !s.view.provider || !providers?.has(s.view.provider) || providers.kind(s.view.provider) === 'login'
     const hinted = s.view.agent === CLAUDE && AUTH_ERROR.test(text) ? `${text}\n${login ? NOT_LOGGED_IN_HINT : PROVIDER_HINT}` : text
@@ -1810,17 +2295,20 @@ export class SessionManager {
     }
     let patch = extra
     if (ops.length) {
+      const size = s.view.entries.length
       s.view.entries = applyOps(s.view.entries, ops)
       this.deps.emit({ type: 'ops', key: s.view.key, ops })
       // 복원 중 같은 첫 메시지를 도구·답변마다 화면으로 다시 복사하지 않는다.
-      const summary = summarize(s.view.entries)
+      const summary = summaryAfter(s.view.summary, size, s.view.entries, ops)
       if (!isDeepStrictEqual(summary, s.view.summary)) patch = { ...extra, summary }
     }
     if (Object.keys(patch).length) this.patch(s, patch)
   }
 
   private sync(s: Session, patch: Patch = {}): void {
-    const state = deriveState({ sdkState: s.preparing || s.saving || s.outbox.delivering ? 'running' : s.sdkState, pendingCount: (patch.pending ?? s.view.pending).length, errored: s.errored })
+    // ACP는 초기화가 끝날 때 큐에 이미 요청이 있어도 먼저 idle을 보낸다.
+    const queued = (s.view.agent !== CLAUDE || s.run?.lead) && s.run?.owed && s.sdkState === 'idle'
+    const state = deriveState({ sdkState: s.preparing || s.saving || s.outbox.delivering || queued || s.run?.lead?.ready ? 'running' : s.sdkState, pendingCount: (patch.pending ?? s.view.pending).length, errored: s.errored })
     const previous = s.view.state
     // 프로세스가 사라지면 완료 알림이 못 온 하위 작업도 더는 실행 중이 아니다.
     if (!s.run && s.view.tasks.some((t) => t.status === 'running')) {

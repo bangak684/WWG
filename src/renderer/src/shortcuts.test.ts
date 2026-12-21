@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { SessionMeta, SessionView } from '../../shared/types'
-import { rowFocusStep, palettePage, foundId, repeatedPermissionKey, permissionTarget, createSessionSearch, findSessions, shortcutOf } from './shortcuts'
+import { groupPermissionTarget, rowFocusStep, palettePage, foundId, repeatedPermissionKey, permissionTarget, createSessionSearch, findSessions, shortcutOf } from './shortcuts'
 import { initialState, type AppState } from './store'
 
 const key = (code: string, over: Partial<{ metaKey: boolean; shiftKey: boolean; altKey: boolean; ctrlKey: boolean }> = {}) => ({ code, metaKey: true, shiftKey: false, altKey: false, ctrlKey: false, ...over })
@@ -156,4 +156,15 @@ test('새 세션에 기록 ID가 생겨도 세션 찾기의 선택을 유지한�
   const selected = foundId(results[current])
   results[current].row.sessionId = '저장됨'
   expect(palettePage(results, 50, selected).current).toBe(current)
+})
+
+test('같은 작업 번호를 가진 두 하위 세션의 승인을 분리하고 팀 밖 요청에 대한 포커스는 무시한다', () => {
+  const leader = { key:'lead', teamId:'group', pending:[] } as unknown as SessionView
+  const worker = (key: string, teamId = 'group') => ({ key, teamId, subagent:true, pending:[{ id:'1', kind:'permission', toolName:'Read', input:{} }] } as SessionView)
+  const views = { lead:leader, a:worker('a'), b:worker('b'), c:worker('c','another') }
+  expect(groupPermissionTarget(leader, views)).toEqual({ key:'a', id:'1', focus:true })
+  expect(groupPermissionTarget(leader, views, { key:'b', id:'1' })).toEqual({ key:'b', id:'1', focus:false })
+  expect(groupPermissionTarget(leader, views, { key:'c', id:'1' })).toBeNull()
+  expect(groupPermissionTarget(views.a, views)).toEqual({ key:'a', id:'1', focus:false })
+  expect(groupPermissionTarget(views.a, views, { key:'b', id:'1' })).toBeNull()
 })

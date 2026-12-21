@@ -1,6 +1,6 @@
 import { commandText, type AgentSettings } from '../../shared/agents'
 import { LOGIN_PROVIDER, type ProviderView } from '../../shared/providers'
-import type { ModelSettings } from '../../shared/models'
+import { modelLabel, type ModelSettings } from '../../shared/models'
 import { CLAUDE, type AgentChoice, type EffortChoice, type ModelChoice, type SessionView, type WwgApi } from '../../shared/types'
 import { errorText, findModel, freshSession } from './chatLogic'
 import { hiddenModels, visibleModels } from './models'
@@ -46,7 +46,7 @@ export function cliModelLabel(label: string, model: string | null, models: Model
   const effort = view?.effort
   const choice = view?.effortChoices.find((c) => c.value === effort)
   const suffix = effort ? ` · ${effortName(choice ?? { value: effort, displayName: effort })}` : ''
-  return `${label} · ${findModel(models, model)?.displayName ?? model ?? '기본 모델'}${suffix}`
+  return `${label} · ${findModel(models, model)?.displayName ?? modelLabel(model) ?? '기본 모델'}${suffix}`
 }
 
 const defaultModel = { value: '', displayName: '기본 모델', supportsAutoMode: false }

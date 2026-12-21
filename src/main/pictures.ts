@@ -101,12 +101,12 @@ export async function readPicture(dir: string, input: string, confirm?: (file: s
         offset += bytesRead
       }
       const mime = signature(bytes)
-      if (!mime) {
+      if (!mime || !preview) {
         const converted = await importBytes(bytes)
         if ('problem' in converted) return { problem: converted.problem === 'imageLarge' ? 'large' : converted.problem === 'imagePixels' ? 'pixels' : 'format' }
         return preview ? thumbnail(Buffer.from(converted.data.split(',')[1], 'base64')) : converted
       }
-      return preview ? thumbnail(bytes) : { data: 'data:' + mime + ';base64,' + bytes.toString('base64') }
+      return thumbnail(bytes)
     } finally { await file.close() }
   } catch {
     return { problem: 'missing' }

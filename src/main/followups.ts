@@ -1,10 +1,11 @@
+import type { TeamSettings } from '../shared/team-settings'
 import { randomUUID } from 'node:crypto'
 import { MAX_IMAGES, type ImageInput } from '../shared/attachments'
 import type { Outbox, SessionView, StoredDraft, QueuedMessage } from '../shared/types'
 import { isEffort } from './validate'
 
 export type Backup = (row: StoredDraft, retry?: boolean) => Promise<void>
-export type Followup = { id: string; text: string; effort: string | null; model: string | null; images: ImageInput[]; backup?: QueuedMessage['backup']; record?: StoredDraft }
+export type Followup = { id: string; cooperation?: TeamSettings; text: string; effort: string | null; model: string | null; images: ImageInput[]; backup?: QueuedMessage['backup']; record?: StoredDraft }
 export function acceptsEffort(view: SessionView, effort: unknown) {
   return effort === null || (isEffort(effort) && view.effortChoices.some(c => c.value === effort))
 }

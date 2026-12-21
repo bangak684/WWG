@@ -48,7 +48,7 @@ export function FollowupQueue({ view, locked, onEdit, onError }: {
         <span className="followup-preview" title={item.preview}>{item.preview || '이미지'}{item.images > 0 && ' · 첨부 ' + item.images + '장'}</span>
         {!!view.effortChoices.length && <strong title="이 메시지에 적용할 추론 강도">{effortLabel(view, item.effort)}</strong>}
         {!working && <div className="followup-tools">
-          {view.state === 'running' && !switching && <button type="button" className="quiet" disabled={busy}
+          {view.state === 'running' && !view.teamId && !switching && <button type="button" className="quiet" disabled={busy}
             title="진행 중인 답변을 중단하고 이 메시지를 먼저 보냅니다." onClick={() => void run(item.id,'now')}>중단 후 전송</button>}
           {onEdit && !item.images && <button type="button" className="quiet" disabled={busy || locked}
             title={locked ? '입력창을 비운 뒤 수정하세요.' : '대기열에서 꺼내 입력창에서 고칩니다.'}

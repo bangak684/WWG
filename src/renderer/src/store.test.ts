@@ -7,7 +7,7 @@ import { Chat, moveDraft, seedDraft } from './Chat'
 import { CliPicker } from './CliPicker'
 import { Home } from './Home'
 import type { SessionMeta, SessionView } from '../../shared/types'
-import { closedSections, compactChange, compactResult, railVisible, rowDetails, sessionList, filePage, FILE_PAGE, goalToggle, fileRange, revealFolder, addNotice, resultNotice, requestLabel, folderLimit, forkId, openId, activeSessions, initialState, progressLabel, reducer, rowsFor, showActivePanel, titleOf, type AppState } from './store'
+import { closedSections, compactChange, compactResult, railVisible, rowDetails, sessionList, withoutTeamDuplicates, foldChildHistory, visibleRows, filePage, FILE_PAGE, goalToggle, fileRange, revealFolder, addNotice, resultNotice, requestLabel, folderLimit, forkId, openId, activeSessions, initialState, progressLabel, reducer, rowsFor, showActivePanel, titleOf, type AppState } from './store'
 
 vi.mock('./Settings', () => ({}))
 
@@ -584,4 +584,39 @@ test('새 ACP의 임시 세션 번호가 있어도 첫 전송 전 초안은 새 
   expect(getDraft('session:new:scratch')?.session).toBe('allocated')
   eraseDraft('session:new:scratch')
   expect(getDraft('session:new:scratch')).toBeUndefined()
+})
+
+test('자동 협업 담당 행이 따로 보이면 중복만 숨기고 승인 이동과 고정은 유지한다', () => {
+  const state = { ...withViews(view({ key:'worker', subagent:true, sessionId:'w', state:'requires_action' }),
+    view({ key:'other', state:'running' })), workspaces:['/a'] }
+  const rows = sessionList(state, [], 'recent')
+  expect(withoutTeamDuplicates(rows,[])).toBe(rows)
+  const visible = withoutTeamDuplicates(rows,[{ key:'worker' }])
+  expect(visible.folders[0].rows.map(r => r.key)).toEqual(['other'])
+  expect(visible.folders[0].waiting).toBe(0)
+  expect(visible.waiting).toHaveLength(0)
+  expect(visible.working[0].row.key).toBe('other')
+  expect(rows.waiting[0].row.key).toBe('worker')
+  expect(rows.folders[0].waiting).toBe(1)
+  const pinned = sessionList(state,['w'],'recent')
+  expect(withoutTeamDuplicates(pinned,[{ key:'worker' }]).pinned[0].row.key).toBe('worker')
+})
+
+test('지난 담당 기록은 묶고 고정·작업 중·승인·읽지 않음·오류·선택한 행은 그대로 둔다', () => {
+  const child = (key:string, fields:Partial<SessionView> = {}) => view({ key,sessionId:key,subagent:true,...fields })
+  const state = { ...withViews(
+    child('old1'),child('old2'),child('pin'),child('new'),child('picked'),
+    child('busy',{ state:'running' }),child('pending',{state:'requires_action'}),child('failed',{state:'error'}),view()
+  ), workspaces:['/a'], unread:{ new:true as const } }
+  const rows = sessionList(state,['pin'],'recent')
+  const compact = foldChildHistory(rows,'picked',[])
+  expect(compact.folders[0]).toMatchObject({ historyCount:2,historyOpen:false })
+  expect(compact.folders[0].rows.map(row=>row.key).sort()).toEqual(['busy','failed','k1','new','pending','picked'])
+  expect(compact.pinned).toBe(rows.pinned)
+  expect(compact.waiting).toBe(rows.waiting)
+  expect(compact.working).toBe(rows.working)
+  const expanded = foldChildHistory(rows,'picked',['/a'])
+  expect(expanded.folders[0].rows).toBe(rows.folders[0].rows)
+  expect(visibleRows(compact,[]).map(item=>item.row.key)).not.toContain('old1')
+  expect(visibleRows(expanded,[]).map(item=>item.row.key)).toContain('old1')
 })

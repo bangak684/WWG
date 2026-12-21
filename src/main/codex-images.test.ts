@@ -58,6 +58,7 @@ test.each([['empty', '도착하지'], ['limit', '한도']])('결과 없음과 �
   const { client, messages } = setup(mode)
   await expect(client.generate(prompt, new AbortController().signal, vi.fn())).rejects.toThrow(reason)
   expect(messages().filter(m => m.method === 'turn/start')).toHaveLength(1)
+  if (mode === 'empty') expect(messages().some(m => m.method === 'turn/interrupt')).toBe(false)
 })
 
 test('생성 중 취소는 중단 신호를 한 번만 보내고 이미 취소된 요청도 즉시 거절한다', async () => {
@@ -65,7 +66,7 @@ test('생성 중 취소는 중단 신호를 한 번만 보내고 이미 취소�
   const controller = new AbortController()
   await expect(client.generate(prompt, controller.signal, () => controller.abort())).rejects.toThrow('취소')
   await expect(client.generate(prompt, controller.signal, vi.fn())).rejects.toThrow('취소')
-  await vi.waitFor(() => expect(messages().filter(m => m.method === 'turn/interrupt')).toHaveLength(1))
+  expect(messages().filter(m => m.method === 'turn/interrupt')).toHaveLength(1)
   expect(messages().filter(m => m.method === 'turn/start')).toHaveLength(1)
 })
 

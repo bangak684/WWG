@@ -521,7 +521,7 @@ export function Rail({ view, clis, hidden, modelState, mode, onMode, onResult, c
         {diffPath !== null && <DiffView sessionKey={view.key} path={diffPath} git={view.git} onClose={() => setDiffPath(null)} />}
 
         {(subagents.length > 0 || canStartSubagent) && (
-          <details {...section('subagents')}>
+          <details {...(subagents.length ? section('subagents') : { 'data-section':'subagents' })}>
             <summary>
               <Glyph name="users" size={13} />
               <span>하위 에이전트</span>

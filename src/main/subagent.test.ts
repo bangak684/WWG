@@ -165,6 +165,9 @@ test('적극적으로 맡길 때만 켜진 CLI 이름과 맡길 일, 병렬 처�
   const agents = { codex, antigravity: { role: '', model: '' }, muse: { ...codex, enabled: false, role: '제외할 일' } }
   const { append } = subagentOptions(AGENT_PRESETS, { ...settings, agents, mode: 'active' }, deps)
   for (const word of ['Codex', '넓게 찾아 읽기', 'Antigravity', '독립', '한꺼번에', '직접 확인', '한 줄', '파일 하나']) expect(append).toContain(word)
+  expect(append).toContain('wwg_ticket')
+  expect(append).toContain('중복 배정하지 마세요')
+  expect(append).toContain('단독 처리')
   expect(append).not.toMatch(/Muse Code|제외할 일/)
 })
 
