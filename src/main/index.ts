@@ -262,6 +262,7 @@ async function startApp() {
     providers,
     usage,
     dshMeter: meter.session,
+    dshPicture: meter.picture,
     compact: () => compact,
     worktrees: {
       list: (workspace) => worktrees.list(workspace),

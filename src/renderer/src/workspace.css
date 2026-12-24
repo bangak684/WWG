@@ -421,15 +421,24 @@
   .composer-row, .composer-left, .composer-right { gap: 4px; }
   .composer-effort svg, .composer-cli svg:first-child { display: none; }
   .composer-effort { padding: 0 4px; }
-  .composer-effort select { max-width: 56px; }
+  .composer-effort select { max-width: 64px; }
+  .composer-permission select { max-width: 88px; }
+  .composer-stop svg { display: block; }
   .composer-send:has(.send-label) { width: 30px; flex: none; }
-  .composer-send .send-label { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .composer-send .send-label, .composer-stop span, .composer-toggle span {
+    position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden;
+  }
   .composer-send .glyph { width: 16px; height: 16px; }
   .thread-inner { padding: 16px 14px 32px; }
   .msg-user { max-width: 93%; }
 
   .chat-head { gap: 6px; padding: 0 8px; }
   .starters { grid-template-columns: 1fr; }
+}
+@container (max-width: 335px) {
+  .composer .composer-row .composer-cli { padding-inline: 4px; gap: 2px; }
+  .composer-permission select { max-width: 64px; }
+  .composer-cli:has(~ .composer-toggle + .composer-toggle) svg:last-child { display: none; }
 }
 @media (max-height: 690px) {
   .drag { height: 26px; }

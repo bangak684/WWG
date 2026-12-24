@@ -2,7 +2,7 @@ import { IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGE_BASE64, validImageBase64 } from
 
 export const PREVIEW_LIMIT = MAX_IMAGE_BYTES
 export const BROKEN_PICTURE = 'unavailable:picture'
-export type PreviewReply = { data: string; originalSize?: { width: number; height: number } } | { problem: 'pixels' | 'outside' | 'missing' | 'large' | 'format' | 'expired' }
+export type PreviewReply = { data: string; originalSize?: { width: number; height: number }; archived?: boolean } | { problem: 'pixels' | 'outside' | 'missing' | 'large' | 'format' | 'expired' }
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const extension = /\.(?:png|jpe?g|gif|webp|avif|tiff?)$/i
 export const isPicturePath = (path: string) => extension.test(path.split(/[?#]/, 1)[0]) ||

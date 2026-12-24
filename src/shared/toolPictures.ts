@@ -125,7 +125,13 @@ export function toolPictures(raw: string, parseJson = true, context?: ToolPictur
     // web_fetch가 중첩 목록의 이미지 앞에도 네 칸을 붙인다. 웹에서는 로컬 경로를 열지 않는다.
     if (fence || (/^ {4}/.test(line) && !(context?.kind === 'web' && /^\s+\[?!\[/.test(line)))) continue
     const labeled = context?.kind === 'present' ? /^Presented (.+)$/.exec(line.trim()) : OUTPUT.exec(line.trim())
-    if (labeled) add(labeled[1], true)
+    if (labeled) {
+      // dsh 명령이 Saved a.png b.png 형태로 여러 결과를 한 줄에 나열하기도 한다.
+      const files = labeled[1].trim().split(/\s+/)
+      if (files.length > 1 && files.every(file => toolPicturePath(file))) {
+        for (const file of files.slice(0, limit)) add(file, true)
+      } else add(labeled[1], true)
+    }
     for (const link of line.matchAll(/!?\[[^\]\n]{0,256}\]\(\s*(?:<([^>\n]+)>|([^) \n]+))(?:\s+"[^"]*")?\s*\)/g)) {
       add(link[1] ?? link[2], true, link[0].startsWith('!') ? 'image' : 'link')
     }
