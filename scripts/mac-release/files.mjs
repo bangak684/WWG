@@ -1,3 +1,4 @@
+import { canPatch, updateVersion } from '../../src/shared/update-version.ts'
 import { createHash } from 'node:crypto'
 import {
   closeSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync,
@@ -11,10 +12,14 @@ export const project = fileURLToPath(new URL('../../', import.meta.url))
 export const release = join(project, 'release')
 export const current = JSON.parse(readFileSync(join(project, 'package.json'), 'utf8')).version
 
+export function parsedVersion(value) {
+  const info = updateVersion(value)
+  if (!info) throw Error('출시 전 버전은 정규 0.N.0 또는 테스트 0.0.N입니다. 정식 출시는 1.0.0부터입니다.')
+  return info
+}
+
 export function version(value) {
-  if (typeof value !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value) ||
-    !value.split('.').map(Number).every(Number.isSafeInteger)) throw Error('0.0.4와 같은 정식 버전 번호가 필요합니다.')
-  return value
+  return parsedVersion(value).value
 }
 
 export function zipName(to) {
@@ -22,9 +27,7 @@ export function zipName(to) {
 }
 
 export function deltaName(from, to) {
-  const [a, b, c] = version(from).split('.').map(Number)
-  const next = [`${a}.${b}.${c + 1}`, `${a}.${b + 1}.0`, `${a + 1}.0.0`]
-  if (!next.includes(version(to))) throw Error('직전 정식 버전에서 다음 버전으로만 패치를 만들 수 있습니다.')
+  if (!canPatch(parsedVersion(from), parsedVersion(to))) throw Error('지원하는 연속 버전에서만 패치를 만들 수 있습니다.')
   return `WWG-${from}-to-${to}-mac-arm64.delta`
 }
 

@@ -452,6 +452,16 @@
 .app-update header { padding-bottom: 18px; border-bottom: 1px solid var(--line); }
 .app-update strong { font-size: 14px; color: var(--ink); font-weight: 600; }
 .app-update header strong { font-size: 16px; }
+.update-channels { min-width: 0; display: grid; gap: 8px; padding: 0; margin: 0; border: 0; }
+.update-channels legend { padding: 0 0 8px; font-weight: 600; color: var(--ink-soft); }
+.update-channels label {
+  display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 10px; cursor: pointer; line-height: 1.5;
+}
+.update-channels strong { display: block; margin-bottom: 2px; }
+.update-channels label:has(:checked) { background: var(--accent-tint); border-color: var(--accent-line); }
+.update-channels:enabled label:hover { border-color: var(--accent); }
+.update-channels:disabled label { cursor: default; opacity: .7; }
 .app-update [role='status'] > div { margin-top: 4px; }
 .app-update p { margin: 0; line-height: 1.65; }
 .update-sizes { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 12px 0 0; }

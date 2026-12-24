@@ -155,6 +155,7 @@ export type CoralState = { legacy: boolean; omp: boolean; connected: boolean; sa
 export interface WwgApi {
   appUpdate(): Promise<import('./app-update').AppUpdate>
   checkAppUpdate(): Promise<void>
+  setUpdateChannel(channel: import('./app-update').UpdateChannel): Promise<void>
   downloadAppUpdate(): Promise<void>
   restartForUpdate(): Promise<void>
   onAppUpdate(cb: (state: import('./app-update').AppUpdate) => void): () => void

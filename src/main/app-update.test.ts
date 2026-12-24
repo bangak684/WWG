@@ -1,48 +1,51 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { EventEmitter } from 'node:events'
 import { expect, test, vi } from 'vitest'
-import { appUpdates, latestPackage, newerPackage, restartWhenIdle } from './app-update'
+import { appUpdates, latestPackage, newerPackage, restartWhenIdle, updateChannels } from './app-update'
 
 const digest = 'a'.repeat(64)
 const release = {
-  tag_name: 'v0.10.1', draft: false, prerelease: false,
-  assets: [{ name: 'WWG-0.10.1-mac-arm64.zip', size: 1234, state: 'uploaded', digest: 'sha256:' + digest,
+  tag_name: 'v0.11.0', draft: false, prerelease: false,
+  assets: [{ name: 'WWG-0.11.0-mac-arm64.zip', size: 1234, state: 'uploaded', digest: 'sha256:' + digest,
     browser_download_url: 'https://example.invalid/wrong.zip' }],
 }
-const pkg = newerPackage('0.9.8', release)!
+const pkg = newerPackage('0.9.0', release)!
 const patch = {
-  name: 'WWG-0.10.0-to-0.10.1-mac-arm64.delta', state: 'uploaded', size: 617,
+  name: 'WWG-0.10.0-to-0.11.0-mac-arm64.delta', state: 'uploaded', size: 617,
   digest: 'sha256:' + 'b'.repeat(64), browser_download_url: 'https://example.invalid/wrong.delta',
 }
 const withPatch = { ...release, assets: [...release.assets, patch] }
 const delta = {
   from_version: '0.10.0', size: patch.size, sha256: 'b'.repeat(64),
-  url: 'https://github.com/bangak684/WWG/releases/download/v0.10.1/' + patch.name,
+  url: 'https://github.com/bangak684/WWG/releases/download/v0.11.0/' + patch.name,
 }
 
 test('숫자 단위로 비교하고 공식 저장소의 정확한 파일만 내려받는다', () => {
   expect(pkg).toEqual({
-    version: '0.10.1', size: 1234, sha256: digest,
-    url: 'https://github.com/bangak684/WWG/releases/download/v0.10.1/WWG-0.10.1-mac-arm64.zip',
+    version: '0.11.0', size: 1234, sha256: digest,
+    url: 'https://github.com/bangak684/WWG/releases/download/v0.11.0/WWG-0.11.0-mac-arm64.zip',
   })
-  expect(newerPackage('0.10.1', release)).toBeNull()
+  expect(newerPackage('0.11.0', release)).toBeNull()
   expect(newerPackage('1.0.0', release)).toBeNull()
-  expect(newerPackage('0.10.2', release)).toBeNull()
+  expect(newerPackage('0.12.0', release)).toBeNull()
   expect(newerPackage('0.10.0', release)).toEqual(pkg)
 })
 
 test('미리 보기, 비정상 버전, 서명 검증에 필요한 정보가 빠진 파일은 거절한다', () => {
   for (const patch of [{ prerelease: true }, { draft: true }, { tag_name: 'v1.0.0-beta' },
-    { tag_name: 'v0.10.1/../../other' }, { tag_name: 'v00.10.1' }, { assets: [] }]) {
+    { tag_name: 'v0.11.1' }, { tag_name: 'v0.11.0/../../other' }, { tag_name: 'v00.11.0' }, { assets: [] }]) {
     expect(() => newerPackage('0.0.1', { ...release, ...patch })).toThrow()
   }
-  for (const patch of [{ state: 'new' }, { name: 'WWG-0.10.1-mac-x64.zip' },
+  for (const patch of [{ state: 'new' }, { name: 'WWG-0.11.0-mac-x64.zip' },
     { digest: null }, { digest: 'sha256:abcdef' }, { size: 0 }, { size: -1 }, { size: Number.MAX_SAFE_INTEGER + 1 }]) {
     expect(() => newerPackage('0.0.1', { ...release, assets: [{ ...release.assets[0], ...patch }] })).toThrow()
   }
 })
 
 test('배포 도구와 같은 다음 버전만 허용하고 같은 부 버전 안에서도 번호를 건너뛰지 않는다', () => {
-  for (const [to, allowed] of [['0.10.2', false], ['0.11.0', true], ['0.12.0', false], ['1.0.0', true], ['1.0.1', false]] as const) {
+  for (const [to, allowed] of [['0.11.0', true], ['0.12.0', false], ['1.0.0', true], ['1.0.1', false]] as const) {
     const assets = [
       { ...release.assets[0], name: 'WWG-' + to + '-mac-arm64.zip' },
       { ...patch, name: 'WWG-0.10.0-to-' + to + '-mac-arm64.delta' },
@@ -51,7 +54,7 @@ test('배포 도구와 같은 다음 버전만 허용하고 같은 부 버전 �
     expect(next?.version).toBe(to)
     expect(Boolean(next?.delta)).toBe(allowed)
   }
-  expect(newerPackage('0.10.0', { ...withPatch, tag_name: '0.10.1' })?.delta).toBeUndefined()
+  expect(newerPackage('0.10.0', { ...withPatch, tag_name: '0.11.0' })?.delta).toBeUndefined()
 })
 
 test('GitHub 공개 API만 사용하며 네트워크, 요청 제한, 잘못된 응답을 구분한다', async () => {
@@ -75,26 +78,26 @@ test('실행 중인 CFBundleVersion이 정확히 일치할 때만 공식 패치�
 
 test('잘못된 선택 파일과 건너뛴 버전은 ZIP만 사용하며, 패치가 ZIP을 대신할 수 없다', () => {
   for (const change of [
-    { name: patch.name.replace('0.10.0', '0.9.9') }, { name: patch.name.replace('0.10.1', '0.10.2') },
+    { name: patch.name.replace('0.10.0', '0.9.9') }, { name: patch.name.replace('0.11.0', '0.12.0') },
     { name: patch.name.replace('arm64', 'x64') }, { name: patch.name + '/other' }, { state: 'new' },
     { digest: null }, { digest: 123 }, { digest: 'sha256:' + 'g'.repeat(64) }, { digest: patch.digest + 'a' },
     { size: '123' }, { size: 0 }, { size: -1 }, { size: 1.5 }, { size: pkg.size }, { size: pkg.size + 1 },
   ]) {
     expect(newerPackage('0.10.0', { ...release, assets: [...release.assets, { ...patch, ...change }, null] })).toEqual(pkg)
   }
-  const skipped = { ...patch, name: 'WWG-0.9.8-to-0.10.1-mac-arm64.delta' }
-  expect(newerPackage('0.9.8', { ...release, assets: [...release.assets, skipped] })).toEqual(pkg)
+  const skipped = { ...patch, name: 'WWG-0.9.0-to-0.11.0-mac-arm64.delta' }
+  expect(newerPackage('0.9.0', { ...release, assets: [...release.assets, skipped] })).toEqual(pkg)
   expect(newerPackage('0.10.0', { ...release, assets: [...withPatch.assets, patch] })).toEqual(pkg)
   expect(() => newerPackage('0.10.0', { ...release, assets: [patch] })).toThrow('ZIP')
   expect(() => newerPackage('0.10.0', { ...release, assets: [patch, { ...release.assets[0], digest: null }] })).toThrow('SHA-256')
 })
 
-function fixture() {
+function fixture(channels: ReturnType<typeof updateChannels> = { initial: 'stable', save: vi.fn() }) {
   const native = Object.assign(new EventEmitter(), { setFeedURL: vi.fn<(o: { url: string }) => void>(), checkForUpdates: vi.fn(), getFeedURL: () => '', quitAndInstall: vi.fn() })
   const latest = vi.fn(async (): Promise<typeof pkg | null> => pkg)
   const restart = vi.fn(async (): Promise<string | undefined> => undefined)
   const send = vi.fn()
-  const updates = appUpdates({ native, latest, send, restart })
+  const updates = appUpdates({ native, latest, send, restart, channels })
   return { updates, native, latest, restart, send }
 }
 
@@ -154,7 +157,7 @@ test('피드 한 건에 ZIP과 패치를 함께 보내며 최종 검증 오류 �
   try {
     await updates.check()
     expect(updates.snapshot()).toEqual({
-      phase: 'available', checkedAt: expect.any(Number), version: pkg.version, size: pkg.size,
+      channel: 'stable', phase: 'available', checkedAt: expect.any(Number), version: pkg.version, size: pkg.size,
       delta: { size: patch.size, savingsPercent: 50 },
     })
     await Promise.all([updates.download(), updates.download()])
@@ -209,7 +212,7 @@ test('피드를 설정하는 중 네이티브 오류가 발생하면 다운로�
 
 test('개발 환경은 확인, 설치와 재시작을 모두 건너뛴다', async () => {
   const latest = vi.fn(), restart = vi.fn()
-  const updates = appUpdates({ native: null, latest, restart, send: vi.fn() })
+  const updates = appUpdates({ native: null, latest, restart, send: vi.fn(), channels: { initial: 'stable', save: vi.fn() } })
   await updates.check()
   await updates.download()
   await updates.apply()
@@ -237,4 +240,122 @@ test('재시작 확인 도중 시작된 작업과 초안 저장 실패를 다시
   expect(actions.install).not.toHaveBeenCalled()
   await restartWhenIdle(actions)
   expect(actions.install).toHaveBeenCalledTimes(1)
+})
+
+function preview(version: string) {
+  return { ...release, tag_name: 'v' + version, prerelease: true,
+    assets: [{ ...release.assets[0], name: 'WWG-' + version + '-mac-arm64.zip' }] }
+}
+
+test('테스트 채널은 정규판과 분리해 0.0.9, 0.0.10, 0.0.11을 숫자로 비교한다', async () => {
+  const newest = preview('0.0.11')
+  const invalid = preview('0.0.12')
+  const list = [
+    { ...invalid, draft: true }, { ...invalid, prerelease: false }, preview('0.0.9'),
+    preview('0.0.012'), preview('0.0.12-test.2'), preview('0.2.1'), preview('0.1.0'),
+    release, newest, preview('0.0.10'), null,
+  ]
+  const request = vi.fn(async (input: Parameters<typeof fetch>[0]) => Response.json(
+    String(input).endsWith('/latest') ? release : list))
+  expect(await latestPackage('0.11.0', request)).toBeNull()
+  expect(request).toHaveBeenCalledTimes(1)
+  const found = await latestPackage('0.11.0', request, undefined, 'test')
+  expect(request).toHaveBeenCalledWith('https://api.github.com/repos/bangak684/WWG/releases?per_page=100', expect.anything())
+  expect(found).toEqual({ version: '0.0.11', sha256: digest, size: 1234,
+    url: 'https://github.com/bangak684/WWG/releases/download/v0.0.11/WWG-0.0.11-mac-arm64.zip' })
+  expect(newerPackage('0.0.9', release, [preview('0.0.10')])?.version).toBe('0.0.10')
+  expect(newerPackage('0.0.10', release, list)?.version).toBe('0.0.11')
+  expect(newerPackage('0.0.11', release, list)).toBeNull()
+  expect(newerPackage('0.0.12', release, list)).toBeNull()
+  expect(() => newerPackage('0.0.9', newest)).toThrow()
+  expect(() => newerPackage('0.0.9', release, {})).toThrow('테스트')
+  expect(() => newerPackage('0.0.9', release, [{ ...newest, assets: [] }])).toThrow('ZIP')
+  expect(() => newerPackage('0.0.9', release, [{ ...newest, assets: [...newest.assets, ...newest.assets] }])).toThrow('ZIP')
+})
+
+test('정규판과 테스트판의 공개 시점, 직접 정규 전환, 기존 정규판, 1.0.0 출시를 구분한다', () => {
+  const time = (day: number) => '2026-12-' + day + 'T00:00:00Z'
+  const regular = { ...release, published_at: time(22) }
+  const older = { ...preview('0.0.10'), published_at: time(21) }
+  const newer = { ...preview('0.0.11'), published_at: time(23) }
+  expect(newerPackage('0.0.6', regular)).toEqual(pkg)
+  expect(newerPackage('0.0.10', regular, [older])).toEqual(pkg)
+  expect(newerPackage('0.11.0', regular, [older])).toBeNull()
+  expect(newerPackage('0.11.0', regular, [newer])?.version).toBe('0.0.11')
+  expect(newerPackage('0.0.11', regular, [newer])).toBeNull()
+  expect(newerPackage('0.0.11', regular)).toEqual(pkg)
+  expect(newerPackage('0.0.11', { ...preview('0.0.6'), prerelease: false })).toBeNull()
+  expect(newerPackage('0.0.12', regular, [])).toBeNull()
+  expect(newerPackage('0.10.0', regular, [])).toEqual(pkg)
+  const launched = { ...preview('1.0.0'), prerelease: false }
+  expect(newerPackage('0.0.11', launched, [newer])?.version).toBe('1.0.0')
+  expect(newerPackage('1.0.0', launched, [newer])).toBeNull()
+})
+
+test('테스트판 패치는 macOS 빌드 번호와 연속된 테스트 번호가 일치할 때만 사용한다', async () => {
+  const next = preview('0.0.10')
+  const name = 'WWG-0.0.9-to-0.0.10-mac-arm64.delta'
+  const testRelease = { ...next, assets: [...next.assets, { ...patch, name }] }
+  const request = async (input: Parameters<typeof fetch>[0]) =>
+    Response.json(String(input).endsWith('/latest') ? release : [testRelease])
+  const check = (bundle: string) => latestPackage('0.0.9', request, async () => bundle, 'test')
+  expect((await check('0.0.9'))?.delta).toMatchObject({ from_version: '0.0.9',
+    url: 'https://github.com/bangak684/WWG/releases/download/v0.0.10/' + name })
+  expect((await check('0.0.8'))?.delta).toBeUndefined()
+  expect(newerPackage('0.10.0', release, [testRelease])?.delta).toBeUndefined()
+})
+
+test('채널을 설정 파일에 저장하고 손상된 설정과 잘못된 IPC 입력은 정규 채널을 유지한다', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wwg-updates-'))
+  try {
+    const file = join(dir, 'update-channel.json')
+    expect(updateChannels(file).initial).toBe('stable')
+    writeFileSync(file, '"nightly"')
+    const { updates, latest } = fixture(updateChannels(file))
+    await expect(updates.setChannel('anything')).rejects.toThrow('채널')
+    expect(updates.snapshot().channel).toBe('stable')
+    await updates.setChannel('test')
+    expect(latest).toHaveBeenCalledWith('test')
+    const reloaded = fixture(updateChannels(file))
+    expect(reloaded.updates.snapshot().channel).toBe('test')
+    await reloaded.updates.setChannel('stable')
+    expect(updateChannels(file).initial).toBe('stable')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('채널 전환 시 지난 조회의 성공과 오류, 다운로드 후보를 모두 폐기한다', async () => {
+  for (const fail of [true, false]) {
+    const { updates, latest, native } = fixture()
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    latest.mockImplementationOnce(async () => {
+      await pending
+      if (fail) throw Error('offline')
+      return newerPackage('0.11.0', release, [preview('0.0.10')])
+    }).mockResolvedValueOnce(null)
+    const first = updates.setChannel('test')
+    expect(updates.snapshot()).toMatchObject({ channel: 'test', phase: 'checking' })
+    await updates.setChannel('stable')
+    finish()
+    await first
+    expect(updates.snapshot()).toMatchObject({ channel: 'stable', phase: 'current' })
+    await updates.download()
+    expect(native.checkForUpdates).not.toHaveBeenCalled()
+  }
+})
+
+test('다운로드 중과 재시작 대기 중에는 채널을 잠그고, 저장 실패 시 이전 선택을 유지한다', async () => {
+  const save = vi.fn().mockImplementationOnce(() => { throw Error('저장 실패') })
+  const { updates, native } = fixture({ initial: 'stable', save })
+  try {
+    await updates.check()
+    await expect(updates.setChannel('test')).rejects.toThrow('저장 실패')
+    expect(updates.snapshot()).toMatchObject({ channel: 'stable', phase: 'available' })
+    await updates.download()
+    await expect(updates.setChannel('test')).rejects.toThrow('적용')
+    native.emit('update-downloaded')
+    await expect(updates.setChannel('test')).rejects.toThrow('적용')
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(updates.snapshot()).toMatchObject({ channel: 'stable', phase: 'ready' })
+  } finally { updates.close() }
 })

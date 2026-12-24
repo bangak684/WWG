@@ -18,6 +18,7 @@ function initialLook() {
 const api: WwgApi = {
   appUpdate: call('appUpdate'),
   checkAppUpdate: call('checkAppUpdate'),
+  setUpdateChannel: call('setUpdateChannel'),
   downloadAppUpdate: call('downloadAppUpdate'),
   restartForUpdate: call('restartForUpdate'),
   onAppUpdate: (cb) => {

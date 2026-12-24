@@ -2,7 +2,8 @@ import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { deleteSession, forkSession, getSessionMessages, listSessions, query as sdkQuery, renameSession } from '@anthropic-ai/claude-agent-sdk'
 import { app, autoUpdater, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerSaveBlocker, safeStorage, screen, shell } from 'electron'
-import { appUpdates, latestPackage, restartWhenIdle } from './app-update'
+import { WWG_VERSION } from '../shared/version'
+import { appUpdates, latestPackage, restartWhenIdle, updateChannels } from './app-update'
 import { isSafeExternalUrl } from '../shared/links'
 import { CLAUDE, type WwgEvent } from '../shared/types'
 import { createRuleStore } from './allow-rules'
@@ -345,7 +346,8 @@ async function startApp() {
   }
   const updates = appUpdates({
     native: canUpdate ? autoUpdater : null,
-    latest: () => latestPackage(app.getVersion()),
+    channels: updateChannels(join(app.getPath('userData'), 'update-channel.json')),
+    latest: channel => latestPackage(WWG_VERSION, fetch, undefined, channel),
     send: state => {
       if (win && !win.isDestroyed()) win.webContents.send('wwg:appUpdateChanged', state)
     },
@@ -360,6 +362,7 @@ async function startApp() {
   if (canUpdate) autoUpdater.on('before-quit-for-update', () => { quitting = 'yes' })
   handle('wwg:appUpdate', updates.snapshot)
   handle('wwg:checkAppUpdate', updates.check)
+  handle('wwg:setUpdateChannel', updates.setChannel)
   handle('wwg:downloadAppUpdate', updates.download)
   handle('wwg:restartForUpdate', updates.apply)
   const updateTimer = canUpdate ? setInterval(() => void updates.check(), 4 * 60 * 60_000) : undefined

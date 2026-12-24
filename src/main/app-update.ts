@@ -4,13 +4,14 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
-import type { AppUpdate } from '../shared/app-update'
+import { canSwitchUpdateChannel, isUpdateChannel, type AppUpdate, type UpdateChannel } from '../shared/app-update'
+import { canPatch, compareVersions, updateVersion } from '../shared/update-version'
+import { loadJson, saveJson } from './json-file'
 
 const repository = 'bangak684/WWG'
-const versionPattern = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
 const releaseSchema = z.object({
-  tag_name: z.string(), draft: z.literal(false), prerelease: z.literal(false),
-  assets: z.array(z.unknown()),
+  tag_name: z.string(), draft: z.literal(false), prerelease: z.boolean(),
+  assets: z.array(z.unknown()), published_at: z.string().nullish(),
 })
 const assetSchema = z.object({
   state: z.literal('uploaded'), size: z.number().int().positive(), digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
@@ -28,24 +29,53 @@ function releaseFile(assets: unknown[], tag: string, name: string): Download | u
     url: 'https://github.com/' + repository + '/releases/download/' + tag + '/' + name }
 }
 
-export function newerPackage(current: string, data: unknown): Package | null {
-  const release = releaseSchema.safeParse(data)
-  if (!release.success) throw Error('GitHub 정식 릴리스 정보를 확인할 수 없습니다.')
-  const { tag_name: tag, assets } = release.data
-  const version = tag.replace(/^v/, '')
-  if (!versionPattern.test(version) || !versionPattern.test(current)) throw Error('WWG 버전 형식을 확인해 주세요.')
-  const installed = current.split('.').map(Number)
-  const diff = version.split('.').map((n, i) => Number(n) - installed[i]).find(n => n !== 0)
-  if (!diff || diff < 0) return null
+function parseRelease(data: unknown) {
+  const parsed = releaseSchema.safeParse(data)
+  if (!parsed.success) return
+  const { tag_name: tag, prerelease, assets } = parsed.data
+  const version = updateVersion(tag.replace(/^v/, ''))
+  // GitHub의 공개 구분과 버전 표기가 모두 일치할 때만 대상이 된다.
+  if (!version || prerelease !== version.test || (prerelease && !tag.startsWith('v'))) return
+  return { version, assets, tag, published: Date.parse(parsed.data.published_at ?? '') }
+}
+
+export function newerPackage(current: string, data: unknown, tests?: unknown): Package | null {
+  const installed = updateVersion(current)
+  if (!installed) throw Error('WWG 버전 형식을 확인해 주세요.')
+  const stable = parseRelease(data)
+  if (!stable || stable.version.test) throw Error('GitHub 정규 릴리스 정보를 확인할 수 없습니다.')
+  let chosen = stable
+  if (tests !== undefined) {
+    if (!Array.isArray(tests)) throw Error('GitHub 테스트 릴리스 정보를 확인할 수 없습니다.')
+    let preview: ReturnType<typeof parseRelease>
+    for (const entry of tests) {
+      const candidate = parseRelease(entry)
+      if (candidate?.version.test && (!preview || compareVersions(candidate.version, preview.version) > 0)) {
+        preview = candidate
+      }
+    }
+    // 0.0.11은 0.2.0보다 나중에 배포될 수 있다. 같은 채널 안에서만 번호를 비교한다.
+    // 정규판이 나중에 공개되면 이전 테스트판을 다시 제안하지 않는다.
+    const regularIsNewer = preview && stable.published >= preview.published
+    if (preview && stable.version.major === 0 && !regularIsNewer) {
+      chosen = preview
+    } else if (installed.test && stable.version.major === 0 &&
+      (!preview || compareVersions(installed, preview.version) > 0)) {
+      // 현재 빌드가 공개 목록에 없으면 더 오래된 정규판으로 자동 전환하지 않는다.
+      return null
+    }
+  }
+  if (installed.test === chosen.version.test) {
+    if (compareVersions(chosen.version, installed) <= 0) return null
+  } else if (chosen.version.legacy || installed.major > 0) return null
+  const { tag, assets, version: target } = chosen
+  const version = target.value
   const zip = releaseFile(assets, tag, 'WWG-' + version + '-mac-arm64.zip')
   if (!zip) throw Error('새 버전의 Apple Silicon용 ZIP 또는 SHA-256이 아직 준비되지 않았습니다.')
   const pkg: Package = { version, ...zip }
-  // scripts/mac-release/files.mjs의 deltaName과 같은 단일 버전 증가만 허용한다.
-  const [major, minor, patchNumber] = installed
-  const next = [`${major}.${minor}.${patchNumber + 1}`, `${major}.${minor + 1}.0`, `${major + 1}.0.0`]
-  if (tag === 'v' + version && next.includes(version)) {
+  if (tag === 'v' + version && canPatch(installed, target)) {
     const patch = releaseFile(assets, tag, 'WWG-' + current + '-to-' + version + '-mac-arm64.delta')
-    if (patch && patch.size < zip.size) pkg.delta = { from_version: current, ...patch }
+    if (patch && patch.size < zip.size) pkg.delta = { from_version: installed.value, ...patch }
   }
   return pkg
 }
@@ -59,8 +89,8 @@ async function runningBundleVersion() {
   return stdout
 }
 
-export async function latestPackage(current: string, request = fetch, readVersion = runningBundleVersion) {
-  const response = await request('https://api.github.com/repos/' + repository + '/releases/latest', {
+async function fetchRelease(current: string, request: typeof fetch, path: string) {
+  const response = await request('https://api.github.com/repos/' + repository + '/releases' + path, {
     headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'WWG/' + current },
     redirect: 'error', signal: AbortSignal.timeout(15_000),
   }).catch(() => { throw Error('GitHub에 연결할 수 없습니다. 네트워크를 확인하고 다시 시도하세요.') })
@@ -68,7 +98,16 @@ export async function latestPackage(current: string, request = fetch, readVersio
     if (response.status === 403 || response.status === 429) throw Error('GitHub 요청이 제한되었습니다. 잠시 후 다시 확인하세요.')
     throw Error('GitHub에서 릴리스를 확인하지 못했습니다. (HTTP ' + response.status + ')')
   }
-  const pkg = newerPackage(current, await response.json().catch(() => null))
+  return response.json().catch(() => null)
+}
+
+export async function latestPackage(current: string, request = fetch, readVersion = runningBundleVersion, channel: UpdateChannel = 'stable') {
+  // 정규 채널에는 사전판 목록을 요청하지 않는다. 테스트 채널도 더 새 정규판은 놓치지 않는다.
+  const [stable, tests] = await Promise.all([
+    fetchRelease(current, request, '/latest'),
+    channel === 'test' ? fetchRelease(current, request, '?per_page=100') : undefined,
+  ])
+  const pkg = newerPackage(current, stable, tests)
   if (pkg?.delta && await readVersion().catch(() => undefined) !== pkg.delta.from_version) delete pkg.delta
   return pkg
 }
@@ -93,9 +132,17 @@ async function openFeed(pkg: Package) {
   return { url: 'http://127.0.0.1:' + address.port + path, close() { server.close(); server.closeAllConnections() } }
 }
 
+export function updateChannels(file: string) {
+  return {
+    initial: loadJson(file, isUpdateChannel, 'stable'),
+    save: (channel: UpdateChannel) => saveJson(file, channel),
+  }
+}
+
 type Dependencies = {
+  channels: ReturnType<typeof updateChannels>
   native: Pick<Electron.AutoUpdater, 'on' | 'setFeedURL' | 'checkForUpdates'> | null
-  latest: () => Promise<Package | null>
+  latest: (channel: UpdateChannel) => Promise<Package | null>
   send: (state: AppUpdate) => void
   restart: () => Promise<string | undefined>
 }
@@ -116,12 +163,14 @@ export async function restartWhenIdle(actions: {
   actions.install()
 }
 
-export function appUpdates({ native, latest, send, restart }: Dependencies) {
-  let state: AppUpdate = { phase: native ? 'idle' : 'disabled' }
+export function appUpdates({ native, latest, send, restart, channels }: Dependencies) {
+  let channel = channels.initial
+  let checkId = 0
+  let state: AppUpdate = { channel, phase: native ? 'idle' : 'disabled' }
   let candidate: Package | null = null
   let feed: Awaited<ReturnType<typeof openFeed>> | undefined
   let feedId = 0
-  const publish = (next: AppUpdate) => { state = next; send(next) }
+  const publish = (next: Omit<AppUpdate, 'channel'>) => { state = { ...next, channel }; send(state) }
   const close = () => { feedId++; feed?.close(); feed = undefined }
   const failed = (error?: unknown) => {
     close()
@@ -144,18 +193,33 @@ export function appUpdates({ native, latest, send, restart }: Dependencies) {
   })
   async function check() {
     if (!native || !['idle', 'current', 'available', 'error'].includes(state.phase)) return
-    publish({ phase: 'checking', checkedAt: state.checkedAt })
+    const id = ++checkId
     candidate = null
+    publish({ phase: 'checking', checkedAt: state.checkedAt })
     try {
-      candidate = await latest()
+      const next = await latest(channel)
+      if (id !== checkId) return
+      candidate = next
       if (!candidate) { publish({ phase: 'current', checkedAt: Date.now() }); return }
       const { version, size, delta } = candidate
-      const available: AppUpdate = { phase: 'available', version, size, checkedAt: Date.now() }
+      const available: Omit<AppUpdate, 'channel'> = { phase: 'available', version, size, checkedAt: Date.now() }
       if (delta) available.delta = { size: delta.size, savingsPercent: (size - delta.size) / size * 100 }
       publish(available)
     } catch (error) {
+      if (id !== checkId) return
       publish({ phase: 'error', checkedAt: state.checkedAt, issue: error instanceof Error ? error.message : '업데이트 확인에 실패했습니다.' })
     }
+  }
+  async function setChannel(value: unknown) {
+    if (!isUpdateChannel(value)) throw Error('잘못된 업데이트 채널입니다.')
+    if (value === channel) return
+    if (!native || !canSwitchUpdateChannel(state.phase)) throw Error('업데이트를 적용한 후에 채널을 변경할 수 있습니다.')
+    // 저장 실패 시 기존 채널과 후보를 유지한다. 이전 조회 결과는 새 채널을 덮어쓸 수 없다.
+    channels.save(value)
+    channel = value
+    candidate = null
+    publish({ phase: 'idle' })
+    await check()
   }
   async function download() {
     if (!native || state.phase !== 'available' || !candidate) return
@@ -179,5 +243,5 @@ export function appUpdates({ native, latest, send, restart }: Dependencies) {
       if (issue !== undefined) publish({ ...state, phase: 'ready', issue })
     } catch (error) { failed(error) }
   }
-  return { snapshot: () => state, check, download, apply, close }
+  return { snapshot: () => state, check, setChannel, download, apply, close() { checkId++; close() } }
 }

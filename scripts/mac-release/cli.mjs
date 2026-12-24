@@ -1,12 +1,14 @@
+import { compareVersions } from '../../src/shared/update-version.ts'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import signing from '../sign-local.cjs'
 import { buildZip } from './bundles.mjs'
-import { current, deltaName, temporary, version } from './files.mjs'
+import { current, deltaName, parsedVersion, temporary } from './files.mjs'
 import { remote } from './github.mjs'
 import { prepare } from './prepare.mjs'
 
-const usage = `npm run release:zip
+const usage = `출시 전 정규 0.N.0 · 테스트 0.0.N · 정식 출시 1.0.0
+npm run release:zip
 npm run release:delta -- --from X.Y.Z [--to X.Y.Z] [--sparkle Sparkle-2.9.5.tar.xz]
 npm run release:verify -- [--to X.Y.Z] [--from X.Y.Z] [--sparkle Sparkle-2.9.5.tar.xz]
 npm run release:publish -- --from X.Y.Z --confirm v새버전 [--full-only | --sparkle 파일]
@@ -23,15 +25,22 @@ export function options([action, ...args], appVersion = current) {
     ...(github && { confirm: string, 'full-only': { type: 'boolean' } }),
   } })
   const { from, confirm, sparkle, 'full-only': fullOnly } = values
-  const to = version(values.to ?? appVersion)
+  const target = parsedVersion(values.to ?? appVersion)
+  const to = target.value
+  if ((action === 'zip' || action === 'publish') && target.legacy) throw Error('0.0.1~0.0.6은 기존 배포본 전용입니다.')
   if (github && fullOnly) {
-    // A full release may skip local-only versions. Never publish a downgrade.
-    const previous = version(from).split('.').map(Number)
-    const change = to.split('.').map((n, i) => Number(n) - previous[i]).find(n => n !== 0)
-    if (!change || change < 0) throw Error('새 릴리스는 이전 공개 버전보다 높아야 합니다.')
+    const source = parsedVersion(from)
+    if (source.major === 0 && target.major > 0 && to !== '1.0.0') throw Error('첫 정식 출시 버전은 1.0.0입니다.')
+    if (target.test === source.test && compareVersions(target, source) <= 0) throw Error('같은 채널의 이전 버전보다 높아야 합니다.')
   } else if (github || action === 'delta' || from !== undefined) deltaName(from, to)
   if (sparkle !== undefined && (!from || fullOnly || !sparkle)) throw Error('패치에 사용할 Sparkle 공식 압축 파일을 지정하세요.')
   if (github) {
+    if (action === 'cleanup' && target.test !== parsedVersion(from).test) {
+      throw Error('다른 채널의 릴리스를 삭제할 수 없습니다.')
+    }
+    if (action === 'publish' && !target.test && parsedVersion(from).test) {
+      throw Error('정규판 게시 시 --from에는 직전 정규판을 지정하세요.')
+    }
     const tag = 'v' + (action === 'publish' ? to : from)
     if (confirm !== tag) throw Error('원격 변경에는 --confirm ' + tag + ' 입력이 필요합니다.')
     if (/^0\.0\.[0-4]$/.test(from) && !fullOnly) throw Error('0.0.4 이전 공개판과 0.0.4는 전체 ZIP만 사용합니다. --full-only를 지정하세요.')
@@ -60,7 +69,8 @@ function main(args) {
     report(artifacts.files)
     if (config.action === 'publish' || config.action === 'cleanup') {
       remote(config, artifacts)
-      console.log(config.action === 'publish' ? '최신 정식 릴리스 게시 및 검증 완료' : '이전 릴리스 정리 완료 · 태그 유지')
+      const kind = parsedVersion(config.to).test ? '테스트' : '정규'
+      console.log(config.action === 'publish' ? kind + ' 릴리스 게시 및 검증 완료' : '이전 릴리스 정리 완료 · 태그 유지')
     }
   })
 }
