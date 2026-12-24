@@ -17,7 +17,7 @@ export type PermissionModeChoice = 'default' | 'acceptEdits' | 'plan' | 'auto' |
 
 export type Entry =
   | { kind: 'user'; id: string; text: string; images?: number; previews?: string[] } // images: 함께 보낸 이미지 장수
-  | { kind: 'assistant'; id: string; text: string; picture?: string; decisionId?: string }
+  | { kind: 'assistant'; id: string; text: string; picture?: string; pictureFallbacks?: string[]; decisionId?: string }
   | { kind: 'tool'; id: string; name: string; input: unknown; result?: string; isError?: boolean; decisionId?: string }
   | { kind: 'error'; id: string; text: string }
   | { kind: 'note'; id: string; text: string } // 대화 사이에 남기는 알림 한 줄(자동 압축)

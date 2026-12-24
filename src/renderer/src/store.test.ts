@@ -55,6 +55,22 @@ test('선택 창과 정보는 지원할 때만 같은 추론 강도와 기본 �
   }
 })
 
+test.each([
+  ['deepseek', 'DeepSeek V4.1 Flash Abliterated', ['off', 'low', 'high', 'max']],
+  ['opencode', 'Qwen4 35B A3B Abliterated', ['none', 'high', 'max', 'default']],
+] as const)('%s의 Abliterated 모델에서 입력창에 추론 강도와 끄기 항목을 표시한다', (agent, model, levels) => {
+  const effortChoices = levels.map(value => ({ value, displayName: value }))
+  const html = renderToStaticMarkup(createElement(Chat, {
+    view: view({ agent, model, effort: 'high', effortChoices }), cli: agent, model, title: '대화', notice: null,
+    picker: { clis: [], settings: { hidden: {} }, models: [], onPick: async () => {} },
+    opening: {}, findAt: 0, list: true, rail: true, onCloseFind: vi.fn(), onToggleList: vi.fn(), onToggleRail: vi.fn(), onRewind: vi.fn(), onFork: vi.fn(),
+  }))
+  expect(html).toContain('aria-label="추론 강도"')
+  expect(html).toContain(`<option value="${levels[0]}">끄기</option>`)
+  expect(html).toContain('<option value="high" selected="">높음</option>')
+  expect(html).toContain('<option value="max">최대</option>')
+})
+
 test('새 세션으로 초안 글을 옮기고 실행 중과 응답 대기 중에는 입력창 선택 단추를 잠근다', () => {
   const render = (key: string, state: SessionView['state'] = 'idle') => renderToStaticMarkup(createElement(Chat, {
     view: view({ key, state, agent: 'codex' }), cli: 'Codex', model: '기본 모델', title: '대화', notice: null,

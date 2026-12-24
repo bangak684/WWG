@@ -2050,7 +2050,9 @@ export class SessionManager {
               const history = s.restored?.history
               if (history?.length) {
                 this.apply(s, history.map(entry => ({ op: 'add', entry })))
-                this.note(s, s.restored?.clipped ? 'WWG에서 최근 대화의 텍스트만 복원했습니다.' : 'WWG에서 대화 텍스트를 복원했습니다.')
+                const hasPictures = history.some(e => 'picture' in e && e.picture)
+                this.note(s, hasPictures ? 'WWG에서 대화와 프로젝트 이미지 경로를 복원했습니다. 현재 파일을 표시합니다.' :
+                  s.restored?.clipped ? 'WWG에서 최근 대화의 텍스트만 복원했습니다.' : 'WWG에서 대화 텍스트를 복원했습니다.')
               } else this.note(s, '지난 세션을 이어갑니다. 이 CLI는 이전 대화 내용을 화면에 다시 보내지 않습니다.')
             }
             if (s.restored) {

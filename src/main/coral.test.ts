@@ -44,6 +44,37 @@ test('OMP 연결을 키 없이 저장하고 두 CLI에만 로컬 주소를 전�
     expect(existsSync(file)).toBe(false)
   } finally { bridge.close() }
 })
+test('Abliterated 모델별 추론 강도를 DSH와 OpenCode에 전달하고 재시작 때도 복원한다', async () => {
+  const { bridge, request } = fixture()
+  const flash = 'deepseek-v4.1-flash-abliterated-value'
+  const qwen = 'qwen4-35b-a3b-abliterated-value'
+  const other = 'qwen4-35b-a3b-value'
+  const flashLevels = { off: 'none', low: 'low', high: 'high', max: 'max' }
+  const qwenLevels = { off: 'none', high: 'high', max: 'max' }
+  request.mockResolvedValueOnce(Response.json({ data: [model, flash, qwen, other].map(id => ({ id })) }))
+  const check = () => {
+    const dsh = bridge.launch({ id: 'deepseek', name: 'DSH', command: 'dsh', args: ['acp'] }, {})
+    const patch = JSON.parse(readFileSync(dsh.args[2], 'utf8'))
+    const models = patch[0].config.providers['wwg-coralbricks'].models
+    const oc = bridge.launch({ id: 'opencode', name: 'OC', command: 'opencode', args: ['acp'] }, {})
+    const config = JSON.parse(oc.env.OPENCODE_CONFIG_CONTENT!).providers['wwg-coralbricks'].models
+    for (const [id, levels] of [[model, flashLevels], [flash, flashLevels], [qwen, qwenLevels]] as const) {
+      expect(models.find((m: { id: string }) => m.id === id).reasoningEfforts).toEqual(levels)
+      expect(config[id].capabilities.reasoning).toEqual({ supported: true, effort: Object.values(levels) })
+    }
+    expect(models.find((m: { id: string }) => m.id === other)).not.toHaveProperty('reasoningEfforts')
+    expect(config[other].capabilities).not.toHaveProperty('reasoning')
+  }
+  try {
+    await bridge.connect({ source: 'omp' })
+    check()
+    bridge.close()
+    await bridge.restore()
+    check()
+    expect(request).toHaveBeenCalledOnce()
+  } finally { bridge.close() }
+})
+
 test('구독 요청은 한 번에 하나, 올바른 인증과 허용된 모델만 전달한다',async()=>{
   const {bridge,request,peak}=fixture()
   try {

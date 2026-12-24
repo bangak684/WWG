@@ -75,3 +75,25 @@ test('Claude 팀 복원은 일반 질문과 다른 팀의 기록을 건드리지
   expect(marks().map(m => m.id)).toEqual(['u2','u3'])
   expect(book.undo).toBeUndefined()
 })
+
+test('DeepSeek 재연결용 기록은 로컬 그림의 위치만 유지하고 외부 주소·바이너리·다른 폴더를 버린다', () => {
+  const book: Book = { points: [] }
+  const view = { ...users('그림 보여 줘'), agent: 'deepseek', dir: '/project' }
+  for (const [index, picture] of [
+    'attachment:old', 'data:image/png;base64,AAAA', 'https://host/card.png?key=private',
+    '../outside.jpg', '/another/foo.png', '../%2E%2E/secret.png', 'file:///project/cover.webp',
+    'docs/../images/first.png?v=1', 'gallery/%ED%95%9C%20%EA%B8%80.jpg',
+  ].entries()) view.entries.push({ kind:'assistant', text:'', id:'image'+index, picture })
+  view.entries.push({ kind:'assistant', id:'kept', text:'', picture:'attachment:temp', pictureFallbacks:['/project/image.jpg'] },
+    { kind:'assistant', id:'many', text:'', picture:'a.png', pictureFallbacks:['out/a.png', '../private.png'] },
+    { kind:'assistant', id:'answer', text:'여기 있습니다.' })
+  remember(book, view, true)
+  expect(book.history).toMatchObject([
+    { id:'u0' }, { picture:'cover.webp' }, { picture:'images/first.png' }, { picture:'gallery/%ED%95%9C%20%EA%B8%80.jpg' },
+    { picture:'image.jpg' }, { picture:'a.png', pictureFallbacks:['out/a.png'] }, { id:'answer' },
+  ])
+  const stored = JSON.stringify(book.history)
+  for (const secret of ['private', 'attachment:', 'base64', 'https:', 'outside', '/project', 'secret']) expect(stored).not.toContain(secret)
+  remember(book, { ...view, agent:'other' }, true)
+  expect(book.history?.map(line => line.id)).toEqual(['u0', 'answer'])
+})

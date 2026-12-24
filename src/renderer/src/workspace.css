@@ -447,13 +447,16 @@
   color: var(--accent);
 }
 .update-shortcut span { margin-left: auto; font: 500 11px var(--mono); }
-.app-update { display: grid; gap: 16px; color: var(--muted); font-size: var(--text-s); }
+.app-update { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; color: var(--muted); font-size: var(--text-s); word-break: keep-all; overflow-wrap: anywhere; }
 .app-update header, .update-actions, .update-actions a { display: flex; align-items: center; gap: 10px; }
 .app-update header { padding-bottom: 18px; border-bottom: 1px solid var(--line); }
 .app-update strong { font-size: 14px; color: var(--ink); font-weight: 600; }
 .app-update header strong { font-size: 16px; }
-.app-update [role='status'] div { margin-top: 4px; }
+.app-update [role='status'] > div { margin-top: 4px; }
 .app-update p { margin: 0; line-height: 1.65; }
+.update-sizes { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 12px 0 0; }
+.update-sizes dd { margin: 2px 0 0; font-size: 14px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.update-sizes + p { margin-top: 8px; color: var(--ink-soft); }
 .update-actions { flex-wrap: wrap; gap: 8px; }
 .update-actions a { margin-left: auto; gap: 3px; text-decoration: none; color: var(--accent); }
 .update-actions a:hover { text-decoration: underline; }

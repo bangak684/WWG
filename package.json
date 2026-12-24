@@ -1,7 +1,7 @@
 {
   "name": "wwg",
   "productName": "WWG",
-  "version": "0.0.4",
+  "version": "0.0.6",
   "private": true,
   "author": "bangak684",
   "homepage": "https://github.com/bangak684/WWG",
@@ -22,7 +22,13 @@
     "test:installed": "node scripts/installed/run.mjs",
     "test:teams": "node --expose-gc scripts/team-soak.mjs",
     "test:soak": "node --expose-gc scripts/soak.mjs",
-    "package": "npm run build && electron-builder --mac --arm64 --publish never"
+    "package": "npm run build && electron-builder --mac --arm64 --publish never",
+    "release:zip": "node scripts/mac-release/cli.mjs zip",
+    "release:delta": "node scripts/mac-release/cli.mjs delta",
+    "release:verify": "node scripts/mac-release/cli.mjs verify",
+    "release:publish": "node scripts/mac-release/cli.mjs publish",
+    "release:cleanup": "node scripts/mac-release/cli.mjs cleanup",
+    "test:release": "node --test scripts/mac-release/checks.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.346",

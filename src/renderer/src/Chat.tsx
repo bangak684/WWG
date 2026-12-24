@@ -186,7 +186,7 @@ const EntryView = memo(function EntryView({ entry, rewinds, tools, speaker }: { 
       )
     }
     case 'assistant':
-      if (entry.picture) return <div data-entry={entry.id}><Picture src={entry.picture} /></div>
+      if (entry.picture) return <div data-entry={entry.id}><Picture src={entry.picture} fallbacks={entry.pictureFallbacks} /></div>
       if (entry.decisionId) return <div data-entry={entry.id} className="answer"><TeamReply id={entry.decisionId} fallback={entry.text} /></div>
       return (
         <div data-entry={entry.id} className="answer">

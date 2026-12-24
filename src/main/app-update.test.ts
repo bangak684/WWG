@@ -9,6 +9,15 @@ const release = {
     browser_download_url: 'https://example.invalid/wrong.zip' }],
 }
 const pkg = newerPackage('0.9.8', release)!
+const patch = {
+  name: 'WWG-0.10.0-to-0.10.1-mac-arm64.delta', state: 'uploaded', size: 617,
+  digest: 'sha256:' + 'b'.repeat(64), browser_download_url: 'https://example.invalid/wrong.delta',
+}
+const withPatch = { ...release, assets: [...release.assets, patch] }
+const delta = {
+  from_version: '0.10.0', size: patch.size, sha256: 'b'.repeat(64),
+  url: 'https://github.com/bangak684/WWG/releases/download/v0.10.1/' + patch.name,
+}
 
 test('숫자 단위로 비교하고 공식 저장소의 정확한 파일만 내려받는다', () => {
   expect(pkg).toEqual({
@@ -27,9 +36,22 @@ test('미리 보기, 비정상 버전, 서명 검증에 필요한 정보가 빠�
     expect(() => newerPackage('0.0.1', { ...release, ...patch })).toThrow()
   }
   for (const patch of [{ state: 'new' }, { name: 'WWG-0.10.1-mac-x64.zip' },
-    { digest: null }, { digest: 'sha256:abcdef' }, { size: 0 }, { size: -1 }]) {
+    { digest: null }, { digest: 'sha256:abcdef' }, { size: 0 }, { size: -1 }, { size: Number.MAX_SAFE_INTEGER + 1 }]) {
     expect(() => newerPackage('0.0.1', { ...release, assets: [{ ...release.assets[0], ...patch }] })).toThrow()
   }
+})
+
+test('배포 도구와 같은 다음 버전만 허용하고 같은 부 버전 안에서도 번호를 건너뛰지 않는다', () => {
+  for (const [to, allowed] of [['0.10.2', false], ['0.11.0', true], ['0.12.0', false], ['1.0.0', true], ['1.0.1', false]] as const) {
+    const assets = [
+      { ...release.assets[0], name: 'WWG-' + to + '-mac-arm64.zip' },
+      { ...patch, name: 'WWG-0.10.0-to-' + to + '-mac-arm64.delta' },
+    ]
+    const next = newerPackage('0.10.0', { ...release, tag_name: 'v' + to, assets })
+    expect(next?.version).toBe(to)
+    expect(Boolean(next?.delta)).toBe(allowed)
+  }
+  expect(newerPackage('0.10.0', { ...withPatch, tag_name: '0.10.1' })?.delta).toBeUndefined()
 })
 
 test('GitHub 공개 API만 사용하며 네트워크, 요청 제한, 잘못된 응답을 구분한다', async () => {
@@ -40,6 +62,31 @@ test('GitHub 공개 API만 사용하며 네트워크, 요청 제한, 잘못된 �
   await expect(latestPackage('0.0.1', async () => new Response(null, { status: 429 }))).rejects.toThrow('제한')
   await expect(latestPackage('0.0.1', async () => new Response('html'))).rejects.toThrow('릴리스')
   await expect(latestPackage('0.0.1', async () => { throw Error('offline') })).rejects.toThrow('네트워크')
+})
+
+test('실행 중인 CFBundleVersion이 정확히 일치할 때만 공식 패치를 제공한다', async () => {
+  const request = async () => Response.json(withPatch)
+  const latest = (readVersion: () => Promise<string>) => latestPackage('0.10.0', request, readVersion)
+  expect(await latest(async () => '0.10.0')).toEqual({ ...pkg, delta })
+  expect(await latest(async () => '0.10.0.1')).toEqual(pkg)
+  expect(await latest(async () => '0.10.0 ')).toEqual(pkg)
+  expect(await latest(async () => { throw Error('Info.plist') })).toEqual(pkg)
+})
+
+test('잘못된 선택 파일과 건너뛴 버전은 ZIP만 사용하며, 패치가 ZIP을 대신할 수 없다', () => {
+  for (const change of [
+    { name: patch.name.replace('0.10.0', '0.9.9') }, { name: patch.name.replace('0.10.1', '0.10.2') },
+    { name: patch.name.replace('arm64', 'x64') }, { name: patch.name + '/other' }, { state: 'new' },
+    { digest: null }, { digest: 123 }, { digest: 'sha256:' + 'g'.repeat(64) }, { digest: patch.digest + 'a' },
+    { size: '123' }, { size: 0 }, { size: -1 }, { size: 1.5 }, { size: pkg.size }, { size: pkg.size + 1 },
+  ]) {
+    expect(newerPackage('0.10.0', { ...release, assets: [...release.assets, { ...patch, ...change }, null] })).toEqual(pkg)
+  }
+  const skipped = { ...patch, name: 'WWG-0.9.8-to-0.10.1-mac-arm64.delta' }
+  expect(newerPackage('0.9.8', { ...release, assets: [...release.assets, skipped] })).toEqual(pkg)
+  expect(newerPackage('0.10.0', { ...release, assets: [...withPatch.assets, patch] })).toEqual(pkg)
+  expect(() => newerPackage('0.10.0', { ...release, assets: [patch] })).toThrow('ZIP')
+  expect(() => newerPackage('0.10.0', { ...release, assets: [patch, { ...release.assets[0], digest: null }] })).toThrow('SHA-256')
 })
 
 function fixture() {
@@ -99,6 +146,65 @@ test('다운로드 검증 실패와 확인 오류에서 재시도할 수 있다'
   expect(updates.snapshot().phase).toBe('current')
   await updates.download()
   expect(native.checkForUpdates).toHaveBeenCalledTimes(1)
+})
+
+test('피드 한 건에 ZIP과 패치를 함께 보내며 최종 검증 오류 뒤에는 자동 재시도하지 않는다', async () => {
+  const { updates, native, latest, restart } = fixture()
+  latest.mockResolvedValueOnce(newerPackage('0.10.0', withPatch))
+  try {
+    await updates.check()
+    expect(updates.snapshot()).toEqual({
+      phase: 'available', checkedAt: expect.any(Number), version: pkg.version, size: pkg.size,
+      delta: { size: patch.size, savingsPercent: 50 },
+    })
+    await Promise.all([updates.download(), updates.download()])
+    const { url } = native.setFeedURL.mock.calls[0][0]
+    expect(await (await fetch(url)).json()).toEqual({ url: pkg.url, name: pkg.version, size: pkg.size, sha256: digest, delta })
+    native.emit('error', Error('The downloaded file is 10 bytes, expected 1234.'))
+    native.emit('update-not-available')
+    native.emit('update-downloaded')
+    await updates.download()
+    await updates.apply()
+    expect(updates.snapshot()).toMatchObject({ phase: 'error', issue: expect.stringContaining('SHA-256') })
+    expect(updates.snapshot().delta).toBeUndefined()
+    await expect(fetch(url)).rejects.toThrow()
+    expect(native.checkForUpdates).toHaveBeenCalledTimes(1)
+    expect(restart).not.toHaveBeenCalled()
+    await updates.check()
+    expect(updates.snapshot()).not.toHaveProperty('delta')
+  } finally { updates.close() }
+})
+
+test('네이티브 완료 알림은 어떤 파일을 받았는지 확정하지 않는다', async () => {
+  const { updates, native, latest } = fixture()
+  latest.mockResolvedValueOnce(newerPackage('0.10.0', withPatch))
+  try {
+    await updates.check()
+    await updates.download()
+    expect(updates.snapshot().delta?.size).toBe(patch.size)
+    native.emit('update-downloaded')
+    expect(updates.snapshot().phase).toBe('ready')
+    expect(updates.snapshot().delta).toBeUndefined()
+    expect(native.checkForUpdates).toHaveBeenCalledTimes(1)
+  } finally { updates.close() }
+})
+
+test('피드가 열리기 전에 종료하면 뒤늦게 네이티브 다운로드를 시작하지 않는다', async () => {
+  const { updates, native } = fixture()
+  await updates.check()
+  const pending = updates.download()
+  updates.close()
+  await pending
+  try { expect(native.setFeedURL).not.toHaveBeenCalled() } finally { updates.close() }
+})
+
+test('피드를 설정하는 중 네이티브 오류가 발생하면 다운로드를 시작하지 않는다', async () => {
+  const { updates, native } = fixture()
+  native.setFeedURL.mockImplementationOnce(() => { native.emit('error', Error('code signature')) })
+  await updates.check()
+  await updates.download()
+  expect(updates.snapshot()).toMatchObject({ phase: 'error', issue: expect.stringContaining('서명') })
+  expect(native.checkForUpdates).not.toHaveBeenCalled()
 })
 
 test('개발 환경은 확인, 설치와 재시작을 모두 건너뛴다', async () => {

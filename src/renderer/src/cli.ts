@@ -39,7 +39,7 @@ export async function switchCli(view: CliSession, cli: CliChoice, model?: string
   }
 }
 
-const efforts = new Map(Object.entries({ off: '끄기', low: '낮음', medium: '보통', high: '높음', xhigh: '매우 높음', max: '최대' }))
+const efforts = new Map(Object.entries({ off: '끄기', none: '끄기', low: '낮음', medium: '보통', high: '높음', xhigh: '매우 높음', max: '최대' }))
 export const effortName = (choice: EffortChoice) => efforts.get(choice.value) ?? choice.displayName
 
 export function cliModelLabel(label: string, model: string | null, models: ModelChoice[], view?: Pick<SessionView, 'effort' | 'effortChoices'>) {

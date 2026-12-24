@@ -1,4 +1,8 @@
 import { createHash } from 'node:crypto'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { isLocalLink } from '../shared/links'
+import { isPicturePath } from '../shared/pictures'
 import { redactCredentials } from './redact'
 import { RecordFiles } from './record-files'
 import type { Entry, SessionView } from '../shared/types'
@@ -12,7 +16,7 @@ type Identity = { id: string; text: string; chain: string }
 export type Point = Identity & { data?: Checkpoint; reason?: string; team?: boolean }
 export type Book = {
   branch?: Branch
-  history?: Line[]
+  history?: (Line | Extract<Entry, { kind: 'assistant' }>)[]
   clipped?: boolean
   points: Point[]
   undo?: { target: string; data: Checkpoint }
@@ -67,12 +71,49 @@ export function linked(view: SessionView, book: Book) {
   return { marks, match }
 }
 
+// dsh의 session/resume은 도구 결과를 다시 보내지 않는다. 같은 프로젝트에서만 다시 읽을
+// 로컬 참조를 원래 순서에 남긴다. 다른 대화에 전달하는 분기 본문에는 포함하지 않는다.
+function projectPictures(view: SessionView, lines: Line[]): NonNullable<Book['history']> {
+  const saved = new Map(lines.map(line => [line.id, line]))
+  const history: NonNullable<Book['history']> = []
+  let budget = 32 * 1024
+  for (let i = view.entries.length - 1; i >= 0; --i) {
+    const entry = view.entries[i]
+    const line = saved.get(entry.id)
+    if (line) {
+      history.push(line)
+      if (line === lines[0]) break
+      continue
+    }
+    if (!budget || entry.kind !== 'assistant' || !entry.picture || entry.id.startsWith('branch-')) continue
+    const files = new Set<string>()
+    for (const ref of [entry.picture, ...(entry.pictureFallbacks ?? [])]) {
+      if (!isLocalLink(ref) || ref.startsWith('~/') || !isPicturePath(ref) || redactCredentials(ref) !== ref) continue
+      try {
+        const path = /^file:\/\/\//i.test(ref) ? fileURLToPath(ref) : decodeURIComponent(ref.split(/[?#]/, 1)[0])
+        const file = relative(view.dir, resolve(view.dir, path))
+        if (!isPicturePath(file) || isAbsolute(file) || file.startsWith('..' + sep) || !isLocalLink(file)) continue
+        // 다시 열 때 URL 디코딩을 한 번 거치므로 경로 구분자만 원문으로 둔다.
+        const encoded = file.split(sep).map(encodeURIComponent).join('/')
+        if (encoded.length > 4096 || encoded.length > budget || files.has(encoded)) continue
+        budget -= encoded.length
+        files.add(encoded)
+      } catch { /* 잘못된 파일 주소는 저장하지 않는다. */ }
+    }
+    const [picture, ...pictureFallbacks] = files
+    if (picture) history.push({ kind: 'assistant', id: entry.id, text: '', picture,
+      ...(pictureFallbacks.length && { pictureFallbacks }) })
+  }
+  return history.reverse()
+}
+
 export function remember(book: Book, view: SessionView, fallback: boolean, branch?: Branch, point?: Point) {
   if (branch) book.branch = { ...branch, origin: { ...branch.origin, title: redactCredentials(branch.origin.title) },
     prefix: branch.prefix.map(line => ({ ...line, text: redactCredentials(line.text) })) }
   if (fallback) {
     const history = textHistory(view.entries.filter(e => !e.id.startsWith('branch-')))
-    book.history = history.lines.map(line => ({ ...line, text: redactCredentials(line.text) }))
+    const lines = history.lines.map(line => ({ ...line, text: redactCredentials(line.text) }))
+    book.history = view.agent === 'deepseek' ? projectPictures(view, lines) : lines
     book.clipped ||= history.clipped
   } else {
     delete book.history

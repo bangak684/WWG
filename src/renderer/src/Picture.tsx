@@ -5,7 +5,7 @@ import { imageMessage } from '../../shared/image-import'
 import type { PreviewReply } from '../../shared/pictures'
 import { startPictureDrag, endPictureDrag, type ResultRef } from './imageDrop'
 import { Glyph } from './Mark'
-import { pictureSource, type Source } from './pictureSource'
+import { localPreview, pictureSource, type Source } from './pictureSource'
 import { useBackdropClose } from './useBackdropClose'
 
 export const PictureSession = createContext('')
@@ -66,7 +66,7 @@ function Viewer({ src, label, size, close }: { src: string; label: string; size:
     </dialog>, document.body)
 }
 
-function Preview({ source, session, alt, result }: { source: Source; session: string; alt?: string; result?: ResultRef }) {
+function Preview({ source, session, alt, result, fallbacks }: { source: Source; session: string; alt?: string; result?: ResultRef; fallbacks?: string[] }) {
   const box = useRef<HTMLSpanElement>(null)
   const [response, setResponse] = useState<PreviewReply | null>(null)
   const [size, setSize] = useState<Size | null>(null)
@@ -79,6 +79,7 @@ function Preview({ source, session, alt, result }: { source: Source; session: st
   const remote = source.type === 'remote'
   const label = alt || (remote ? '이미지' : source.name)
   const ref = source.ref
+  const resolved = useRef(ref)
 
   useEffect(() => {
     if (source.type !== 'local' || !session || attempt > 0) return
@@ -100,20 +101,26 @@ function Preview({ source, session, alt, result }: { source: Source; session: st
     if (!visible) { setResponse(null); setSize(null); return }
     let cancelled = false
     const load = async () => {
-      const mode = attempt > 0 ? true : 'thumbnail'
-      const reply = await window.wwg.picture(session, ref, mode).catch(() => ({ problem: 'missing' as const }))
-      if (!cancelled) setResponse(reply)
+      const read = (path: string, mode: true | 'thumbnail') =>
+        window.wwg.picture(session, path, mode).catch(() => ({ problem: 'missing' as const }))
+      const loaded = attempt > 0
+        ? { ref: resolved.current, reply: await read(resolved.current, true) }
+        : await localPreview(ref, fallbacks, path => read(path, 'thumbnail'), () => cancelled)
+      if (!cancelled) {
+        resolved.current = loaded.ref
+        setResponse(loaded.reply)
+      }
     }
     // 빠르게 지나간 기록은 디스크에서 읽기 전에 취소한다.
     const timer = setTimeout(() => void load(), attempt ? 0 : 40)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [ref, source.type, session, attempt, visible])
+  }, [ref, source.type, session, attempt, visible, fallbacks])
 
   const src = source.type === 'inline' && !response ? ref : response && 'data' in response ? response.data : null
   const problem = response && 'problem' in response ? response.problem : null
   const fullSize = response && 'data' in response ? response.originalSize : undefined
   const original = fullSize ? async () => {
-    const reply = await window.wwg.picture(session, ref)
+    const reply = await window.wwg.picture(session, resolved.current)
     if ('problem' in reply) throw new Error(messages[reply.problem])
     return reply.data
   } : undefined
@@ -161,7 +168,7 @@ function Preview({ source, session, alt, result }: { source: Source; session: st
       {viewer && size && <Viewer src={viewer} label={label} size={size} close={() => setViewer('')} />}
     </> : <span className="picture-info">
       <Glyph name="photo" />
-      {remote ? <a href={ref} target="_blank" rel="noreferrer">{label}</a> : <strong title={ref}>{label}</strong>}
+      {remote ? <a href={ref} target="_blank" rel="noreferrer">{label}</a> : <strong title={resolved.current}>{label}</strong>}
       <span role={error ? 'alert' : 'status'}>{error || (problem ? messages[problem] : remote ? opening ? '이미지 다운로드 중…' : source.host : '이미지 불러오는 중…')}</span>
       {(remote || problem === 'outside' || problem === 'missing') &&
         <button type="button" className="button" disabled={opening} onClick={() => void retry()}>{error || (problem && problem !== 'outside') ? '다시 시도' : '이미지 보기'}</button>}
@@ -170,9 +177,9 @@ function Preview({ source, session, alt, result }: { source: Source; session: st
   </span>
 }
 
-export function Picture({ src, alt, result }: { src: string; alt?: string; result?: ResultRef }) {
+export function Picture({ src, alt, result, fallbacks }: { src: string; alt?: string; result?: ResultRef; fallbacks?: string[] }) {
   const session = useContext(PictureSession)
   const source = pictureSource(src)
   if (!source) return <span className="picture-info">{alt || '이미지'} · {messages.format}</span>
-  return <Preview key={source.type === 'inline' ? 'inline' : session + source.ref} session={session} source={source} alt={alt} result={result} />
+  return <Preview key={source.type === 'inline' ? 'inline' : session + source.ref} session={session} source={source} alt={alt} result={result} fallbacks={fallbacks} />
 }

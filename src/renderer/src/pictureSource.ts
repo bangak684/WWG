@@ -1,5 +1,5 @@
 import { isSafeExternalUrl } from '../../shared/links'
-import { isPicturePath, pictureDataUrl } from '../../shared/pictures'
+import { isPicturePath, pictureDataUrl, type PreviewReply } from '../../shared/pictures'
 
 export type Source =
   | { type: 'inline' | 'local'; ref: string; name: string }
@@ -29,6 +29,26 @@ export function pictureSource(src: string): Source | null {
     const name = displayName(path.split('/').pop() ?? '')
     return { type: 'local', ref: /^file:/i.test(path) ? path : displayName(path), name }
   } catch { return null }
+}
+
+// 여러 문서를 한 번에 읽은 경우 실제로 표시할 수 있는 첫 경로를 원본 열기에도 사용한다.
+// 프로젝트 밖 경로는 자동으로 열지 않고, 다른 후보가 없을 때만 기존 확인 단추로 돌려준다.
+export async function localPreview(ref: string, fallbacks: string[] | undefined,
+  read: (path: string) => Promise<PreviewReply>, cancelled: () => boolean) {
+  const first = await read(ref)
+  const attachment = ref.startsWith('attachment:')
+  if (!fallbacks?.length || 'data' in first || (first.problem !== 'missing' && first.problem !== 'outside' &&
+      !(attachment && (first.problem === 'expired' || first.problem === 'format')))) return { ref, reply: first }
+  let candidate = { ref, reply: first }
+  for (const path of fallbacks) {
+    if (cancelled()) break
+    const source = pictureSource(path)
+    if (source?.type !== 'local' || source.ref === ref || source.ref.startsWith('attachment:')) continue
+    const reply = await read(source.ref)
+    if ('data' in reply || (reply.problem !== 'missing' && reply.problem !== 'outside')) return { ref: source.ref, reply }
+    if (reply.problem === 'outside' && candidate.reply.problem !== 'outside') candidate = { ref: source.ref, reply }
+  }
+  return candidate
 }
 
 // 경로만 적힌 줄 및 문장에 삽입된 인라인 코드를 찾는다. 코드 예시·마크다운 링크는 다시 읽지 않는다.

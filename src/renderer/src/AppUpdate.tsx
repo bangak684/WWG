@@ -27,8 +27,29 @@ export function UpdateShortcut({ state, onOpen }: { state: AppUpdate; onOpen: ()
   </button>
 }
 
+function fileSize(bytes: number) {
+  if (bytes < 1000) return bytes + ' B'
+  if (bytes < 1_000_000) return (bytes / 1000).toFixed(1) + ' KB'
+  return (bytes / 1_000_000).toFixed(1) + ' MB'
+}
+
+function DownloadPlan({ size, delta }: Pick<AppUpdate, 'size' | 'delta'>) {
+  if (!size) return null
+  if (!delta) return <span> · 전체 ZIP {fileSize(size)}</span>
+  const percent = delta.savingsPercent
+  const savings = percent < 1 ? '1% 미만' : percent > 99 ? '99% 초과' : Math.round(percent) + '%'
+  return <>
+    <dl className="update-sizes">
+      <div><dt>차등 패치 예정 용량</dt><dd>{fileSize(delta.size)}</dd></div>
+      <div><dt>전체 ZIP</dt><dd>{fileSize(size)}</dd></div>
+      <div><dt>예상 절감률</dt><dd>{savings}</dd></div>
+    </dl>
+    <p>패치 다운로드나 적용에 실패하면 전체 ZIP을 추가로 받을 수 있습니다.</p>
+  </>
+}
+
 export function AppUpdateSettings({ state, run }: { state: AppUpdate; run: (work: Promise<unknown>) => void }) {
-  const { phase, version, size, issue, checkedAt } = state
+  const { phase, version, size, delta, issue, checkedAt } = state
   const status = {
     disabled: 'Apple Silicon용 WWG 배포 앱에서 업데이트할 수 있습니다.',
     idle: '업데이트 확인 전입니다.',
@@ -48,7 +69,7 @@ export function AppUpdateSettings({ state, run }: { state: AppUpdate; run: (work
     </header>
     <div role="status">
       <strong>{status}</strong>
-      {phase === 'available' && size && <span> · {(size / 1_000_000).toFixed(1)} MB</span>}
+      {(phase === 'available' || phase === 'downloading') && <DownloadPlan size={size} delta={delta} />}
       {checkedAt && <div>마지막 확인 {new Date(checkedAt).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' })}</div>}
     </div>
     {issue && <p role="alert" className="notice">{issue}</p>}

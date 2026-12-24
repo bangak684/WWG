@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { applyOps, toOps } from '../../shared/entries'
-import { pictureSource, writtenPictures } from './pictureSource'
+import { localPreview, pictureSource, writtenPictures } from './pictureSource'
 import { pictureOf, BROKEN_PICTURE } from '../../shared/pictures'
 import { groupTurns, toMarkdown } from './chatLogic'
 
@@ -53,4 +53,34 @@ test('서명된 CDN 주소·확장자 없는 이미지 응답과 특수문자가
   expect(pictureSource('/tmp/100% 완료 #2.tiff')).toMatchObject({ type: 'local', ref: '/tmp/100% 완료 #2.tiff' })
   expect(pictureSource('~/Downloads/one.avif')).toMatchObject({ type: 'local', ref: '~/Downloads/one.avif' })
   expect(pictureSource('img/one%23two.png')).toMatchObject({ type: 'local', ref: 'img/one#two.png' })
+})
+
+test('여러 문서의 그림은 있는 파일을 선택하고 이후 원본을 열 때 같은 경로를 사용한다', async () => {
+  const tried: string[] = []
+  const read = async (ref: string) => {
+    tried.push(ref)
+    return ref === 'docs/한 글.png' ? { data: 'preview' } : { problem: 'missing' as const }
+  }
+  const primary = '한 글.png'
+  const fallback = ['https://example.org/one.png', '/tmp/one.svg', 'docs/한%20글.png', 'other/한 글.png']
+  expect(await localPreview(primary, fallback, read, () => false)).toEqual({ ref: 'docs/한 글.png', reply: { data: 'preview' } })
+  expect(tried).toEqual([primary, 'docs/한 글.png'])
+  tried.length = 0
+  await localPreview(primary, fallback, read, () => true)
+  expect(tried).toEqual([primary])
+})
+
+test('외부 경로를 만나도 자동 승인을 하지 않고 확인 가능한 후보를 보존한다', async () => {
+  const read = async (ref: string) => ref.startsWith('../') ? { problem: 'outside' as const } : { problem: 'missing' as const }
+  expect(await localPreview('first.jpg', ['../second.jpg', 'other.jpg'], read, () => false)).toEqual({
+    ref: '../second.jpg', reply: { problem: 'outside' },
+  })
+})
+
+test('하네스 원본이 만료되거나 깨지면 read_image에서 확인한 경로만 다시 시도한다', async () => {
+  for (const problem of ['expired', 'format'] as const) {
+    const read = async (ref: string) => ref.startsWith('attachment:') ? { problem } : { data:'image' }
+    expect(await localPreview('attachment:old', ['assets/card.png'], read, () => false))
+      .toEqual({ ref:'assets/card.png', reply:{ data:'image' } })
+  }
 })

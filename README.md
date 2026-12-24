@@ -2,9 +2,11 @@
 
 여러 프로젝트에서 코딩 에이전트와 나눈 대화, 승인 요청, 코드 변경을 한 창에서 관리하는 **Apple Silicon용 macOS 앱**입니다. 에이전트는 Mac에 설치한 CLI를 사용합니다.
 
-**[WWG 0.0.4 다운로드 · macOS arm64 ZIP](https://github.com/bangak684/WWG/releases/download/v0.0.4/WWG-0.0.4-mac-arm64.zip)**　·　[릴리스와 SHA-256](https://github.com/bangak684/WWG/releases/tag/v0.0.4)　·　[사용 설명서](docs/guide.md)　·　[변경 사항](CHANGELOG.md)
+**[WWG 0.0.6 다운로드 · macOS arm64 ZIP](https://github.com/bangak684/WWG/releases/download/v0.0.6/WWG-0.0.6-mac-arm64.zip)**　·　[릴리스와 SHA-256](https://github.com/bangak684/WWG/releases/tag/v0.0.6)　·　[사용 설명서](docs/guide.md)　·　[변경 사항](CHANGELOG.md)
 
-> **이전 버전에서 업데이트하는 경우** 0.0.2와 0.0.3에서는 **설정 → 앱 업데이트 → 업데이트 확인**을 누르세요. 이 메뉴가 없는 0.0.1 공개판은 위 ZIP을 내려받아 앱을 교체하세요. 이전 암호화 기록은 새 대화를 시작하기 전에 [설정 → 데이터 보관](docs/guide.md#개인용-데이터-보관)에서 옮길 수 있습니다.
+**이미 WWG를 사용 중이라면** 앱에서 **설정 → 앱 업데이트 → 업데이트 확인 → 업데이트**를 선택하세요. 작업을 마치고 **다시 시작하여 적용**을 누르면 기존 앱을 교체합니다. 0.0.4 공개판과 0.0.5 로컬 빌드에서는 앱이 0.0.6 전체 ZIP을 받습니다. 이후 설치된 버전에 맞는 패치가 있으면 변경분을 먼저 받습니다.
+
+> 업데이트 메뉴가 없는 0.0.1 공개판은 위 ZIP을 내려받아 앱을 교체하세요. 이전 암호화 기록은 새 대화를 시작하기 전에 [설정 → 데이터 보관](docs/guide.md#개인용-데이터-보관)에서 옮길 수 있습니다.
 
 ![WWG에서 주문 처리 버그를 검토하는 화면. 왼쪽은 프로젝트별 대화, 가운데는 에이전트의 답변, 오른쪽은 진행 상황과 변경 파일입니다.](docs/images/wwg.png)
 
@@ -60,3 +62,5 @@ npm run dev
 ```
 
 `npm run build`는 앱 코드를 빌드합니다. `npm run package`는 `release/mac-arm64/WWG.app`을 이 Mac에만 만들며 자동으로 게시하지 않습니다. 서명과 프로젝트 구조는 [개발 안내](docs/guide.md#개발과-서명)에 정리했습니다. [자동 협업 검사](docs/quality.md)에서 실제 설치된 CLI 연동, 반복 실행과 패키지 검사 방법을 볼 수 있습니다.
+
+배포 담당자는 `npm run release:zip`으로 임시 폴더에서 서명된 앱을 만들고 ZIP과 SHA-256만 남길 수 있습니다. [차등 패치 생성·검증과 릴리스 절차](docs/mac-release.md)를 참고하세요.

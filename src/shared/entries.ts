@@ -1,10 +1,10 @@
-import { pictureOf } from './pictures'
-import { toolPictures } from './toolPictures'
+import { BROKEN_PICTURE, pictureOf } from './pictures'
+import { toolPictures, type ToolPictureContext } from './toolPictures'
 import { resourceLink } from './links'
 import type { Entry, EntryOp } from './types'
 
 // SDK의 실시간 메시지와 getSessionMessages()의 SessionMessage가 함께 만족하는 모양
-export type RawMessage = { type: string; uuid?: string; message?: unknown; parent_tool_use_id?: string | null; isSynthetic?: boolean; isMeta?: boolean }
+export type RawMessage = { type: string; uuid?: string; message?: unknown; parent_tool_use_id?: string | null; isSynthetic?: boolean; isMeta?: boolean; pictureContext?: ToolPictureContext }
 export const RESULT_LIMIT = 20_000
 
 type Block = Record<string, unknown>
@@ -35,8 +35,12 @@ export function toOps(raw: RawMessage, seq: number, keep?: (source: string) => s
   const id = raw.uuid ?? `m${seq}`
 
   const addAttachment = (ops: EntryOp[], block: unknown, id: string, source = pictureOf(block)) => {
-    if (source) ops.push({ op: 'add', entry: { kind: 'assistant', id, text: '', picture: keep?.(source) ?? source } })
-    else {
+    if (source) {
+      const local = raw.pictureContext?.kind === 'read-image' ? raw.pictureContext.file : undefined
+      const ref = local && source === BROKEN_PICTURE ? local : source
+      ops.push({ op: 'add', entry: { kind: 'assistant', id, text: '', picture: keep?.(ref) ?? ref,
+        ...(local && ref.startsWith('data:') && { pictureFallbacks: [local] }) } })
+    } else {
       const text = resourceLink(block)
       if (text) ops.push({ op: 'add', entry: { kind: 'assistant', id, text } })
     }
@@ -73,7 +77,7 @@ export function toOps(raw: RawMessage, seq: number, keep?: (source: string) => s
     for (const b of content) {
       if (!isBlock(b) || b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') continue
       const result = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? joinText(b.content) : ''
-      const { text: log, refs } = toolPictures(result)
+      const { text: log, refs, alternatives } = toolPictures(result, true, raw.pictureContext)
       ops.push({ op: 'result', toolId: b.tool_use_id, result: clip(log), isError: b.is_error === true })
       const existing = new Set<string>()
       if (Array.isArray(b.content)) {
@@ -86,8 +90,9 @@ export function toOps(raw: RawMessage, seq: number, keep?: (source: string) => s
       // 도구 기록 안에 가두지 않는다. 작업을 접거나 이전 대화를 열어도 같은 위치에 남는다.
       if (b.is_error !== true) refs.forEach((src, i) => {
         if (existing.has(src)) return
+        const pictureFallbacks = alternatives.get(src)
         ops.push({ op: 'add', entry: { kind: 'assistant', id: `picture:${b.tool_use_id}:file:${i}`,
-          text: '', picture: keep?.(src) ?? src } })
+          text: '', picture: keep?.(src) ?? src, ...(pictureFallbacks && { pictureFallbacks }) } })
       })
     }
     return ops

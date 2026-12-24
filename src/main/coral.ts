@@ -13,13 +13,24 @@ const base = 'https://inference.coralbricks.ai/v1'
 const route = 'wwg-coralbricks'
 const label = 'CoralBricks'
 const credential = 'WWG_CORAL_LOCAL'
-export const subscriptionModels = new Map([
-  ['deepseek-v4.1-flash-value', 'DeepSeek V4.1 Flash'],
+const flashEfforts = ['none', 'low', 'high', 'max']
+const catalog: [id: string, name: string, efforts?: string[]][] = [
+  ['deepseek-v4.1-flash-value', 'DeepSeek V4.1 Flash', flashEfforts],
   ['amazon-ergo-1.0-value', 'Amazon Ergo 1.0'],
   ['qwen4-35b-a3b-value', 'Qwen4 35B A3B'],
-  ['deepseek-v4.1-flash-abliterated-value', 'DeepSeek V4.1 Flash Abliterated'],
-  ['qwen4-35b-a3b-abliterated-value', 'Qwen4 35B A3B Abliterated'],
-])
+  ['deepseek-v4.1-flash-abliterated-value', 'DeepSeek V4.1 Flash Abliterated', flashEfforts],
+  ['qwen4-35b-a3b-abliterated-value', 'Qwen4 35B A3B Abliterated', ['none', 'high', 'max']],
+]
+export const subscriptionModels = new Map(catalog.map(([id, name]) => [id, name]))
+const modelEfforts = new Map(catalog.map(([id, , efforts]) => [id, efforts]))
+
+// CoralBricks의 값은 두 CLI에서 공유한다. DSH는 none을 off로 표시한다.
+function dshReasoning(id: string) {
+  const efforts = modelEfforts.get(id)
+  if (!efforts) return
+  return Object.fromEntries(efforts.map(value => [value === 'none' ? 'off' : value, value]))
+}
+
 export type CoralLaunch = (def: AgentDef, env: NodeJS.ProcessEnv) => { args: string[]; env: NodeJS.ProcessEnv }
 
 export function ompCoralKey(): Promise<string> {
@@ -107,7 +118,7 @@ export function coralBridge(dir: string, vault: Vault, dshHome: string, request 
     const baseURL = 'http://127.0.0.1:' + addr.port + '/v1'
     const list = models.map(id => ({ id, name: subscriptionModels.get(id), contextWindow: 1048576,
       maxTokens: 131072,
-      ...(id === 'deepseek-v4.1-flash-value' && { reasoningEfforts: { off:'none',low:'low',high:'high',max:'max' } }),
+      reasoningEfforts: dshReasoning(id),
       input: id.startsWith('amazon') ? ['text'] : ['text','image'] }))
     writePrivateJson(patch, [{ id: 'llm-pi-ai', config: { providers: { [route]: {
       displayName: label, api: 'openai-completions', apiKeyEnv: credential, baseURL, models: list,
@@ -141,10 +152,17 @@ export function coralBridge(dir: string, vault: Vault, dshHome: string, request 
     let config
     try { config = JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}') }
     catch { throw Error('OpenCode의 기존 인라인 설정을 읽을 수 없습니다.') }
-    const models = Object.fromEntries(ids.map(id => [id, { name: label + ' · ' + subscriptionModels.get(id), modelID: id,
-      limit: { context: 1048576, output: 131072 },
-      capabilities: { tools: true, input: id.startsWith('amazon') ? ['text'] : ['text','image'], output: ['text'] },
-    }]))
+    const models = Object.fromEntries(ids.map(id => {
+      const effort = modelEfforts.get(id)
+      return [id, {
+        name: label + ' · ' + subscriptionModels.get(id), modelID: id,
+        limit: { context: 1048576, output: 131072 },
+        capabilities: {
+          tools: true, input: id.startsWith('amazon') ? ['text'] : ['text','image'], output: ['text'],
+          ...(effort && { reasoning: { supported: true, effort } }),
+        },
+      }]
+    }))
     config.providers = { ...config.providers, [route]: { env: [credential], name: label, package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: url }, models } }
     return { args, env: { ...env, [credential]: token, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) } }
   }

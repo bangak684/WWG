@@ -1,3 +1,4 @@
+afterPack: ./scripts/mac-release/permissions.cjs
 afterSign: ./scripts/sign-local.cjs
 appId: app.wwg.desktop
 productName: WWG

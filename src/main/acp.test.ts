@@ -409,3 +409,79 @@ test('DeepSeek 첫 사용자 요청 구분자는 제목과 복원 메시지에�
     expect(withoutLibrary(withLibrary('기존 도구 설명',body))).toBe(body)
   }
 })
+
+function dshResult(title: string, rawInput: Record<string, unknown>, text: string, live = true, status = 'completed') {
+  const { entries } = run([
+    { sessionUpdate: 'tool_call', toolCallId: 'dsh', kind: 'other', title, status: 'in_progress', rawInput },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'dsh', status, content: [{ type: 'content', content: { type: 'text', text } }] },
+  ], live)
+  return entries.filter(e => e.kind === 'assistant')
+}
+
+test('DeepSeek가 읽은 Markdown 그림을 해당 문서 폴더에 연결하고 원래 도구 로그는 유지한다', () => {
+  const body = '![첫 장](../assets/one.webp)\n![표지](<images/내 사진.png>)\n[원본](https://example.org/top.jpg)\n![절대](/tmp/d.png)'
+  for (const live of [true, false]) {
+    for (const [name, input] of [
+      ['read', { file_path: 'guide/section/card.md' }],
+      ['bash', { command: "grep -n '제목' guide/section/card.md | head -5; sed -n '1,80p' guide/section/card.md" }],
+      ['bash', { command: "cd guide && cat 'section/card.md' | head -40" }],
+      ['bash', { command: 'cat "section/한 글.md"', cwd: 'guide' }],
+    ] as const) {
+      const pictures = dshResult(name, input, body, live)
+      expect(pictures.map(p => p.picture)).toEqual([
+        'guide/section/../assets/one.webp', 'guide/section/images/내 사진.png', 'https://example.org/top.jpg', '/tmp/d.png',
+      ])
+      expect(pictures.every(p => !p.pictureFallbacks)).toBe(true)
+    }
+  }
+})
+
+test('DeepSeek의 한 명령에 여러 문서가 포함되면 해당 문서 폴더만 순서대로 후보로 남긴다', () => {
+  const command = 'cat README.md; echo ====; ls assets; cat docs/ko/guide.md | head -150'
+  const body = Array.from({ length: 9 }, (_, i) => '![예시](images/' + i + '.png)').join('\n')
+  const pictures = dshResult('bash', { command }, body)
+  expect(pictures).toHaveLength(9)
+  expect(pictures.at(-1)).toMatchObject({ picture: 'images/8.png', pictureFallbacks: ['docs/ko/images/8.png'] })
+  expect(dshResult('bash', { command }, body, true, 'failed')).toEqual([])
+  expect(dshResult('bash', { command: 'echo docs/ko/guide.md' }, '![그림](images/example.jpg)')).toMatchObject([{ picture: 'images/example.jpg' }])
+  expect(dshResult('bash', { command }, '~~~\n![예제](x.png)\n~~~')).toEqual([])
+})
+
+test('DeepSeek web_fetch 결과의 상대 주소와 확장자 없는 CDN 이미지는 최종 웹 주소를 기준으로 처리한다', () => {
+  const text = ['Fetched https://example.org/guide/ko/page (HTTP 200)', '',
+    '![그림](../photos/one.jpg)', '![루트](/assets/two.png)', '![사진](//cdn.example.org/item?id=1&amp;size=2)',
+    '[일반](intro)', '![파일](file:///private/temp.png)', '![제외](javascript:bad.png)', '![제외](https://u:p@example.org/a.jpg)',
+    '![원본](https://example.org/guide/photos/one.jpg)', '![인라인](data:image/png;base64,YQ==)'].join('\n')
+  for (const live of [true, false]) {
+    const pictures = dshResult('web_fetch', { url: 'https://example.org/from' }, text, live)
+    expect(pictures.map(p => p.picture)).toEqual(['data:image/png;base64,YQ==', 'https://example.org/guide/photos/one.jpg',
+      'https://example.org/assets/two.png', 'https://cdn.example.org/item?id=1&size=2'])
+    expect(dshResult('web_fetch', { url: 'https://example.org/page' }, '![그림](out/a.png)', live)).toMatchObject([{ picture: 'https://example.org/out/a.png' }])
+    expect(dshResult('web_fetch', {}, '![이미지](/tmp/photo.jpg)', live)).toEqual([])
+  }
+})
+
+test('DeepSeek present 성공 결과에서만 실제로 전달한 이미지 목록을 뽑는다', () => {
+  const text = 'Presented /tmp/첫 시안.png\nPresented /tmp/보고서.pdf\nPresented /tmp/out.jpeg'
+  expect(dshResult('present', {}, text).map(p => p.picture)).toEqual(['/tmp/첫 시안.png', '/tmp/out.jpeg'])
+  expect(dshResult('present', {}, text, true, 'failed')).toEqual([])
+  expect(dshResult('bash', {}, text)).toEqual([])
+})
+
+test('DeepSeek가 read_image에서 보낸 원본을 우선하고 같은 파일 경로는 예비로만 남긴다', () => {
+  const start = { sessionUpdate:'tool_call', toolCallId:'img', kind:'other', title:'read_image',
+    status:'in_progress', rawInput: { file_path:'assets/card.png' } }
+  const result = (data: string) => ({ sessionUpdate:'tool_call_update', toolCallId:'img', status:'completed',
+    content:[{ type:'content', content:{ type:'image', data, mimeType:'image/png' } }] })
+  expect(run([start, result('YQ==')]).entries).toMatchObject([
+    { kind:'tool' }, { picture:'data:image/png;base64,YQ==', pictureFallbacks:['assets/card.png'] },
+  ])
+  expect(run([start, result('**')]).entries).toMatchObject([{ kind:'tool' }, { picture:'assets/card.png' }])
+})
+
+test('web_fetch가 들여 쓴 이미지 목록은 표시하되 예시 코드와 일반 도구 로그는 제외한다', () => {
+  const text = Array.from({length:10}, (_, i) => '    ![사진](/photo/' + i + '.png)').join('\n') +
+    '\n~~~\n![코드](/code.jpg)\n~~~'
+  expect(dshResult('web_fetch', { url:'https://example.org/story' }, text)).toHaveLength(10)
+  expect(dshResult('bash', {}, text)).toEqual([])
+})

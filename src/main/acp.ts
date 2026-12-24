@@ -14,6 +14,7 @@ import { createQueue } from './queue'
 import type { Sdk } from './sessions'
 import { pictureOf } from '../shared/pictures'
 import { outputPictures, toolPicturePath, toolPictures } from '../shared/toolPictures'
+import { toolPictureContext } from './acp-pictures'
 import { resourceLink } from '../shared/links'
 import { isEffort, isMode } from './validate'
 import { AcpPermissions } from './acp-modes'
@@ -284,7 +285,8 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
           if (!files.length) files.push(...attachments(rawItems))
           const caption = textOf(call.content)
           const rawText = typeof raw === 'string' ? raw : textOf(rawItems)
-          const refBlock = (ref: string) => ref.startsWith('data:')
+          const pictureContext = u.status === 'completed' ? toolPictureContext(call, caption || rawText) : undefined
+          const refBlock = (ref: string) => /^(?:data:|https?:\/\/)/i.test(ref)
             ? { type: 'image', source: { type: 'url', url: ref } }
             : { type: 'resource_link', uri: ref }
           const hasAttachments = files.length > 0
@@ -292,8 +294,8 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
             // 성공 문구가 원본 응답을 가리는 경우에만 글 속 그림을 별도로 찾는다.
             // 실제 로그에 남을 글은 toOps에서 처리한다.
             const paths = typeof raw === 'string'
-              ? caption && caption !== raw ? toolPictures(raw).refs : []
-              : outputPictures(raw)
+              ? caption && caption !== raw ? toolPictures(raw, true, pictureContext).refs : []
+              : outputPictures(raw, pictureContext)
             const read = call.kind === 'read' || (typeof call.title === 'string' && /^(?:view[_ -]?image|read[_ -]?image)\b/i.test(call.title))
             if (paths.length) files.push(...paths.map(refBlock))
             else if (read && isObj(call.rawInput)) {
@@ -308,7 +310,8 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
           const note = notes.get(u.toolCallId)
           const result = note ? `[${note}]${output ? `\n${output}` : ''}` : output
           const content = files.length ? [{ type: 'text', text: result }, ...files] : result
-          out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: u.toolCallId, content, is_error: u.status === 'failed' }] } })
+          out({ type: 'user', ...(pictureContext && { pictureContext }),
+            message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: u.toolCallId, content, is_error: u.status === 'failed' }] } })
           // 승인 판단이 끝난 호출의 원문은 세션 수명 동안 보관할 필요가 없다.
           calls.delete(u.toolCallId)
           notes.delete(u.toolCallId)
