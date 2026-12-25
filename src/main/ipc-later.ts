@@ -99,7 +99,7 @@ export function registerLaterIpc(deps: {
   on('cliActivity', async () => deps.agents.maintenance.activity())
   on('manageCli', async (action, id) => deps.agents.maintenance.manage(action, id, deps.ask, deps.manager))
   on('agentSettings', async () => deps.agents.settings())
-  on('setAgentEnabled', async (id, enabled) => deps.agents.setEnabled(str(id), enabled))
+  on('setAgentEnabled', async (id, enabled) => deps.agents.setEnabled(id, enabled))
   on('saveAgent', async (input) => deps.agents.save(input, deps.ask, deps.manager))
   on('removeAgent', async (id) => deps.agents.remove(str(id), deps.manager))
 

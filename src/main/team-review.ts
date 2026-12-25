@@ -1,4 +1,4 @@
-import type { TeamBoard } from '../shared/desk'
+import { writePaths, type TeamBoard } from '../shared/desk'
 import { capture, difference } from './checkpoints'
 import { overlaps } from './team-routing'
 
@@ -6,7 +6,7 @@ const unavailable = '자동 비교 자료가 없습니다. 읽기 도구로 담�
 
 // 이미 수정된 파일도 워커 시작 직전과 비교한다. 기존 복원 지점과 같은 제외 규칙을 쓰되 디스크에 저장하지 않는다.
 export async function prepareReview(dir: string, board: TeamBoard) {
-  const paths = [...new Set(board.tasks.flatMap(t => t.scope))]
+  const paths = [...new Set(board.tasks.flatMap(writePaths))]
   const include = (path: string) => paths.some(scope => overlaps(scope, path))
   const before = await capture(dir, include).catch(() => null)
   return async () => {

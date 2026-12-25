@@ -1,3 +1,7 @@
+.cli-views { display: flex; gap: 20px; border-bottom: 1px solid var(--line); margin: -6px 0 18px; }
+.cli-views button { color: var(--muted); padding: 6px 1px 9px; border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; }
+.cli-views button:hover { color: var(--ink); }
+.cli-views button[aria-pressed=true] { color: var(--accent); border-bottom-color: currentColor; font-weight: 600; }
 .other-clis.cli-manager { margin-top: 4px; container-type: inline-size; }
 .cli-manager :is(button,summary):not(:disabled) { cursor: pointer; }
 .cli-manager :is(.cli-management,.cli-tools,.cli-entry-main,.cli-buttons,.cli-title,.cli-discovery-head,.cli-option,.cli-code,.cli-item-actions,.cli-activity,.cli-discovery-search) {
@@ -7,6 +11,31 @@
 .cli-numbers { font-size: var(--text-s); color: var(--muted); flex: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cli-manager .cli-tools { gap: 6px; }
 .cli-tools .button { gap: 5px; }
+.cli-manager :is(.cli-filter, .cli-batch, .cli-batch-actions, .cli-pick-all) { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cli-filter { margin-top: 12px; }
+.cli-manager .cli-filter .cli-discovery-search { margin: 0; flex: 1; height: 32px; }
+.cli-filter .settings-select { height: 32px; min-width: 92px; }
+.cli-manager .cli-batch { margin-top: 9px; min-height: 32px; padding: 4px 14px; flex-wrap: wrap; border: 1px solid transparent; font-size: var(--text-s); color: var(--muted); }
+.cli-batch[data-selected=true] {
+  position: sticky; top: 0; z-index: 1; color: var(--ink);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  border-color: var(--accent-line); border-radius: var(--radius-l); padding-block: 9px;
+}
+.cli-manager .cli-pick-all { cursor: pointer; font-weight: 550; color: var(--ink-soft); }
+.cli-manager .cli-batch .quiet { padding: 3px; font-size: var(--text-xs); }
+.cli-batch small { margin-left: auto; font-size: var(--text-xs); color: var(--muted); }
+.cli-batch[data-selected=true] small { flex-basis: 100%; }
+.cli-manager .cli-batch-actions { flex-wrap: wrap; margin-left: auto; gap: 5px; }
+.cli-manager input[type=checkbox] { margin: 0; cursor: pointer; width: 14px; height: 14px; }
+.cli-manager input[type=checkbox]:disabled { cursor: default; }
+.cli-batch + .cli-entries { margin-top: 5px; }
+.cli-entry[data-selected=true] { background: var(--accent-tint); }
+.cli-manager .cli-outcome { color: var(--muted); font-weight: 500; }
+.cli-outcome:is([data-state=connected],[data-state=updated]) { color: var(--run-text); }
+.cli-outcome[data-state=login], .cli-activity li[data-state=login] { color: var(--wait-text); }
+.cli-outcome[data-state=failed] { color: var(--err-text); }
+.cli-result { margin-top: 8px; font-size: var(--text-s); overflow-wrap: anywhere; user-select: text; }
+.cli-activity code, .cli-result code { user-select: text; font: var(--text-xs)/1.6 var(--mono); }
 .cli-manager .cli-entry-main { padding: 12px 14px; }
 .cli-manager .cli-entry-main:has(.cli-title:hover) { background: color-mix(in srgb,var(--raised) 58%,transparent); }
 .cli-entries, .cli-options { margin: 14px 0 0; padding: 0; list-style: none; }
@@ -27,6 +56,7 @@
 .cli-switch[aria-checked=true] span { transform: translateX(12px); }
 .cli-switch:focus-visible { outline-offset: 2px; }
 .cli-entry-body { padding: 4px 14px 12px 57px; color: var(--ink-soft); background: var(--surface); }
+.cli-entry-main:has(input[type=checkbox]) + .cli-entry-body { padding-left: 79px; }
 .cli-code { font-size: var(--text-s); }
 .cli-code > span { flex: none; color: var(--muted); }
 .cli-code code { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; font: var(--text-xs)/1.55 var(--mono); user-select: text; }
@@ -58,16 +88,18 @@
 .cli-manager .form :is(input,textarea) { min-width: 0; }
 .cli-actions > button + button { margin-left: 0; }
 @container (max-width: 475px) {
-  .cli-manager .cli-entry-main { padding: 10px; }
+  .cli-manager .cli-entry-main, .cli-manager .cli-batch { padding-inline: 10px; }
+  .cli-manager .cli-entry-main { padding-block: 10px; }
+  .cli-manager .cli-batch-actions { flex-basis: 100%; }
   .cli-symbol { display: none; }
   .cli-manager .cli-buttons { gap: 7px; }
-  .cli-entry-body { padding: 0 10px 12px; }
+  .cli-entry-body, .cli-entry-main:has(input[type=checkbox]) + .cli-entry-body { padding: 0 10px 12px; }
   .cli-item-actions > span { display: none; }
   .cli-manager .cli-tools { flex-wrap: wrap; }
 }
 @container (max-width: 330px) {
   .cli-manager .cli-entry-main { flex-wrap: wrap; }
-  .cli-manager .cli-title { flex-basis: 100%; }
+  .cli-manager .cli-title { flex-basis: calc(100% - 22px); }
   .cli-manager .cli-buttons { width: 100%; justify-content: flex-end; }
   .cli-manager .cli-upgrade { margin-right: auto; }
 }

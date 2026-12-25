@@ -1,7 +1,7 @@
-import { outcomeLabel, TEAM_LEVELS, teamLimit, type Assignment, type TeamBoard, type TeamLevel, type TeamStep, type Verdict } from '../shared/desk'
+import { outcomeLabel, TEAM_LEVELS, teamLimit, writePaths, type Assignment, type TeamBoard, type TeamLevel, type TeamStep, type Verdict } from '../shared/desk'
 import { inspectionOnly } from '../shared/team-intent'
 import { prepareReview } from './team-review'
-import { delegationPrompt, dispatchTasks, readBoard, repairTasks, taskLabel, taskSummary } from './team-routing'
+import { delegationPrompt, dispatchTasks, narrowWrites, readBoard, repairTasks, taskLabel, taskSummary } from './team-routing'
 
 export type StepRequest = TeamStep & { instructions: string }
 type Execute = (step: StepRequest) => Promise<string>
@@ -43,13 +43,16 @@ export async function runTeam(goal: string, limit: number, execute: Execute, lev
   if (board?.inspect && (!board.tasks.length || board.notice)) throw new Error('조사 범위를 확인하지 못해 담당자를 시작하지 않았습니다.')
   if (board && routing) routing.publish(board)
   const task = '사용자의 목표\n' + goal
-  let brief = report('메인 에이전트의 계획', board && !board.notice ? taskSummary(board) : plan)
+  let advice = ''
+  const summary = () => report('메인 에이전트의 계획', board && !board.notice ? taskSummary(board) : plan) + advice
+  let brief = summary()
   if (spec.planCheck) {
     const check = await step('check', 0,
       board?.inspect ? '조사 계획에서 빠진 질문이나 출처, 판단에 필요한 근거를 지적하세요. 파일 읽기와 검색만 사용하세요.' :
         '구현 전에 메인 에이전트의 계획을 검토하세요. 목표에서 빠진 요구사항, 위험, 잘못된 가정과 검증 기준의 보완점을 구체적으로 지적하세요. 파일은 수정하지 마세요.',
       brief, task)
-    brief += '\n\n' + report('계획 검토 결과', check)
+    advice = '\n\n' + report('계획 검토 결과', check)
+    brief = summary()
   }
   if (board?.inspect) {
     // 조사에는 구현·테스트·재수정 단계가 없다. 검토가 막혀도 쓰기 역할로 전환하지 않는다.
@@ -78,18 +81,32 @@ export async function runTeam(goal: string, limit: number, execute: Execute, lev
   const build = '작업 폴더에서 직접 구현하고 테스트하세요. 사용자 변경을 보존하고, 확인한 변경과 남은 문제를 보고하세요. 별도 위임, 커밋, 푸시, 배포는 하지 마세요.'
   const results = new Map<number, string>()
   async function implement(board: TeamBoard, selected: Assignment[], round: number, evidence: string[]) {
+    const contextFor = (item: Assignment) => item.after.filter(id => results.has(id)).map(id =>
+      report('선행 작업 #' + id, results.get(id)!.slice(0, 2400)))
+    const prepare = async (item: Assignment) => {
+      const answer = await execute({ stage:'inspect', round, taskId:item.id, instructions:[
+        '수정 범위 확인 단계입니다. 읽기와 검색만 허용합니다. 파일 수정, 명령 실행, 외부 전송, 재위임을 하지 마세요.',
+        task, brief, '수정 대상 확인 · ' + taskLabel(item) + '\n' + item.task,
+        '담당 범위 · ' + item.scope.join(', '), ...contextFor(item),
+        '다른 담당자와 동시에 구현할 수 있도록 내 작업에 필요한 수정·추가·삭제 파일의 프로젝트 상대 경로를 빠짐없이 정하세요. 읽기만 하는 파일은 제외하세요.',
+        '담당 범위 안의 파일을 {"writes":["상대 경로"]} 형태의 JSON 하나로만 답하세요. 확정할 수 없으면 {}로 답하세요.',
+      ].join('\n\n') })
+      if (narrowWrites(board,item,answer,routing?.dir)) {
+        brief = summary()
+        routing?.publish(board)
+      }
+    }
     await dispatchTasks(board, selected, async assignment => {
-      const context = assignment.after.map(id => report('선행 작업 #' + id, (results.get(id) ?? '').slice(0, 2400)))
       const instructions = [
         build, task, brief,
         '내 담당 작업 · ' + taskLabel(assignment) + '\n' + assignment.task,
-        '수정 범위 · ' + assignment.scope.join(', ') + '\n이 범위 안에서만 수정하세요. 다른 워커와 같은 작업 폴더를 사용합니다. 범위 밖 변경이 필요하면 건드리지 말고 리드에게 보고하세요.',
-        ...context, ...evidence,
+        '수정 범위 · ' + writePaths(assignment).join(', ') + '\n이 범위 안에서만 수정하세요. 같은 작업 폴더에서 다른 워커도 작업합니다. 수정 직전에 최신 내용을 확인하고 동료의 변경을 보존하세요. 범위 밖 변경이 필요하면 건드리지 말고 리드에게 보고하세요.',
+        ...contextFor(assignment), ...evidence,
         round ? '검증 결과 중 본인의 담당 범위에서 확인한 문제만 고치고 다시 검증하세요.' : '',
       ].filter(Boolean).join('\n\n')
       const answer = await execute({ stage: round ? 'fix' : 'build', round, taskId: assignment.id, instructions })
       results.set(assignment.id, answer)
-    })
+    }, round === 0 ? prepare : undefined)
     return board.tasks.map(t => taskLabel(t) + '\n' + (results.get(t.id) ?? '').slice(0, 1500)).join('\n\n')
   }
   const reviewDiff = board && routing?.dir ? await prepareReview(routing.dir, board) : undefined

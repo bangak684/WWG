@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ended, outcomeLabel, stageLabel, STATUSES, teamReceipt, WORKERS, type Job, type TeamBoard, type TeamReceipt } from '../../shared/desk'
+import { ended, outcomeLabel, prerequisites, stageLabel, STATUSES, teamReceipt, WORKERS, writePaths, type Assignment, type Job, type TeamBoard, type TeamReceipt } from '../../shared/desk'
 import type { AgentChoice, SessionView, SubagentRun, Todo } from '../../shared/types'
 import { meterFor, teamOutput } from '../../shared/team-activity'
 import { modelLabel } from '../../shared/models'
@@ -13,6 +13,17 @@ import { agentName } from './workspace'
 // 리드가 반환한 JSON은 해당 대화의 작업 기록과 일치할 때만 목록으로 표시한다.
 export const LeadPlans = createContext<ReadonlyMap<string, TeamBoard>>(new Map())
 const scopeText = (paths: string[]) => paths.map(s => s === '.' ? '프로젝트 전체' : s).join(', ')
+const scopeCheck = (j: Job, board: TeamBoard) => !board.inspect && j.step?.stage === 'inspect'
+const taskDetail = (t: Assignment) => {
+  const required = prerequisites(t)
+  const ids = (list: number[]) => list.map(n => '#' + n).join(', ')
+  return scopeText(writePaths(t)) + (required.length ? ' · 선행 ' + ids(required) : '') +
+    (t.conflicts?.length ? ' · 수정 범위 겹침 ' + ids(t.conflicts) : '')
+}
+// 범위 확인이 끝나도 실제 구현을 마치기 전까지는 완료로 세지 않는다.
+function assignments(steps: Job[], board: TeamBoard) {
+  return new Map(steps.filter(j => j.step?.taskId && !(scopeCheck(j,board) && j.status === 'done')).map(j => [j.step!.taskId!, j]))
+}
 const roundText = (stage: string, round: number) => (stage === 'fix' ? '재수정 ' : '재검증 ') + round + '회'
 type Leader = Pick<SessionView,'key' | 'sessionId' | 'agent' | 'workspace' | 'dir' | 'worktree'>
 type Source = Pick<Job,'key' | 'sessionId' | 'agent' | 'dir' | 'worktree'>
@@ -53,7 +64,8 @@ export function teamRail(leader: SessionView | null, jobs?: Job[]): SessionView 
       job && !complete && !working ? STATUSES[job.status] : !job && final ? '미실행' : ''
     return { content:detail ? label + ' · ' + detail : label, status:complete ? 'completed' : working ? 'in_progress' : 'pending' }
   }
-  const todos = board.tasks.map(t => todo(t.title, steps.findLast(s => s.step?.taskId === t.id)))
+  const latest = assignments(steps,board)
+  const todos = board.tasks.map(t => todo(t.title, latest.get(t.id)))
   for (const stage of board.inspect ? ['review'] as const : ['review','test'] as const) {
     const check = steps.findLast(s => s.step?.stage === stage && s.step.round === team.round)
     todos.push(todo(stageLabel(stage,board),check))
@@ -86,7 +98,7 @@ export function PlanReply({ text, children }: { text: string; children: ReactNod
     <ol>{board.tasks.map(t => <li key={t.id}>
       <strong>{t.title}</strong> · {WORKERS[t.kind]}
       <div>{t.task}</div>
-      <small>{scopeText(t.scope)}{t.after.length ? ' · 선행 ' + t.after.map(n => '#' + n).join(', ') : ''}</small>
+      <small>{taskDetail(t)}</small>
     </li>)}</ol>
     <details><summary>계획 원문</summary><pre>{text}</pre></details>
   </div>
@@ -116,7 +128,9 @@ export function sidebarTeam(leader: SessionView | null, jobs: Job[] = [], views:
     if (j.sessionId && v.sessionId && j.sessionId !== v.sessionId) continue
     const task = root.team?.board?.tasks.find(t => t.id === j.step?.taskId)
     const done = ended(j.status)
-    const title = [j.roleName || stageLabel(j.step.stage, root.team?.board), task?.title, j.step.round ? roundText(j.step.stage,j.step.round) : ''].filter(Boolean).join(' · ')
+    const title = [j.roleName || stageLabel(j.step.stage, root.team?.board), task?.title,
+      root.team?.board && scopeCheck(j,root.team.board) && '수정 범위 확인',
+      j.step.round ? roundText(j.step.stage,j.step.round) : ''].filter(Boolean).join(' · ')
     members.set(j.key, {
       key: j.key, sessionId: v.sessionId, agent: j.agent, title, startedAt: j.created,
       state: done ? (j.status === 'done' ? 'idle' : 'error') : j.status === 'waiting' || v.pending.length ? 'requires_action' : 'running',
@@ -173,6 +187,7 @@ function memberTitle(job: Job, board: TeamBoard | undefined, agents: AgentChoice
   const stage = step && stageLabel(step.stage,board)
   return [
     task && '#' + task.id + ' ' + task.title,
+    board && scopeCheck(job,board) && stage,
     job.roleName,
     !task && stage !== job.roleName && stage,
     step?.round && roundText(step.stage,step.round),
@@ -188,7 +203,7 @@ function InlineBoard({ activity }: { activity: Activity }) {
     <details className="lead-assignments">
       <summary>역할별 요청과 담당 범위</summary>
       {activity.root.team?.board?.tasks.map(t => <div key={t.id}>
-        <strong>#{t.id} {t.title}</strong><p>{t.task}</p><small>{scopeText(t.scope)}</small>
+        <strong>#{t.id} {t.title}</strong><p>{t.task}</p><small>{taskDetail(t)}</small>
       </div>)}
     </details>
     {ended(activity.root.status) && <details className="lead-assignments">
@@ -289,11 +304,14 @@ function StepMeter({ job, view }: { job: Job; view?: SessionView }) {
 export function LeadBoard({ root, jobs, views, agents = [], open, rail, inline }: BoardProps) {
   const team = root.team
   if (!team?.board) return null
-  const { tasks, notice, parallel, inspect } = team.board
+  const board = team.board
+  const { tasks, notice, parallel, inspect } = board
   const action = inspect ? '조사' : '구현'
   const checks = inspect ? ['review'] as const : ['review', 'test'] as const
   const steps = jobs.filter(j => j.group === root.id && j.step)
-  const latest = new Map(steps.filter(j => j.step?.taskId).map(j => [j.step!.taskId!, j]))
+  const latest = assignments(steps,board)
+  const active = [...latest.values()].filter(j => !ended(j.status))
+  const running = active.filter(j => j.status === 'running' && !scopeCheck(j,board)).length
   const completed = tasks.filter(t => latest.get(t.id)?.status === 'done').length
   const finished = ended(root.status)
   const stage = team.outcome ? outcomeLabel(team.outcome, team.board, team.level) : finished ? STATUSES[root.status] :
@@ -302,6 +320,7 @@ export function LeadBoard({ root, jobs, views, agents = [], open, rail, inline }
     const view = job?.key ? views[job.key] : undefined
     const verdict = job?.step?.verdict
     const status = job ? (verdict === 'pass' ? '통과' : verdict === 'fix' ? inspect ? '근거 확인 필요' : '수정 요청' : verdict === 'blocked' ? '확인 필요' :
+      scopeCheck(job,board) && job.status === 'running' ? '수정 범위 확인 중' :
       job.status === 'waiting' ? '승인·답변 필요' : STATUSES[job.status]) : finished ? '미실행' : queued || '대기'
     const activity = job && !ended(job.status) && (view?.streamingText?.slice(-120).trim() || job.updates.at(-1)?.text)
     return <button key={key} type="button" className="lead-task" disabled={!job || (rail && !view) || (inline && !view && !job.sessionId)} onClick={() => job && open(job)}>
@@ -318,7 +337,8 @@ export function LeadBoard({ root, jobs, views, agents = [], open, rail, inline }
   const total = finished && !recap && teamOutput(steps,views)
   return <section className={'lead-board' + (rail ? ' lead-rail' : '')} aria-label={inline ? '대화에서 팀 진행 상황' : '리드와 팀 작업판'}>
     {!recap && <div className="desk-line"><strong><Glyph name="users" size={14} /> {inline ? '리드가 나눈 작업 ' + tasks.length + '개' : '리드 + 팀'}</strong><span role="status">{stage}</span></div>}
-    <small>{agentName(root.agent,agents)}{root.model && ' · ' + modelLabel(root.model)} · 동시 {action} 최대 {parallel}명{inspect && ' · 조사 전용'}</small>
+    <small>{agentName(root.agent,agents)}{root.model && ' · ' + modelLabel(root.model)} · 동시 {action} 최대 {parallel}명{inspect && ' · 조사 전용'}
+      {!finished && running > 0 && <strong> · {running}명 {running > 1 ? '동시 실행 중' : '실행 중'}</strong>}</small>
     {notice && <p className="notice">{notice}</p>}
     {!tasks.length && <p>{finished ? '배정된 작업이 없습니다.' : '리드가 작업 범위와 순서를 정하고 있습니다.'}</p>}
     {check && row('check', '계획 검토', check)}
@@ -327,9 +347,9 @@ export function LeadBoard({ root, jobs, views, agents = [], open, rail, inline }
       <div className="lead-members">{tasks.map(t => {
         const wait = t.after.filter(n => latest.get(n)?.status !== 'done')
         const task = latest.get(t.id)
-        return row(String(t.id), '#' + t.id + ' ' + t.title, task,
-          (task ? '' : WORKERS[t.kind] + ' · ') + scopeText(t.scope) + (t.after.length ? ' · 선행 ' + t.after.map(n => '#' + n).join(', ') : ''),
-          wait.length ? '선행 작업 대기' : undefined)
+        const queued = wait.some(n => !t.conflicts?.includes(n)) ? '선행 작업 대기' : wait.length ? '수정 범위 겹침' :
+          active.length >= parallel ? '자리 대기' : undefined
+        return row(String(t.id), '#' + t.id + ' ' + t.title, task, (task ? '' : WORKERS[t.kind] + ' · ') + taskDetail(t), queued)
       })}</div>
       <div className="desk-line"><strong>독립 검증</strong>{!inspect && <small>재수정 {team.round} / {team.limit}회</small>}</div>
       <div className="lead-members">{checks.map(s => row(s, stageLabel(s, team.board), steps.findLast(j => j.step?.stage === s && j.step.round === team.round)))}</div>

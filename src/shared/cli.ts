@@ -23,16 +23,23 @@ export type CliCandidate = AgentInput & {
   connectPath?: boolean
 }
 export type ProviderCandidate = CliCandidate & { catalogId: string; runner?: 'npx' | 'uvx' }
-export type CliAction = 'connect' | 'update' | 'updateAll' | 'uninstall' | 'trash' | 'hide' | 'restore'
+export type CliRequest =
+  | [action: 'connect' | 'update' | 'uninstall' | 'trash' | 'hide' | 'restore', id: string]
+  | [action: 'updateAll']
+  | [action: 'updateSelected' | 'checkSelected', ids: string[]]
+export type CliAction = CliRequest[0]
 export type CliResult = {
   id: string
   name: string
-  state: 'updated' | 'current' | 'removed' | 'skipped' | 'failed' | 'canceled' | 'restored'
+  state: 'updated' | 'current' | 'removed' | 'skipped' | 'failed' | 'canceled' | 'restored' | 'connected' | 'login'
   message: string
+  login?: string
+  modelCount?: number
 }
 export type CliActivity = {
   action?: CliAction
   current?: string
+  currentId?: string
   phase?: string
   total: number
   results: CliResult[]

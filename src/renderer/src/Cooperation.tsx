@@ -144,7 +144,7 @@ function LeadSetup({ view, data, agents, busy, start }: TeamSetupProps) {
   const inspect = inspectionOnly(text)
   const minimum = (inspect ? 4 : 5) + extra
   const workers = MAX_ASSIGNMENTS * (backup ? 2 : 1)
-  const max = 2 + extra + (inspect ? workers + 1 : (workers + 2) * (1 + limit))
+  const max = 2 + extra + (inspect ? workers + 1 : (workers + 2) * (1 + limit) + (parallel > 1 ? workers : 0))
   return <>
     <div className="desk-pane team-setup">
       <div className="desk-line">
@@ -153,12 +153,12 @@ function LeadSetup({ view, data, agents, busy, start }: TeamSetupProps) {
       </div>
       <label className="team-ai-toggle"><input type="checkbox" checked={automatic} disabled={disabled} onChange={e => setAutomatic(e.target.checked)} />일반 대화에서 AI가 필요할 때 팀 구성</label>
       {recovered && <p className="notice" role="status">저장된 설정 중 읽을 수 없는 항목에 기본값을 적용했습니다.</p>}
-      <p className="team-brief">평소처럼 메시지를 보내세요. 리드가 직접 처리하거나 최대 {MAX_ASSIGNMENTS}개 작업을 나눕니다. 조사는 근거를 교차 검토합니다. 구현은 겹치는 파일을 순서대로 수정하고 별도 세션에서 검토와 테스트를 합니다.</p>
+      <p className="team-brief">리드가 직접 처리하거나 최대 {MAX_ASSIGNMENTS}개 작업을 나눕니다. 독립 작업은 동시에 시작합니다. 수정할 파일이 불분명하면 담당자별로 한 번씩 더 확인할 수 있습니다. 수정 범위가 겹치거나 앞 결과가 필요하면 순서대로 진행합니다.</p>
       <p className="team-brief">기본값은 현재 대화의 CLI와 모델입니다. 다른 CLI를 지정하면 해당 역할에 요청과 작업 맥락이 전달됩니다. 이미지를 첨부하거나 계획·읽기 전용 모드를 사용하면 리드가 직접 답합니다.</p>
       <div className="team-roles">
         <label className="desk-field">동시 작업
           <select value={parallel} disabled={disabled} onChange={e => setParallel(Number(e.target.value))}>
-            {Array.from({ length: MAX_WORKERS }, (_, i) => <option key={i} value={i + 1}>워커 최대 {i + 1}명</option>)}
+            {Array.from({ length: MAX_WORKERS }, (_, i) => <option key={i} value={i + 1}>{i ? '워커 최대 ' + (i + 1) + '명' : '1명씩 순서대로'}</option>)}
           </select>
         </label>
         <label className="desk-field">자동 재수정

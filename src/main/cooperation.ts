@@ -246,7 +246,7 @@ export class Cooperation {
         run.routing && { dir: run.leader.dir, parallel: run.routing.parallel, planned: run.decision?.board, publish: board => {
           this.check(run)
           root.team!.board = board
-          h.change(root, 'running')
+          h.change(root, root.status)
         } })])
       this.check(run)
       root.answer = result.answer
@@ -309,7 +309,7 @@ export class Cooperation {
     const { stage, round } = step
     const assignment = root.team?.board?.tasks.find(t => t.id === step.taskId)
     const agent = role?.agent ?? leader.agent
-    const instructions = root.team!.board?.inspect && role
+    const instructions = (root.team!.board?.inspect || stage === 'inspect') && role
       ? '담당 범위의 자료를 읽고 근거를 정리하세요. 구현하거나 변경하지 마세요.' : role?.instructions
     this.allowed(agent, role?.model ?? leader.model)
     const now = h.now()
@@ -363,7 +363,7 @@ export class Cooperation {
       if (!role) root.sessionId = job.sessionId
       const header = role ? ['담당 역할 · ' + role.name, instructions, step.instructions].join('\n\n') : step.instructions
       const shown = stage === 'report' ? '' : assignment ? '[' + role!.name + ' · #' + assignment.id + '] ' + assignment.title +
-        (stage === 'fix' ? ' · 재수정 ' + round + '회차' : '') + '\n' + assignment.task :
+        (stage === 'fix' ? ' · 재수정 ' + round + '회차' : stage === 'inspect' && !root.team!.board?.inspect ? ' · 수정 범위 확인' : '') + '\n' + assignment.task :
         stage === 'fix' ? '검토 의견 반영 · ' + round + '회차' :
         stage === 'check' && role ? '[' + role.name + ' · 계획 검토] ' + root.prompt :
         role ? '[' + role.name + (round ? ' ' + round + '차' : '') + '] ' + root.prompt : root.prompt

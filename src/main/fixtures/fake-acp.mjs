@@ -6,8 +6,8 @@ import { createInterface } from 'node:readline'
 const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
 const update = (sessionId, u) => send({ method: 'session/update', params: { sessionId, update: u } })
 const text = (t) => ({ type: 'text', text: t })
-// 패키지 검사에서는 모의 CLI 자체 기록을 프로젝트 체크포인트 밖에 저장한다.
-const historyFile = id => process.argv[5] === 'packaged' ? process.argv[2] + '.' + id : id
+// 모의 CLI 자체 기록은 프로젝트의 변경·검토 대상이 되지 않도록 추적 파일 옆에 둔다.
+const historyFile = id => process.argv[2] + '.' + id
 const waiting = new Map()
 let next = 1000
 let cost = 0
@@ -203,9 +203,12 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
             update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text(chunk) })
           }
           const inspect = question.includes('조사 분담')
+          const target = path => question.includes('동시 승인 분담')
+            ? { scope:['.'], ...(useTool && { writes:[path] }) }
+            : { scope:[path] }
           result = JSON.stringify({ ...(mark && { mode: inspect ? 'inspect' : 'implement' }), tasks: [
-            { kind: 'worker', title: packaged ? '검색 정렬' : '로직', task: packaged ? '최신 글이 먼저 오는지 확인' : '요약하기', scope: ['core.txt'] },
-            { kind: 'front', title: packaged ? '결과 목록' : '화면', task: packaged ? '정렬된 순서대로 표시' : '표시하기', scope: ['ui.txt'] },
+            { kind: 'worker', title: packaged ? '검색 정렬' : '로직', task: packaged ? '최신 글이 먼저 오는지 확인' : '요약하기', ...target('core.txt') },
+            { kind: 'front', title: packaged ? '결과 목록' : '화면', task: packaged ? '정렬된 순서대로 표시' : '표시하기', ...target('ui.txt') },
           ] })
           if (useTool) {
             const proposal = { wwg_ticket:mark.slice(9),...JSON.parse(result) }
@@ -224,6 +227,8 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
           }
         } else if (said.includes('WWG 자동 협업 종료')) {
           result = '팀 결과 정리 완료'
+        } else if (said.includes('수정 범위 확인 단계')) {
+          result = JSON.stringify({ writes:[said.includes('수정 대상 확인 · #1 ') ? 'core.txt' : 'ui.txt'] })
         } else if (said.includes('내 담당 조사')) {
           if (said.includes('쓰기 요청')) {
             const response = await ask('session/request_permission', {
@@ -238,9 +243,10 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
           result = '교차 검토 완료\nWWG_VERDICT: ' + (!both ? 'BLOCKED' : said.includes('상충하는 자료') ? 'FIX' : 'PASS')
         } else if (said.includes('내 담당 작업')) {
           if (said.includes('천천히 분담')) await new Promise(resolve => setTimeout(resolve, 700))
-          if ((packaged || said.includes('승인 분담')) && said.includes('수정 범위 · core.txt')) {
+          if ((packaged || said.includes('승인 분담')) && (said.includes('수정 범위 · core.txt') || said.includes('동시 승인 분담'))) {
+            const path = said.includes('수정 범위 · ui.txt') ? 'ui.txt' : 'core.txt'
             const check = await ask('session/request_permission', {
-              sessionId: p.sessionId, toolCall: { toolCallId: 't1', title: 'Edit core.txt', kind: 'edit', rawInput: { path: 'core.txt' } },
+              sessionId: p.sessionId, toolCall: { toolCallId: 't1', title: 'Edit ' + path, kind: 'edit', rawInput: { path } },
               options: [{ optionId: 'once', kind: 'allow_once', name: '한 번' }, { optionId: 'no', kind: 'reject_once', name: '거절' }],
             })
             if (check?.outcome?.optionId !== 'once') return send({ id: msg.id, error: { code: -1, message: '수정 권한 거절' } })

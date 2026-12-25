@@ -3,6 +3,7 @@ import type { CliAction, CliActivity, CliInventory, CliResult } from '../shared/
 import type { AgentDef } from './agents'
 import { CliScanner, type Examined, type ScanRoots } from './cli-inventory'
 import { install, installedVersion, runInstaller, UpdateError, verifyVersions, type InstallerRun } from './cli-installer'
+import { checkConnection } from './cli-connection'
 import type { SessionManager } from './sessions'
 
 type Manager = Pick<SessionManager, 'busyAgent' | 'agentChanged'>
@@ -12,6 +13,7 @@ type Context = {
   path: string
   defs(): AgentDef[]
   hidden(id: string): boolean
+  connection(def: AgentDef): Pick<AgentDef, 'id' | 'command' | 'login'> | undefined
   delegated(id: string): boolean
   connect(def: AgentDef, command: string, manager: Manager): void
   change(id: string, hidden: boolean, manager: Manager): void
@@ -19,8 +21,22 @@ type Context = {
   rescan(): void
 }
 type Row = Examined & { def: AgentDef }
-const actions: CliAction[] = ['connect','update', 'updateAll', 'uninstall', 'trash', 'hide', 'restore']
+const actions: CliAction[] = ['connect','update', 'updateAll', 'updateSelected', 'checkSelected', 'uninstall', 'trash', 'hide', 'restore']
 const invalid = () => new Error('잘못된 요청')
+// 요청한 ID를 모두 검증한 뒤에만 처리한다. 경로와 명령은 저장된 정의에서 읽는다.
+export function selectedClis(defs: AgentDef[], ids: unknown): AgentDef[] {
+  if (!Array.isArray(ids) || !ids.length || ids.length > defs.length) throw invalid()
+  const byId = new Map<string, AgentDef | null>()
+  for (const def of defs) byId.set(def.id, byId.has(def.id) ? null : def)
+  const result: AgentDef[] = []
+  for (const id of ids) {
+    const def = byId.get(id)
+    if (!def) throw invalid()
+    result.push(def)
+    byId.delete(id)
+  }
+  return result
+}
 const actionBusy = '이 CLI를 사용 중인 작업이 있어 건너뛰었습니다. 작업이 끝나면 다시 시도하세요.'
 const changed = '확인 중에 설치 위치나 설정이 바뀌었습니다. 새로고침 후 다시 시도하세요.'
 function detail(row: Row, uninstall: boolean) {
@@ -67,52 +83,78 @@ export class CliMaintenance {
     this.status.results.push({ id: row.def.id, name: row.def.name, state, message })
   }
 
-  async manage(op: unknown, id: unknown, ask: Ask, manager: Manager): Promise<CliActivity> {
-    if (!actions.includes(op as CliAction) || (op === 'updateAll' ? id !== undefined : typeof id !== 'string')) throw invalid()
+  async manage(op: unknown, id: unknown, ask: Ask, manager: Manager & Pick<SessionManager, 'cliModels'>): Promise<CliActivity> {
+    if (!actions.includes(op as CliAction)) throw invalid()
     if (this.running) throw new Error('다른 CLI 관리 작업이 진행 중입니다.')
     const action = op as CliAction
     const defs = this.ctx.defs()
-    const chosen = defs.filter(d => (action === 'updateAll' || d.id === id) && this.ctx.hidden(d.id) === (action === 'restore'))
-    if (action !== 'updateAll' && chosen.length !== 1) throw invalid()
+    const available = defs.filter(d => this.ctx.hidden(d.id) === (action === 'restore'))
+    const batch = action === 'updateSelected' || action === 'checkSelected'
+    if (action === 'updateAll' ? id !== undefined : !batch && typeof id !== 'string') throw invalid()
+    const chosen = action === 'updateAll' ? available : selectedClis(available, batch ? id : [id])
     this.status = { action, total: chosen.length, results: [] }
     try {
-      const rows = await this.read(this.scanner(), defs)
-      const targets = rows.filter(row => chosen.includes(row.def))
-      if (action === 'connect') {
-        const row = targets[0]
-        const {def} = row
-        const alt = await this.scanner().alternative(def)
-        if (!alt || this.inUse(def.id,manager)) this.result(row,'skipped',alt ? actionBusy : changed)
-        else {
-          const label = commandText({command:alt.path,args:def.args})
-          const ok = await ask('기존 ' + def.name + '에 찾은 경로를 연결할까요?\n\n' + label + (def.approval === 'auto' ? '\n\n이 CLI는 자동 허용 설정을 사용합니다.' : ''), '연결')
-          if (!ok) this.result(row,'canceled','연결하지 않았습니다.')
-          else if ((await this.scanner().alternative(def))?.fingerprint !== alt.fingerprint || this.inUse(def.id,manager)) this.result(row,'skipped',changed)
-          else {
-            this.ctx.connect(def,alt.path,manager)
-            this.result(row,'restored','기존 항목에 설치 위치를 연결했습니다.')
+      if (action === 'checkSelected') {
+        // 한 번에 하나씩 실행한다. 앞선 연결을 기다리는 동안 다른 작업이 시작될 수 있다.
+        for (const def of chosen) {
+          const { id, name } = def
+          this.status.currentId = id
+          this.status.current = name
+          this.status.phase = '연결 확인 중'
+          const busy = this.inUse(id, manager)
+          const connection = this.ctx.connection(def)
+          if (busy || !connection) {
+            this.status.results.push({ id, name, state: 'skipped', message: busy ? actionBusy : '실행 파일을 찾지 못했습니다.' })
+            continue
           }
+          const result = await checkConnection(connection, (cli, force) => manager.cliModels(cli, force))
+          this.status.results.push({ id, name, ...result })
         }
-      } else if (action === 'restore' || action === 'hide') {
-        const row = targets[0]
-        const hidden = action === 'hide'
-        if (this.inUse(row.def.id, manager)) this.result(row,'skipped',actionBusy)
-        else if (hidden && !await ask('WWG 목록에서 ‘' + row.def.name + '’ 항목을 제거할까요?\n\nMac의 프로그램과 대화 기록을 유지하고 연결된 예약만 끕니다. 기본 CLI는 ‘CLI 추가’에서 다시 표시할 수 있습니다.', '목록에서 제거')) {
-          this.result(row,'canceled','목록을 그대로 두었습니다.')
-        } else if (!this.ctx.defs().includes(row.def) || this.inUse(row.def.id,manager)) this.result(row,'skipped',changed)
-        else {
-          this.ctx.change(row.def.id,hidden,manager)
-          this.result(row,hidden ? 'removed' : 'restored',hidden ? 'WWG 목록에서 제거했습니다.' : 'WWG 목록에 다시 추가했습니다.')
-        }
-      } else await this.update(targets, rows, action, ask, manager)
+      } else {
+        await this.maintain(action, defs, chosen, ask, manager)
+      }
     } finally {
       this.locked.clear()
       this.status.action = undefined
       this.status.current = undefined
+      this.status.currentId = undefined
       this.status.phase = undefined
       this.ctx.rescan()
     }
     return this.activity()
+  }
+
+  private async maintain(action: Exclude<CliAction, 'checkSelected'>, defs: AgentDef[], chosen: AgentDef[], ask: Ask, manager: Manager) {
+    const rows = await this.read(this.scanner(), defs)
+    const byDef = new Map(rows.map(row => [row.def, row]))
+    const targets = chosen.map(def => byDef.get(def)!)
+    if (action === 'connect') {
+      const row = targets[0]
+      const {def} = row
+      const alt = await this.scanner().alternative(def)
+      if (!alt || this.inUse(def.id,manager)) this.result(row,'skipped',alt ? actionBusy : changed)
+      else {
+        const label = commandText({command:alt.path,args:def.args})
+        const ok = await ask('기존 ' + def.name + '에 찾은 경로를 연결할까요?\n\n' + label + (def.approval === 'auto' ? '\n\n이 CLI는 자동 허용 설정을 사용합니다.' : ''), '연결')
+        if (!ok) this.result(row,'canceled','연결하지 않았습니다.')
+        else if ((await this.scanner().alternative(def))?.fingerprint !== alt.fingerprint || this.inUse(def.id,manager)) this.result(row,'skipped',changed)
+        else {
+          this.ctx.connect(def,alt.path,manager)
+          this.result(row,'restored','기존 항목에 설치 위치를 연결했습니다.')
+        }
+      }
+    } else if (action === 'restore' || action === 'hide') {
+      const row = targets[0]
+      const hidden = action === 'hide'
+      if (this.inUse(row.def.id, manager)) this.result(row,'skipped',actionBusy)
+      else if (hidden && !await ask('WWG 목록에서 ‘' + row.def.name + '’ 항목을 제거할까요?\n\nMac의 프로그램과 대화 기록을 유지하고 연결된 예약만 끕니다. 기본 CLI는 ‘CLI 추가’에서 다시 표시할 수 있습니다.', '목록에서 제거')) {
+        this.result(row,'canceled','목록을 그대로 두었습니다.')
+      } else if (!this.ctx.defs().includes(row.def) || this.inUse(row.def.id,manager)) this.result(row,'skipped',changed)
+      else {
+        this.ctx.change(row.def.id,hidden,manager)
+        this.result(row,hidden ? 'removed' : 'restored',hidden ? 'WWG 목록에서 제거했습니다.' : 'WWG 목록에 다시 추가했습니다.')
+      }
+    } else await this.update(targets, rows, action, ask, manager)
   }
 
   private async update(targets: Row[], rows: Row[], action: CliAction, ask: Ask, manager: Manager) {
@@ -148,6 +190,7 @@ export class CliMaintenance {
     for (const row of work) {
       const { def, installer: plan, info } = row
       this.status.current = def.name
+      this.status.currentId = def.id
       this.status.phase = undefined
       const related = aliases(row)
       const check = async () => {

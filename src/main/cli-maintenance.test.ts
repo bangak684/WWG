@@ -46,7 +46,7 @@ function fixture() {
   const externalBusy = vi.fn((_id:string)=>false)
   const deactivate = vi.fn((_id:string)=>{})
   const store = () => createAgentStore(cfg,path,index,{roots,run,trash,reveal,externalBusy,deactivate})
-  const manager = { busyAgent: vi.fn((_id:string)=>false),agentChanged:vi.fn() }
+  const manager = { busyAgent: vi.fn((_id:string)=>false), agentChanged:vi.fn(), cliModels: vi.fn(async (_id:string, _force:boolean) => []) }
   const agents = store()
   const ctl = agents.maintenance
   const manage = (op:unknown,id?:unknown) => ctl.manage(op,id,ask,manager)
@@ -127,6 +127,64 @@ test('업데이트 대상은 메인에서만 결정하며 경로와 추가 인�
   f.link(f.file(join(f.brew,'Cellar','other','1.0.0','bin/opencode')),f.opencode)
   await f.manage('updateAll')
   expect(f.ask).not.toHaveBeenCalled()
+  expect(f.run).not.toHaveBeenCalled()
+})
+
+test('선택 관리는 숨긴 항목, 중복 ID, 잘못된 묶음을 작업 시작 전에 거절한다', async () => {
+  const f = fixture()
+  await f.manage('hide', 'opencode')
+  f.ask.mockClear()
+  for (const action of ['checkSelected', 'updateSelected']) {
+    for (const ids of [undefined, [], 'deepseek', ['deepseek', 'opencode'], ['deepseek', 'deepseek'], ['deepseek', 42], ['deepseek', '../dsh']]) {
+      await expect(f.manage(action, ids)).rejects.toThrow('잘못된 요청')
+    }
+  }
+  for (const action of ['uninstall', 'trash', 'hide', 'updateAll']) {
+    await expect(f.manage(action, ['deepseek'])).rejects.toThrow('잘못된 요청')
+  }
+  expect(f.ask).not.toHaveBeenCalled()
+  expect(f.manager.cliModels).not.toHaveBeenCalled()
+  expect(f.run).not.toHaveBeenCalled()
+  expect(f.ctl.running).toBe(false)
+})
+
+test('선택 업데이트는 고른 설치본만 한 번 확인하고 사용 중인 항목을 건너뛴다', async () => {
+  const f = fixture()
+  f.formula('omp','omp','19.6.0')
+  f.manager.busyAgent.mockImplementation(id => id === 'omp')
+  f.run.mockResolvedValue('"0.3.0-rc.2"')
+  const report = await f.manage('updateSelected', ['deepseek', 'omp'])
+  expect(report.total).toBe(2)
+  expect(report.results).toMatchObject([{id: 'omp', state: 'skipped'}, {id: 'deepseek', state: 'current'}])
+  expect(f.ask).toHaveBeenCalledTimes(1)
+  expect(f.ask.mock.calls[0][0]).not.toMatch(/OpenCode|Oh My Pi/)
+  expect(f.run.mock.calls.map(([cmd]) => cmd.file)).toEqual([f.npm])
+})
+
+test('연결 확인은 선택 순서와 진행 상태를 지키며 오류와 로그인, 바쁜 항목을 구별한다', async () => {
+  const f = fixture()
+  for (const command of ['npx', 'omp', 'muse']) f.file(f.cli(command))
+  f.manager.cliModels.mockImplementation(async (id, force) => {
+    expect(force).toBe(true)
+    expect(f.ctl.activity()).toMatchObject({action: 'checkSelected', currentId: id, total: 5})
+    if (id === 'deepseek') {
+      f.manager.busyAgent.mockImplementation(key => key === 'omp')
+      throw new Error('API_KEY=not-a-real-secret')
+    }
+    if (id === 'codex') throw new Error('로그인이 필요합니다')
+    return []
+  })
+  const report = await f.manage('checkSelected', ['deepseek', 'codex', 'omp', 'hermes', 'muse'])
+  expect(f.manager.cliModels.mock.calls).toEqual([['deepseek', true], ['codex', true], ['muse', true]])
+  expect(report.results).toMatchObject([
+    {id:'deepseek', state:'failed', message:'API_KEY=••••'},
+    {id:'codex', state:'login', login:'codex login'},
+    {id:'omp', state:'skipped', message:expect.stringContaining('작업')},
+    {id:'hermes', state:'skipped', message:expect.stringContaining('실행 파일')},
+    {id:'muse', state:'connected'},
+  ])
+  expect(report.currentId).toBeUndefined()
+  expect(f.ctl.running).toBe(false)
   expect(f.run).not.toHaveBeenCalled()
 })
 

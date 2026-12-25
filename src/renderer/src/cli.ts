@@ -1,4 +1,3 @@
-import { commandText, type AgentSettings } from '../../shared/agents'
 import { LOGIN_PROVIDER, type ProviderView } from '../../shared/providers'
 import { modelLabel, type ModelSettings } from '../../shared/models'
 import { CLAUDE, type AgentChoice, type EffortChoice, type ModelChoice, type SessionView, type WwgApi } from '../../shared/types'
@@ -85,19 +84,4 @@ export function pickerKey(key: string, column: 'cli' | 'model', index: number, c
   if (key === 'ArrowDown') return (index + 1) % count
   if (key === 'ArrowUp') return (index + count - 1) % count
   return null
-}
-
-export type ConnectionResult = { text: string; login?: string; failed?: boolean }
-
-export async function checkConnection(cli: Pick<AgentSettings, 'id' | 'command' | 'login'>, read: WwgApi['cliModels']): Promise<ConnectionResult> {
-  try {
-    const models = await read(cli.id, true)
-    return { text: models.length ? `연결됨 · 모델 ${models.length}개` : '연결됨 · 이 CLI는 모델 선택 목록을 제공하지 않습니다.' }
-  } catch (err) {
-    const message = errorText(err)
-    if (message.startsWith('로그인이 필요합니다')) {
-      return { text: '로그인이 필요합니다. 터미널에서 다음 명령을 한 번 실행해 로그인하세요.', login: cli.login ?? commandText({ command: cli.command, args: [] }) }
-    }
-    return { failed: true, text: message === '시간 초과' ? message : `연결 실패 · ${message}` }
-  }
 }

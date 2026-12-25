@@ -280,6 +280,41 @@ const split = JSON.stringify({ tasks: [
   { kind: 'writer', title: '인터페이스', task: '문서화', scope: ['api/README.md'] },
 ] })
 
+const broad = JSON.stringify({ tasks: JSON.parse(split).tasks.slice(0,2).map((t: object) => ({ ...t,scope:['src','README.md'] })) })
+
+test('범위 확인을 병렬로 시작하고 같은 파일이 남으면 첫 담당자의 완료 뒤에만 두 번째 쓰기를 연다', async () => {
+  const { req,desk,manager,prompts,answer,deps } = setup()
+  const root = desk.collaborate({ ...req,routing })
+  await wait()
+  await answer('main',broad)
+  await vi.waitFor(() => expect(prompts.map(p => p.stage)).toEqual(['plan','inspect','inspect']))
+  expect(manager.open.mock.calls.every(c => (c[3] as {reviewOnly:boolean}).reviewOnly)).toBe(true)
+  expect(prompts.slice(1).every(p => p.instructions.includes('구현하거나 변경하지 마세요'))).toBe(true)
+  await answer('k1','{"writes":["src/menu.ts"]}')
+  expect(prompts.at(-1)).toMatchObject({ key:'k3',stage:'build',instructions:expect.stringContaining('수정 범위 · src/menu.ts') })
+  await answer('k2','{"writes":["src/MENU.ts"]}')
+  expect(prompts).toHaveLength(4)
+  expect(root.team!.board!.tasks[1].conflicts).toEqual([1])
+  await answer('k3','첫 변경')
+  expect(prompts.at(-1)).toMatchObject({ key:'k4',stage:'build',instructions:expect.stringContaining('첫 변경') })
+  await desk.control(root.id,'cancel')
+  expect(new Desk(deps).get(root.id).team?.board).toEqual(root.team?.board)
+})
+
+test('수정 대상 확인 도중 취소하면 두 조회를 중단하고 늦게 도착한 결과로 쓰기를 열지 않는다', async () => {
+  const { req,desk,manager,prompts,answer } = setup()
+  const root = desk.collaborate({ ...req,routing })
+  await wait()
+  await answer('main',broad)
+  await vi.waitFor(() => expect(prompts.map(p => p.stage)).toEqual(['plan','inspect','inspect']))
+  await desk.control(root.id,'cancel')
+  expect(manager.interrupt.mock.calls.map(c => c[0]).sort()).toEqual(['k1','k2'])
+  await answer('k2','{"writes":["src/ui.ts"]}')
+  expect(prompts).toHaveLength(3)
+  expect(root.status).toBe('canceled')
+  expect(desk.active).toBe(0)
+})
+
 test('리드가 역할별 워커를 배정하고 검토자가 지정한 담당자만 재수정한 뒤 새 검증 세션을 연다', async () => {
   const { req, desk, manager, prompts, answer, state, deps } = setup()
   const root = desk.collaborate({ ...req, routing })

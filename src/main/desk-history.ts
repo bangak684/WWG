@@ -18,6 +18,7 @@ const board = z.object({
   tasks:z.array(z.object({
     id:z.number().int().positive(), kind:z.string().refine(v => Object.hasOwn(WORKERS,v)),
     title:z.string(), task:z.string(), scope:z.array(z.string()), after:z.array(z.number().int()),
+    writes:z.array(z.string()).optional(), conflicts:z.array(z.number().int()).optional(),
   })),
 })
 const stage = z.string().refine(v => Object.hasOwn(STAGES,v))

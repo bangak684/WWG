@@ -8,7 +8,7 @@ import { commandText, type AgentInput, type AgentSettings } from '../shared/agen
 import { CLAUDE, type AgentChoice } from '../shared/types'
 import { acpSdk } from './acp'
 import { saveJson } from './json-file'
-import { CliMaintenance, type CliOptions } from './cli-maintenance'
+import { CliMaintenance, selectedClis, type CliOptions } from './cli-maintenance'
 import type { SessionManager } from './sessions'
 
 // ACP(Agent Client Protocol)를 stdio로 말하는 명령 하나가 에이전트 하나다
@@ -115,6 +115,7 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
 
   const maintenance = new CliMaintenance({
     path, defs: () => all, hidden, delegated: id => delegates.has(id),
+    connection: ({ id, command }) => resolveCommand(command) ? { id, command, login: preset(id)?.login } : undefined,
     rescan: () => { found = scan() },
     disable(ids) {
       const enabled = { ...data.enabled }
@@ -185,11 +186,19 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
         return { id, name, command, args, preset: !!base, login: base?.login, installed: found.has(id), enabled: enabled(def) }
       })
     },
-    setEnabled(id: string, value: unknown) {
+    setEnabled(id: unknown, value: unknown) {
       ensureIdle()
-      if (!all.some((a) => a.id === id && !hidden(id)) || typeof value !== 'boolean') bad()
-      if (id === CLAUDE && value && !claudePath()) throw new Error(CLAUDE_MISSING)
-      save({ ...data, enabled: { ...data.enabled, [id]: value } })
+      if (typeof value !== 'boolean') bad()
+      const batch = Array.isArray(id)
+      const chosen = selectedClis(all.filter(def => !hidden(def.id)), batch ? id : [id])
+      const next = { ...data.enabled }
+      for (const def of chosen) {
+        if (value && (batch || def.id === CLAUDE) && !resolveCommand(def.command)) {
+          throw new Error(def.id === CLAUDE ? CLAUDE_MISSING : def.name + ' 실행 파일을 찾지 못했습니다. 설치 상태를 새로고침하세요.')
+        }
+        next[def.id] = value
+      }
+      save({ ...data, enabled: next })
     },
     async save(value: unknown, ask: (message: string, yes: string) => Promise<boolean>, manager: AgentSessions) {
       ensureIdle()

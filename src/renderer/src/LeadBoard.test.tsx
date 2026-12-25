@@ -29,6 +29,26 @@ test('배정, 승인, 선행 작업 대기와 재시도 시 마지막 상태를 
   expect(next).toContain('1 / 2 구현')
 })
 
+test('범위 확인은 구현 완료로 세지 않고 동시 실행과 대기 사유를 구별한다', () => {
+  const tasks = board.tasks.map((t,i) => ({ ...t,scope:['.'],writes:[i ? 'src/ui.ts' : 'src/api.ts'],after:[] as number[] }))
+  const record = { ...root,team:{ ...root.team!,board:{ ...board,tasks } } }
+  const running = { ...job, status:'running' as const }
+  const peer = { ...running,id:'C',step:{...running.step!,taskId:2} }
+  const render = (jobs: Job[]) => renderToStaticMarkup(<LeadBoard root={record} jobs={jobs} views={{}} open={vi.fn()} />)
+  const html = render([running,peer])
+  expect(html).toContain('2명 동시 실행 중')
+  expect(html).toContain('src/api.ts')
+  expect(html).not.toContain('프로젝트 전체')
+  const checking = { ...running,step:{ ...running.step!,stage:'inspect' as const } }
+  expect(render([checking])).toContain('수정 범위 확인 중')
+  expect(render([{ ...checking,status:'done' }])).toContain('0 / 2 구현')
+  record.team.board.parallel = 1
+  expect(render([running])).toContain('자리 대기')
+  Object.assign(tasks[1],{ after:[1],conflicts:[1] })
+  expect(render([running])).toContain('수정 범위 겹침 #1')
+  expect(render([running])).not.toContain('선행 작업 대기')
+})
+
 test('현재 리드의 실제 계획 응답에만 작업별 목록을 보여 준다', () => {
   const jobs: Job[] = [root, { ...job, step: { stage: 'plan', round: 0 }, answer: '계획 원본' }]
   const render = (key: string) => renderToStaticMarkup(<LeadPlans.Provider value={plansFor(jobs,{ ...identity,key,sessionId:null })}>

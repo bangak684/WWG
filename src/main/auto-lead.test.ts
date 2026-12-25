@@ -137,6 +137,33 @@ test('일반 채팅에서 직접 답변, 자동 분담, 검토, 원래 대화에
   expect(desk.active).toBe(0)
 }, 12000)
 
+test.each(['native','text'] as const)('같은 프로젝트를 맡은 두 ACP 프로세스가 동시에 승인을 받고 둘째부터 파일을 수정한다 · %s', async method => {
+  const { root, desk, view, manager, send, prompts } = await setup(false,false,method)
+  await send('도구로 동시 승인 분담')
+  const builders = () => desk.jobs.filter(j => j.step?.stage === 'build')
+  // 첫 요청을 풀어 주지 않아도 별개 프로세스의 두 번째 요청까지 도착해야 한다.
+  await vi.waitFor(() => expect(builders().map(j => j.status)).toEqual(['waiting','waiting']), { timeout:6000 })
+  const first = builders().find(j => j.step!.taskId === 1)!
+  const second = builders().find(j => j.step!.taskId === 2)!
+  expect(first.sessionId).toBeTruthy()
+  expect(second.sessionId).toBeTruthy()
+  expect(first.sessionId).not.toBe(second.sessionId)
+  expect(desk.jobs.filter(j => j.step?.stage === 'inspect')).toHaveLength(method === 'native' ? 0 : 2)
+  expect(desk.jobs.find(j => j.team)?.team?.board?.tasks).toMatchObject([
+    { scope:['.'],writes:['core.txt'],after:[] }, { scope:['.'],writes:['ui.txt'],after:[] },
+  ])
+  await manager.answer(second.key!, 't1', { kind:'allow' })
+  await vi.waitFor(() => expect(second.status).toBe('done'))
+  expect(first.status).toBe('waiting')
+  expect(readFileSync(join(root,'ui.txt'),'utf8').trim()).toBe('real ui change')
+  expect(existsSync(join(root,'core.txt'))).toBe(false)
+  expect(desk.jobs.some(j => j.step?.stage === 'review')).toBe(false)
+  await manager.answer(first.key!, 't1', { kind:'allow' })
+  await vi.waitFor(() => expect(view.teamResult?.status).toBe('done'),{ timeout:6000 })
+  expect(readFileSync(join(root,'core.txt'),'utf8').trim()).toBe('real core change')
+  expect(prompts()).toHaveLength(method === 'native' ? 6 : 8)
+},15000)
+
 test('대기열의 개별 전송 모드와 단독/계획 모드를 지키고 잘못된 배정은 실행하지 않는다', async () => {
   const { root, desk, view, send, replies } = await setup()
   await send('대화')

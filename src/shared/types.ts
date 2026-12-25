@@ -1,4 +1,4 @@
-import type { CliAction, CliActivity, CliInventory } from './cli'
+import type { CliRequest, CliActivity, CliInventory } from './cli'
 import type { AgentInput, AgentSettings } from './agents'
 import type { Archived } from './archive'
 import type { CompactSettings } from './compaction'
@@ -187,10 +187,10 @@ export interface WwgApi {
   cliInventory(search?: string): Promise<CliInventory>
   revealCli(id: string): Promise<void>
   cliActivity(): Promise<CliActivity>
-  manageCli(action: CliAction, id?: string): Promise<CliActivity>
+  manageCli(...request: CliRequest): Promise<CliActivity>
   agentSettings(): Promise<AgentSettings[]>
   saveAgent(input: AgentInput): Promise<boolean>
-  setAgentEnabled(id: string, enabled: boolean): Promise<void>
+  setAgentEnabled(id: string | string[], enabled: boolean): Promise<void>
   removeAgent(id: string): Promise<void>
   agents(): Promise<AgentChoice[]> // 첫 항목이 Claude
   open(dir: string, sessionId: string | null, agent?: string, options?: OpenOptions): Promise<SessionView> // agent와 options는 새 세션에만 쓴다

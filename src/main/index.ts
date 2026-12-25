@@ -473,7 +473,7 @@ async function startApp() {
       active ? '진행 중이거나 대기 중인 세션 ' + active + '개가 종료됩니다.' : '',
       pending.total ? '전송 대기 ' + pending.total + '개 중 글 ' + pending.saved + '개는 작업함에서 복구할 수 있습니다. 자동 전송되지는 않습니다.' : '',
       pending.images ? '대기 중인 첨부 이미지 ' + pending.images + '장은 종료하면 사라집니다.' : '',
-      updating ? 'CLI 관리 작업이 아직 끝나지 않았습니다. 지금 종료하면 설치가 중단될 수 있습니다.' : '',
+      updating ? 'CLI 관리 작업이 아직 끝나지 않았습니다. 지금 종료하면 진행 중인 작업이 중단될 수 있습니다.' : '',
       unsaved ? `초안 ${unsaved}개의 변경 사항을 저장하지 못했습니다. 종료하면 변경 사항이 사라집니다. 취소 후 작업함에서 저장을 다시 시도할 수 있습니다.` : '',
     ].filter(Boolean).join('\n\n')
     void ask(message, unsaved ? '저장하지 않고 종료' : '종료').then(async (yes) => {

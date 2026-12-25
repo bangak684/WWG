@@ -8,7 +8,13 @@ export type Role = { id: string; name: string; instructions: string; agent: stri
 export type TeamSlot = 'build' | 'review' | 'test'
 export const WORKERS = { worker: '워커', front: '프론트 워커', heavy: '헤비 워커', writer: '라이터' } as const
 export type WorkerKind = keyof typeof WORKERS
-export type Assignment = { id: number; kind: WorkerKind; title: string; task: string; scope: string[]; after: number[] }
+export type Assignment = {
+  id: number; kind: WorkerKind; title: string; task: string; scope: string[]; writes?: string[]
+  // after 중 WWG가 수정 범위 충돌 때문에 추가한 번호만 따로 기록한다.
+  after: number[]; conflicts?: number[]
+}
+export const writePaths = (task: Assignment) => task.writes ?? task.scope
+export const prerequisites = (task: Assignment) => task.after.filter(id => !task.conflicts?.includes(id))
 export const MAX_ASSIGNMENTS = 6
 export const MAX_WORKERS = 4
 export type TeamRouting = {
@@ -53,7 +59,8 @@ export function outcomeLabel(outcome: Verdict, board?: TeamBoard, level?: TeamLe
   return level === 'quick' ? '테스트 통과' : OUTCOMES.pass
 }
 export const stageLabel = (stage: Stage, board?: TeamBoard) =>
-  board?.inspect && stage === 'review' ? '근거 교차 검토' : STAGES[stage]
+  board?.inspect && stage === 'review' ? '근거 교차 검토' :
+    board && !board.inspect && stage === 'inspect' ? '수정 범위 확인' : STAGES[stage]
 export type TeamInput = {
   key: string; prompt: string; build: string; review: string; test: string; limit: number; level?: TeamLevel
   roles?: Record<TeamSlot, Role> // AI가 정한 역할을 그대로 쓴다. 없으면 build/review/test id로 설정의 역할을 찾는다

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
-import { readBoard, dispatchTasks, repairTasks } from './team-routing'
+import { readBoard, dispatchTasks, narrowWrites, repairTasks } from './team-routing'
 
 const item = (path: string, after: number[] = []) => ({ kind: 'worker', title: '구현', task: '수정 후 검증', scope: [path], after })
 const parse = (...tasks: unknown[]) => readBoard(JSON.stringify({ tasks }), 2)
@@ -11,6 +11,47 @@ test('같은 경로와 상위 폴더, 대소문자와 유니코드 조합 충돌
   const board = parse(item('src/화면/'), item('Src/화면/a.ts'.normalize('NFD')), item('src/화면2'), item('src', [1]), item('.'), item('README.md'))
   expect(board.tasks.map(t => t.after)).toEqual([[], [1], [], [1, 2, 3], [1, 2, 3, 4], [5]])
   expect(board.notice).toBeUndefined()
+})
+
+test('공통으로 읽는 경로는 겹쳐도 수정 대상만으로 충돌을 판단하고 명시한 순서는 유지한다', () => {
+  const task = (path: string, after: number[] = []) => ({ ...item('.',after), writes:[path] })
+  const board = parse(task('ui/화면.ts'),task('ui/다른.ts'),task('UI/화면.ts'.normalize('NFD')),task('src/a.ts',[1]),task('ui'))
+  expect(board.tasks.map(t => t.after)).toEqual([[],[],[1],[1],[1,2,3]])
+  expect(board.tasks.map(t => t.conflicts)).toEqual([undefined,undefined,[1],undefined,[1,2,3]])
+  expect(parse({ ...item('src'),writes:['src/파일.ts'] }).notice).toBeUndefined()
+  for (const writes of [[], ['.'], ['src2/escape'], ['../out'], ['src/../other'], ['src/.git/config'], ['src/*'], ['/private/other']]) {
+    expect(parse({ ...item('src'),writes }).notice).toBeTruthy()
+  }
+  expect(readBoard(JSON.stringify({tasks:[task('src')] }),2,true).tasks).toEqual([])
+})
+
+test('추가 확인은 원래 담당 범위 안에서만 충돌을 해소하며 선행 작업을 변경할 수 없다', () => {
+  const board = parse(item('src'),item('src'),item('src',[1]))
+  const [a,b,c] = board.tasks
+  for (const reply of ['{}','대답', '{"writes":["."]}', '{"writes":["src/a"],"after":[]}', '{"writes":["src/../b"]}', '{"writes":["src2/x"]}']) {
+    expect(narrowWrites(board,b,reply)).toBe(false)
+    expect(b.after).toEqual([1])
+  }
+  expect(narrowWrites(board,a,'{"writes":["src/a.ts"]}')).toBe(true)
+  expect(narrowWrites(board,b,'{"writes":["src/b.ts"]}')).toBe(true)
+  expect(narrowWrites(board,c,'{"writes":["src/c.ts"]}')).toBe(true)
+  expect(narrowWrites(board,a,'{"writes":["src"]}')).toBe(false)
+  expect(board.tasks.map(t => t.after)).toEqual([[],[],[1]])
+})
+
+test('같은 파일, 필수 선행 결과, 동시 작업 1명 설정에는 추가 확인 없이 순서대로 실행한다', async () => {
+  for (const board of [parse(item('src/a.ts'),item('src/a.ts')),parse(item('.'),item('.',[1])),
+    { ...parse(item('.'),item('.')), parallel:1 }]) {
+    const order: string[] = []
+    const prepare = vi.fn(async () => {})
+    await dispatchTasks(board,board.tasks,async t => {
+      order.push('시작' + t.id)
+      await Promise.resolve()
+      order.push('종료' + t.id)
+    }, prepare)
+    expect(order).toEqual(['시작1','종료1','시작2','종료2'])
+    expect(prepare).not.toHaveBeenCalled()
+  }
 })
 
 test('모델은 권한과 경로, 모델 종류나 병렬도 상한을 바꿀 수 없다', () => {

@@ -17,8 +17,9 @@ export const teamFields = {
     kind: z.enum(['worker','front','heavy','writer']).describe('일반, 화면, 고난도, 문서 담당'),
     title: z.string().trim().min(1).max(100),
     task: z.string().trim().min(1).max(2000).describe('독립적으로 진행할 목표, 필요한 맥락과 확인 기준'),
-    scope: z.array(z.string().min(1).max(240)).min(1).max(24).describe('프로젝트 상대 경로. 불확실하면 ["."]'),
-    after: z.array(z.number().int().positive()).max(MAX_ASSIGNMENTS).optional().describe('먼저 끝날 앞 작업 번호, 1부터'),
+    scope: z.array(z.string().min(1).max(240)).min(1).max(24).describe('프로젝트 상대 경로. 조사 또는 담당 범위, 모르면 ["."]'),
+    writes: z.array(z.string().min(1).max(240)).min(1).max(24).optional().describe('구현 시 scope 안에서 실제로 수정할 파일만 지정. 담당자별로 나누고 공통 참조 파일은 제외'),
+    after: z.array(z.number().int().positive()).max(MAX_ASSIGNMENTS).optional().describe('결과가 꼭 필요한 앞 작업 번호만 지정(1부터). 동시에 시작할 작업은 생략'),
   })).min(1).max(MAX_ASSIGNMENTS),
 }
 export const teamProposal = z.strictObject(teamFields)

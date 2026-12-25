@@ -73,6 +73,23 @@ test('기존 agents.json의 덮어쓰기와 직접 고른 쓰기를 다시 켜�
   expect(createAgentStore(file, path, index).enabled.map((a) => a.id)).toEqual(['muse'])
 })
 
+test('새 대화에 표시할 하네스를 한 번에 저장하고 잘못된 선택은 일부만 저장하지 않는다', async () => {
+  const { dir, file, path, index, call } = setup()
+  for (const command of ['claude', 'muse', 'omp']) writeFileSync(join(dir, command), '', { mode: 0o755 })
+  await call('agentSettings')
+  await call('setAgentEnabled', ['muse', 'omp'], false)
+  expect(await call('agents')).toEqual([])
+  await call('setAgentEnabled', ['claude', 'muse'], true)
+  expect(createAgentStore(file, path, index, { roots: { home: dir, prefixes: [] } }).choices.map(a => a.id)).toEqual(['claude', 'muse'])
+  const saved = readFileSync(file, 'utf8')
+  for (const ids of [[], ['muse', 'muse'], ['muse', 'bogus'], ['muse', 1]]) {
+    await expect(call('setAgentEnabled', ids, false)).rejects.toThrow('잘못된 요청')
+  }
+  await expect(call('setAgentEnabled', ['omp', 'hermes'], true)).rejects.toThrow('실행 파일')
+  expect(readFileSync(file, 'utf8')).toBe(saved)
+  expect(await call('agents')).toMatchObject([{id:'claude'}, {id:'muse'}])
+})
+
 test('Claude는 다른 CLI처럼 기본 꺼짐이고 스위치로 켜고 끈다', async () => {
   const { dir, call, agents } = setup()
   expect(agents.claudePath()).toBeUndefined()
@@ -151,6 +168,19 @@ test('더한 CLI를 즉시 새 세션에서 쓰고 실행 중에는 고치거나
   await expect(call('saveAgent', { ...fake, id })).rejects.toThrow('실행 중')
   await expect(call('removeAgent', id)).rejects.toThrow('실행 중')
   expect(ask).toHaveBeenCalledTimes(1)
+})
+
+test('IPC에서 두 로컬 ACP 하네스를 확인해도 활성화 상태와 대화 목록은 그대로다', async () => {
+  const { dir, call } = setup([{ ...fake, id: 'one' }, { ...fake, id: 'two' }])
+  await call('setAgentEnabled', ['one', 'two'], false)
+  const report = await call('manageCli', 'checkSelected', ['two', 'one'])
+  expect(report).toMatchObject({total: 2, results: [
+    {id: 'two', state: 'connected', modelCount: 2},
+    {id: 'one', state: 'connected', modelCount: 2},
+  ]})
+  expect(await call('cliActivity')).toEqual(report)
+  expect(await call('agents')).toEqual([])
+  expect(await call('sessions', dir)).toEqual([])
 })
 
 test('끄면 새 세션·예약·하위 도구에서 빠지고 지난 세션 이어 하기와 연결 확인은 된다', async () => {

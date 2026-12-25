@@ -86,6 +86,7 @@ export function Settings({ update, desk, onDeskData, look, onLook, agents, onAge
   const box = useRef<HTMLDialogElement>(null)
   const backdrop = useBackdropClose()
   const [section, setSection] = useState<Section>(start ?? lastSection)
+  const [accounts, setAccounts] = useState(false)
   lastSection = section
   useEffect(() => {
     box.current?.showModal()
@@ -103,7 +104,7 @@ export function Settings({ update, desk, onDeskData, look, onLook, agents, onAge
             key={id}
             className={SECTION_BREAK.has(id) ? 'row settings-item settings-item-break' : 'row settings-item'}
             aria-current={section === id ? 'true' : undefined}
-            onClick={() => setSection(id)}
+            onClick={() => { setSection(id); setAccounts(false) }}
           >
             <Glyph name={SECTION_ICON[id]} size={14} />
             <span>{name}</span>
@@ -119,9 +120,17 @@ export function Settings({ update, desk, onDeskData, look, onLook, agents, onAge
           {section === 'look' && <LookPicker look={look} onChange={onLook} />}
           {section === 'providers' && (
             <>
-              <ProviderSettings state={providers} onChange={onProviders} />
-              <CoralSettings />
-              <CliManager onAgents={onAgents} onRemoved={onSessionsChanged} run={run} />
+              <div className="cli-views" role="group" aria-label="CLI 설정 화면">
+                <button type="button" aria-pressed={!accounts} onClick={() => setAccounts(false)}>하네스 관리</button>
+                <button type="button" aria-pressed={accounts} onClick={() => setAccounts(true)}>계정 및 API 키</button>
+              </div>
+              <div hidden={accounts}>
+                <CliManager onAgents={onAgents} onRemoved={onSessionsChanged} run={run} />
+              </div>
+              <div hidden={!accounts}>
+                <ProviderSettings state={providers} onChange={onProviders} />
+                <CoralSettings />
+              </div>
             </>
           )}
           {section === 'desktop' && <ConnectionSettings data={desk} onData={onDeskData} />}
