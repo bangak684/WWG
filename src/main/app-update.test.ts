@@ -247,13 +247,13 @@ function preview(version: string) {
     assets: [{ ...release.assets[0], name: 'WWG-' + version + '-mac-arm64.zip' }] }
 }
 
-test('테스트 채널은 정규판과 분리해 0.0.9, 0.0.10, 0.0.11을 숫자로 비교한다', async () => {
-  const newest = preview('0.0.11')
-  const invalid = preview('0.0.12')
+test('테스트 채널은 정규판과 분리해 0.11.9, 0.11.10, 0.11.11을 숫자로 비교한다', async () => {
+  const newest = preview('0.11.11')
+  const invalid = preview('0.11.12')
   const list = [
-    { ...invalid, draft: true }, { ...invalid, prerelease: false }, preview('0.0.9'),
-    preview('0.0.012'), preview('0.0.12-test.2'), preview('0.2.1'), preview('0.1.0'),
-    release, newest, preview('0.0.10'), null,
+    { ...invalid, draft: true }, { ...invalid, prerelease: false }, preview('0.11.9'),
+    preview('0.11.012'), preview('0.11.12-test.2'), preview('0.2.1'), preview('0.12.1'), preview('0.0.99'), preview('0.1.0'),
+    release, newest, preview('0.11.10'), null,
   ]
   const request = vi.fn(async (input: Parameters<typeof fetch>[0]) => Response.json(
     String(input).endsWith('/latest') ? release : list))
@@ -261,47 +261,84 @@ test('테스트 채널은 정규판과 분리해 0.0.9, 0.0.10, 0.0.11을 숫자
   expect(request).toHaveBeenCalledTimes(1)
   const found = await latestPackage('0.11.0', request, undefined, 'test')
   expect(request).toHaveBeenCalledWith('https://api.github.com/repos/bangak684/WWG/releases?per_page=100', expect.anything())
-  expect(found).toEqual({ version: '0.0.11', sha256: digest, size: 1234,
-    url: 'https://github.com/bangak684/WWG/releases/download/v0.0.11/WWG-0.0.11-mac-arm64.zip' })
-  expect(newerPackage('0.0.9', release, [preview('0.0.10')])?.version).toBe('0.0.10')
-  expect(newerPackage('0.0.10', release, list)?.version).toBe('0.0.11')
-  expect(newerPackage('0.0.11', release, list)).toBeNull()
-  expect(newerPackage('0.0.12', release, list)).toBeNull()
-  expect(() => newerPackage('0.0.9', newest)).toThrow()
-  expect(() => newerPackage('0.0.9', release, {})).toThrow('테스트')
-  expect(() => newerPackage('0.0.9', release, [{ ...newest, assets: [] }])).toThrow('ZIP')
-  expect(() => newerPackage('0.0.9', release, [{ ...newest, assets: [...newest.assets, ...newest.assets] }])).toThrow('ZIP')
+  expect(found).toEqual({ version: '0.11.11', sha256: digest, size: 1234,
+    url: 'https://github.com/bangak684/WWG/releases/download/v0.11.11/WWG-0.11.11-mac-arm64.zip' })
+  expect(newerPackage('0.11.9', release, [preview('0.11.10')])?.version).toBe('0.11.10')
+  expect(newerPackage('0.11.10', release, list)?.version).toBe('0.11.11')
+  expect(newerPackage('0.11.11', release, list)).toBeNull()
+  expect(newerPackage('0.11.12', release, list)).toBeNull()
+  expect(() => newerPackage('0.11.9', newest)).toThrow()
+  expect(() => newerPackage('0.11.9', release, {})).toThrow('테스트')
+  expect(() => newerPackage('0.11.9', release, [{ ...newest, assets: [] }])).toThrow('ZIP')
+  expect(() => newerPackage('0.11.9', release, [{ ...newest, assets: [...newest.assets, ...newest.assets] }])).toThrow('ZIP')
 })
 
-test('정규판과 테스트판의 공개 시점, 직접 정규 전환, 기존 정규판, 1.0.0 출시를 구분한다', () => {
-  const time = (day: number) => '2026-12-' + day + 'T00:00:00Z'
-  const regular = { ...release, published_at: time(22) }
-  const older = { ...preview('0.0.10'), published_at: time(21) }
-  const newer = { ...preview('0.0.11'), published_at: time(23) }
-  expect(newerPackage('0.0.6', regular)).toEqual(pkg)
-  expect(newerPackage('0.0.10', regular, [older])).toEqual(pkg)
-  expect(newerPackage('0.11.0', regular, [older])).toBeNull()
-  expect(newerPackage('0.11.0', regular, [newer])?.version).toBe('0.0.11')
-  expect(newerPackage('0.0.11', regular, [newer])).toBeNull()
-  expect(newerPackage('0.0.11', regular)).toEqual(pkg)
-  expect(newerPackage('0.0.11', { ...preview('0.0.6'), prerelease: false })).toBeNull()
-  expect(newerPackage('0.0.12', regular, [])).toBeNull()
-  expect(newerPackage('0.10.0', regular, [])).toEqual(pkg)
-  const launched = { ...preview('1.0.0'), prerelease: false }
-  expect(newerPackage('0.0.11', launched, [newer])?.version).toBe('1.0.0')
-  expect(newerPackage('1.0.0', launched, [newer])).toBeNull()
+function regular(version: string) {
+  return { ...preview(version), prerelease: false }
+}
+
+test('정규판의 마지막 번호만 올리고 새 정규판에 맞춰 테스트 번호를 다시 시작한다', () => {
+  const base = regular('0.2.0')
+  const first = preview('0.2.1')
+  const old = preview('0.0.9')
+  const next = regular('0.3.0')
+  expect(newerPackage('0.2.0', base, [first, old])?.version).toBe('0.2.1')
+  expect(newerPackage('0.2.1', base, [preview('0.2.2')])?.version).toBe('0.2.2')
+  expect(newerPackage('0.2.0', base, [old, preview('0.3.1')])).toBeNull()
+  expect(newerPackage('0.2.1', base, [])).toBeNull()
+  expect(newerPackage('0.2.1', base)?.version).toBe('0.2.0')
+  expect(newerPackage('0.3.1', base)).toBeNull()
+  expect(newerPackage('0.2.11', next, [preview('0.2.99')])?.version).toBe('0.3.0')
+  expect(newerPackage('0.3.0', next, [preview('0.2.99'), preview('0.3.1')])?.version).toBe('0.3.1')
+  expect(newerPackage('0.3.1', next, [preview('0.3.1')])).toBeNull()
+  expect(newerPackage('0.2.1', regular('1.0.0'), [first])?.version).toBe('1.0.0')
+  expect(newerPackage('1.0.0', regular('1.0.1'), [first])?.version).toBe('1.0.1')
+})
+
+test('기존 테스트판을 읽되 새 테스트 대상으로 재사용하지 않는다', () => {
+  const base = regular('0.2.0')
+  expect(newerPackage('0.0.6', base)?.version).toBe('0.2.0')
+  expect(newerPackage('0.0.9', base, [preview('0.0.10')])).toBeNull()
+  expect(newerPackage('0.0.9', base, [preview('0.2.1')])?.version).toBe('0.2.1')
+  expect(newerPackage('0.0.9', base)?.version).toBe('0.2.0')
+  expect(newerPackage('0.0.9', regular('0.0.6'))).toBeNull()
+  expect(newerPackage('0.0.9', regular('0.3.0'), [])?.version).toBe('0.3.0')
+})
+
+test('정규판에서 첫 테스트판으로 갈 때도 일치하는 차등 패치를 선택한다', () => {
+  const first = preview('0.2.1')
+  const name = 'WWG-0.2.0-to-0.2.1-mac-arm64.delta'
+  const tests = [{ ...first, assets: [...first.assets, { ...patch, name }] }]
+  expect(newerPackage('0.2.0', regular('0.2.0'), tests)?.delta).toMatchObject({
+    from_version: '0.2.0', url: 'https://github.com/bangak684/WWG/releases/download/v0.2.1/' + name,
+  })
+  expect(newerPackage('0.2.0', regular('0.2.0'), [first])?.delta).toBeUndefined()
+  expect(newerPackage('0.0.9', regular('0.2.0'), tests)?.delta).toBeUndefined()
+})
+
+test('테스트판의 다음 빌드와 다음 정규판에서 설치본과 일치하는 패치만 사용한다', () => {
+  const test = preview('0.2.2')
+  const next = regular('0.3.0')
+  const deltaFor = (from: string, to: string) => ({ ...patch, name: 'WWG-' + from + '-to-' + to + '-mac-arm64.delta' })
+  const tests = [{ ...test, assets: [...test.assets, deltaFor('0.2.1', '0.2.2')] }]
+  expect(newerPackage('0.2.1', regular('0.2.0'), tests)?.delta?.from_version).toBe('0.2.1')
+  expect(newerPackage('0.2.0', regular('0.2.0'), tests)?.delta).toBeUndefined()
+  const stable = { ...next, assets: [...next.assets, deltaFor('0.2.0', '0.3.0'), deltaFor('0.2.2', '0.3.0')] }
+  expect(newerPackage('0.2.0', stable)?.delta?.from_version).toBe('0.2.0')
+  expect(newerPackage('0.2.2', stable, tests)?.delta?.from_version).toBe('0.2.2')
+  expect(newerPackage('0.2.1', stable, tests)?.delta).toBeUndefined()
 })
 
 test('테스트판 패치는 macOS 빌드 번호와 연속된 테스트 번호가 일치할 때만 사용한다', async () => {
-  const next = preview('0.0.10')
-  const name = 'WWG-0.0.9-to-0.0.10-mac-arm64.delta'
+  const next = preview('0.11.10')
+  const name = 'WWG-0.11.9-to-0.11.10-mac-arm64.delta'
   const testRelease = { ...next, assets: [...next.assets, { ...patch, name }] }
   const request = async (input: Parameters<typeof fetch>[0]) =>
     Response.json(String(input).endsWith('/latest') ? release : [testRelease])
-  const check = (bundle: string) => latestPackage('0.0.9', request, async () => bundle, 'test')
-  expect((await check('0.0.9'))?.delta).toMatchObject({ from_version: '0.0.9',
-    url: 'https://github.com/bangak684/WWG/releases/download/v0.0.10/' + name })
-  expect((await check('0.0.8'))?.delta).toBeUndefined()
+  const check = (bundle: string) => latestPackage('0.11.9', request, async () => bundle, 'test')
+  expect((await check('0.11.9'))?.delta).toMatchObject({ from_version: '0.11.9',
+    url: 'https://github.com/bangak684/WWG/releases/download/v0.11.10/' + name })
+  expect((await check('0.11.8'))?.delta).toBeUndefined()
   expect(newerPackage('0.10.0', release, [testRelease])?.delta).toBeUndefined()
 })
 
@@ -331,7 +368,7 @@ test('채널 전환 시 지난 조회의 성공과 오류, 다운로드 후보�
     latest.mockImplementationOnce(async () => {
       await pending
       if (fail) throw Error('offline')
-      return newerPackage('0.11.0', release, [preview('0.0.10')])
+      return newerPackage('0.11.0', release, [preview('0.11.10')])
     }).mockResolvedValueOnce(null)
     const first = updates.setChannel('test')
     expect(updates.snapshot()).toMatchObject({ channel: 'test', phase: 'checking' })

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { compareVersions, updateVersion } from '../../src/shared/update-version.ts'
+import { compareVersions, testFor, updateVersion } from '../../src/shared/update-version.ts'
 import { parsedVersion, zipName } from './files.mjs'
 
 const repo = 'bangak684/WWG'
@@ -47,19 +47,19 @@ export function remote({ action, from, to, confirm }, { files, previous }, gh = 
   }
   const target = parsedVersion(to), source = parsedVersion(from)
   const testing = target.test
-  if (testing === source.test && compareVersions(target, source) <= 0) throw Error('버전을 낮출 수 없습니다.')
-  // 테스트 번호는 정규 번호와 독립적이다. 첫 테스트판을 게시할 때만 정규판을 기준으로 확인한다.
+  if (compareVersions(target, source) <= 0) throw Error('버전을 낮출 수 없습니다.')
+  // 새 정규판의 첫 테스트는 정규판을 기준으로 한다. 지난 계열의 테스트는 제외한다.
   const latest = () => {
     const stable = api('/latest')
     if (!testing) return stable
     const base = updateVersion(stable.tag_name?.slice(1))
-    if (!base || base.test || base.major > 0) throw Error('최신 정규 릴리스를 확인할 수 없습니다.')
+    if (!base || !testFor(base, target)) throw Error('최신 정규판의 마지막 번호를 올린 테스트판만 게시할 수 있습니다.')
     checkRelease(stable, base.value)
     let best = stable, highest = base
     for (const release of api('?per_page=100')) {
       if (release.draft || !release.prerelease || !release.tag_name?.startsWith('v')) continue
       const version = updateVersion(release.tag_name.slice(1))
-      if (version?.test && (!highest.test || compareVersions(version, highest) > 0)) {
+      if (version && testFor(base, version) && compareVersions(version, highest) > 0) {
         best = release
         highest = version
       }

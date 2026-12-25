@@ -48,6 +48,38 @@ let copy = ''
 Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (s: string) => { copy = s } } })
 Object.assign(window, {
   copied: () => copy,
+  async checkComposer(view: SessionView) {
+    applyLook({ theme: 'wwg', mode: 'light' })
+    const noop = () => {}
+    const model = 'Abliterated · DeepSeek Harness · ' + 'long-model-name-'.repeat(8)
+    const models = [{ value: model, displayName: model, supportsAutoMode: true, supportsFastMode: true }]
+    const failures: string[] = []
+    for (const agent of ['deepseek', 'claude']) for (const state of ['idle', 'running'] as const) {
+      const cli = agent === 'deepseek' ? 'DeepSeek Harness' : 'Claude'
+      root.render(<Chat cli={cli} model={model} title="긴 모델명" view={{ ...view, agent, state, model,
+        permissionMode: agent === 'claude' ? 'acceptEdits' : 'fullAccess', permissionChoices: ['default', 'fullAccess'],
+        planMode: true, effort: 'xhigh', effortChoices: [{ value: 'xhigh', displayName: '매우 높음' }] }}
+        opening={{}} list={false} rail={false} findAt={0} notice={null} onToggleList={noop} onToggleRail={noop}
+        onCloseFind={noop} onDiagnostics={noop} onRewind={noop} onFork={noop}
+        picker={{ clis: [], models, settings: DEFAULT_MODELS, onPick: async () => {} }} />)
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const chat = document.querySelector<HTMLElement>('.chat')!
+      const button = chat.querySelector<HTMLButtonElement>('.composer-cli')!
+      const effort = chat.querySelector('#composer-effort')!.parentElement!
+      const right = chat.querySelector('.composer-right')!
+      for (const width of [380, 430, 480, 481, 560, 601, 660, 760, 920]) {
+        chat.style.width = width + 'px'
+        const modelBox = button.getBoundingClientRect()
+        const box = effort.getBoundingClientRect()
+        if (modelBox.top !== box.top || box.right > right.getBoundingClientRect().left ||
+            modelBox.width < 28 || button.scrollWidth > button.clientWidth + 1 || !button.title.includes(model)) {
+          failures.push([agent, state, width, modelBox.width, box.top - modelBox.top, box.right - right.getBoundingClientRect().left].join(' '))
+        }
+      }
+      chat.style.removeProperty('width')
+    }
+    return failures
+  },
   renderTest(view: SessionView, dark: boolean) {
     applyLook({ theme: 'wwg', mode: dark ? 'dark' : 'light' })
     root.render(<main className="chat">

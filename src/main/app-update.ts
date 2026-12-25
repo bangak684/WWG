@@ -5,13 +5,13 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import { canSwitchUpdateChannel, isUpdateChannel, type AppUpdate, type UpdateChannel } from '../shared/app-update'
-import { canPatch, compareVersions, updateVersion } from '../shared/update-version'
+import { canPatch, compareVersions, testFor, updateVersion } from '../shared/update-version'
 import { loadJson, saveJson } from './json-file'
 
 const repository = 'bangak684/WWG'
 const releaseSchema = z.object({
   tag_name: z.string(), draft: z.literal(false), prerelease: z.boolean(),
-  assets: z.array(z.unknown()), published_at: z.string().nullish(),
+  assets: z.array(z.unknown()),
 })
 const assetSchema = z.object({
   state: z.literal('uploaded'), size: z.number().int().positive(), digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
@@ -36,7 +36,7 @@ function parseRelease(data: unknown) {
   const version = updateVersion(tag.replace(/^v/, ''))
   // GitHub의 공개 구분과 버전 표기가 모두 일치할 때만 대상이 된다.
   if (!version || prerelease !== version.test || (prerelease && !tag.startsWith('v'))) return
-  return { version, assets, tag, published: Date.parse(parsed.data.published_at ?? '') }
+  return { version, assets, tag }
 }
 
 export function newerPackage(current: string, data: unknown, tests?: unknown): Package | null {
@@ -47,27 +47,18 @@ export function newerPackage(current: string, data: unknown, tests?: unknown): P
   let chosen = stable
   if (tests !== undefined) {
     if (!Array.isArray(tests)) throw Error('GitHub 테스트 릴리스 정보를 확인할 수 없습니다.')
-    let preview: ReturnType<typeof parseRelease>
     for (const entry of tests) {
       const candidate = parseRelease(entry)
-      if (candidate?.version.test && (!preview || compareVersions(candidate.version, preview.version) > 0)) {
-        preview = candidate
+      if (candidate && testFor(stable.version, candidate.version) && compareVersions(candidate.version, chosen.version) > 0) {
+        chosen = candidate
       }
     }
-    // 0.0.11은 0.2.0보다 나중에 배포될 수 있다. 같은 채널 안에서만 번호를 비교한다.
-    // 정규판이 나중에 공개되면 이전 테스트판을 다시 제안하지 않는다.
-    const regularIsNewer = preview && stable.published >= preview.published
-    if (preview && stable.version.major === 0 && !regularIsNewer) {
-      chosen = preview
-    } else if (installed.test && stable.version.major === 0 &&
-      (!preview || compareVersions(installed, preview.version) > 0)) {
-      // 현재 빌드가 공개 목록에 없으면 더 오래된 정규판으로 자동 전환하지 않는다.
-      return null
-    }
+    // 기존 0.0.x 테스트판은 0.2.0 이후에 나왔다. 전환판이 있을 때까지 원래 정규판을 다시 권하지 않는다.
+    if (installed.test && installed.minor === 0 && chosen.version.value === '0.2.0') return null
   }
-  if (installed.test === chosen.version.test) {
-    if (compareVersions(chosen.version, installed) <= 0) return null
-  } else if (chosen.version.legacy || installed.major > 0) return null
+  // 테스트 채널에서 목록이 비어도 자동으로 낮은 버전을 권하지 않는다.
+  const returnToStable = tests === undefined && testFor(stable.version, installed)
+  if (!returnToStable && compareVersions(chosen.version, installed) <= 0) return null
   const { tag, assets, version: target } = chosen
   const version = target.value
   const zip = releaseFile(assets, tag, 'WWG-' + version + '-mac-arm64.zip')

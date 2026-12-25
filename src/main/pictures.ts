@@ -66,9 +66,37 @@ export async function stagePictures(images: ImageInput[]) {
   }
 }
 
-function inside(dir: string, file: string) {
+export function inside(dir: string, file: string) {
   const path = relative(dir, file)
   return path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path)
+}
+
+// 프로젝트 파일과 하네스 사본에 같은 크기 제한과 파일 교체 검사를 적용한다.
+export async function pictureBytes(canonical: string): Promise<Buffer | Extract<PreviewReply, { problem: string }>> {
+  const before = await stat(canonical)
+  if (!before.isFile()) return { problem: 'format' }
+  if (before.size > PREVIEW_LIMIT) return { problem: 'large' }
+  const file = await open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const info = await file.stat()
+    if (!info.isFile() || info.ino !== before.ino || info.dev !== before.dev || (await realpath(canonical)) !== canonical) return { problem: 'missing' }
+    if (info.size > PREVIEW_LIMIT) return { problem: 'large' }
+    const bytes = Buffer.alloc(info.size)
+    let offset = 0
+    while (offset < bytes.length) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset)
+      if (!bytesRead) return { problem: 'missing' }
+      offset += bytesRead
+    }
+    return bytes
+  } finally { await file.close() }
+}
+
+export async function pictureReply(bytes: Buffer, preview: boolean): Promise<PreviewReply> {
+  if (preview && signature(bytes)) return thumbnail(bytes)
+  const converted = await importBytes(bytes)
+  if ('problem' in converted) return { problem: converted.problem === 'imageLarge' ? 'large' : converted.problem === 'imagePixels' ? 'pixels' : 'format' }
+  return preview ? thumbnail(Buffer.from(converted.data.split(',')[1], 'base64')) : converted
 }
 
 // 파일 경로는 현재 세션의 작업 폴더를 기준으로 해석한다. 외부 파일은 사용자가 선택한 후에만 확인한다.
@@ -85,29 +113,8 @@ export async function readPicture(dir: string, input: string, confirm?: (file: s
     const canonical = await realpath(wanted)
     if (!isPicturePath(canonical)) return { problem: 'format' }
     if (!inside(await realpath(root), canonical) && !(await confirm?.(canonical))) return { problem: 'outside' }
-    const before = await stat(canonical)
-    if (!before.isFile()) return { problem: 'format' }
-    if (before.size > PREVIEW_LIMIT) return { problem: 'large' }
-    const file = await open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    try {
-      const info = await file.stat()
-      if (!info.isFile() || info.ino !== before.ino || info.dev !== before.dev || (await realpath(canonical)) !== canonical) return { problem: 'missing' }
-      if (info.size > PREVIEW_LIMIT) return { problem: 'large' }
-      const bytes = Buffer.alloc(info.size)
-      let offset = 0
-      while (offset < bytes.length) {
-        const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset)
-        if (!bytesRead) return { problem: 'missing' }
-        offset += bytesRead
-      }
-      const mime = signature(bytes)
-      if (!mime || !preview) {
-        const converted = await importBytes(bytes)
-        if ('problem' in converted) return { problem: converted.problem === 'imageLarge' ? 'large' : converted.problem === 'imagePixels' ? 'pixels' : 'format' }
-        return preview ? thumbnail(Buffer.from(converted.data.split(',')[1], 'base64')) : converted
-      }
-      return thumbnail(bytes)
-    } finally { await file.close() }
+    const bytes = await pictureBytes(canonical)
+    return Buffer.isBuffer(bytes) ? await pictureReply(bytes, preview) : bytes
   } catch {
     return { problem: 'missing' }
   }

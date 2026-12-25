@@ -7,6 +7,7 @@ import type { EffortLevel, Options, Query, SDKMessage, SDKUserMessage } from '@a
 import { findModel } from '../shared/models'
 import type { ImageInput } from '../shared/attachments'
 import { dshImages } from './image-format'
+import { recoverDshPicture, type DshRead } from './dsh-pictures'
 import { acpDraft, draftsFromSuggestions, matchesAcp, ruleLabel, ruleString, type RuleDraft } from '../shared/allowRules'
 import { contextReading, EMPTY_CONTEXT, type ContextSample } from '../shared/context-window'
 import { compactNote, compactReason, idleLong, type CompactReason, type CompactSettings } from '../shared/compaction'
@@ -208,6 +209,7 @@ type Deps = {
   // Claude 세션에 붙이는 하위 에이전트 도구. ask는 이 세션의 권한 카드로 묻는다
   subagents?: (ctx: { dir: string; env: Record<string, string>; ask: PendingRequests['ask']; onMeter?: MeterListener; sessionId?: (def: { id: string }, sessionId: string) => void; sessionDone?: (def: { id: string }, sessionId: string, error?: string) => void }) => Pick<LibraryOptions, 'append' | 'mcpServers'>
   dshMeter?: (id: string, seq?: number) => Promise<{total: Usage | null; last?: Usage; time?: number}>
+  dshPicture?: DshRead
   usage?: Pick<UsageStore, 'record' | 'of'> // 없으면 세션 요약에만 보이고 합계는 쌓지 않는다
   compact?: () => CompactSettings // 자동 압축 설정. 없으면 압축하지 않는다
   archive?: ArchiveStore // 보관한 세션. 없으면 보관할 수 없다
@@ -440,14 +442,21 @@ export class SessionManager {
     return this.get(key).view.dir
   }
 
-  async picture(key: string, ref: string, confirm?: (path: string) => Promise<boolean>, preview = false) {
-    const load = async () => {
-      const dir = this.dirOf(key)
-      if (!ref.startsWith('attachment:')) return readPicture(dir, ref, confirm, preview)
-      const result = this.pictures.get(key, ref)
+  async picture(key: string, ref: string, confirm?: (path: string) => Promise<boolean>, preview = false, entryId?: string) {
+    const cached = async (id: string) => {
+      const result = this.pictures.get(key, id)
       if (!preview || !('data' in result)) return result
       const bytes = Buffer.from(result.data.slice(result.data.indexOf(',') + 1), 'base64')
       return signature(bytes) ? thumbnail(bytes) : { problem: 'format' as const }
+    }
+    const load = async () => {
+      const { view } = this.get(key)
+      if (ref.startsWith('attachment:')) return cached(ref)
+      const local = await readPicture(view.dir, ref, confirm, preview)
+      if (entryId && 'problem' in local && local.problem === 'missing') {
+        return await recoverDshPicture(view, entryId, ref, preview, cached, this.deps.dshPicture) ?? local
+      }
+      return local
     }
     return preview ? previewRead(load) : load()
   }
@@ -2051,7 +2060,7 @@ export class SessionManager {
               if (history?.length) {
                 this.apply(s, history.map(entry => ({ op: 'add', entry })))
                 const hasPictures = history.some(e => 'picture' in e && e.picture)
-                this.note(s, hasPictures ? 'WWG에서 대화와 프로젝트 이미지 경로를 복원했습니다. 현재 파일을 표시합니다.' :
+                this.note(s, hasPictures ? '대화와 이미지 경로를 복원했습니다. 현재 파일이 없으면 DeepSeek에 남은 사본을 표시합니다.' :
                   s.restored?.clipped ? 'WWG에서 최근 대화의 텍스트만 복원했습니다.' : 'WWG에서 대화 텍스트를 복원했습니다.')
               } else this.note(s, '지난 세션을 이어갑니다. 이 CLI는 이전 대화 내용을 화면에 다시 보내지 않습니다.')
             }

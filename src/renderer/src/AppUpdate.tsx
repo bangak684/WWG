@@ -87,7 +87,7 @@ export function AppUpdateSettings({ state, run }: { state: AppUpdate; run: (work
       ))}
     </fieldset>
     {locked && phase !== 'disabled' && <p>업데이트 적용 후 채널을 변경할 수 있습니다.</p>}
-    {testing && <p>테스트판에는 오류가 있을 수 있습니다. 정규판과 테스트판의 버전 번호는 따로 올라갑니다.</p>}
+    {testing && <p>정규판 0.2.0의 테스트판은 0.2.1, 0.2.2 순으로 올라갑니다. 테스트판에는 오류가 있을 수 있습니다.</p>}
     {!testing && installedPreview && <p>정규판 업데이트를 누르면 현재 테스트판이 정규판으로 교체됩니다.</p>}
     <div role="status" aria-live="polite">
       <strong>{status}</strong>

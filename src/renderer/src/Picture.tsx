@@ -9,6 +9,7 @@ import { localPreview, pictureSource, type Source } from './pictureSource'
 import { useBackdropClose } from './useBackdropClose'
 
 export const PictureSession = createContext('')
+export const PictureEntry = createContext<string | undefined>(undefined)
 const messages = {
   pixels: '해상도가 너무 높아 미리보기를 만들 수 없습니다.',
   large: IMAGE_LIMIT + '를 초과한 이미지입니다.',
@@ -67,6 +68,7 @@ function Viewer({ src, label, size, close }: { src: string; label: string; size:
 }
 
 function Preview({ source, session, alt, result, fallbacks }: { source: Source; session: string; alt?: string; result?: ResultRef; fallbacks?: string[] }) {
+  const entryId = useContext(PictureEntry)
   const box = useRef<HTMLSpanElement>(null)
   const [response, setResponse] = useState<PreviewReply | null>(null)
   const [size, setSize] = useState<Size | null>(null)
@@ -102,7 +104,7 @@ function Preview({ source, session, alt, result, fallbacks }: { source: Source; 
     let cancelled = false
     const load = async () => {
       const read = (path: string, mode: true | 'thumbnail') =>
-        window.wwg.picture(session, path, mode).catch(() => ({ problem: 'missing' as const }))
+        window.wwg.picture(session, path, mode, entryId).catch(() => ({ problem: 'missing' as const }))
       const loaded = attempt > 0
         ? { ref: resolved.current, reply: await read(resolved.current, true) }
         : await localPreview(ref, fallbacks, path => read(path, 'thumbnail'), () => cancelled)
@@ -114,13 +116,13 @@ function Preview({ source, session, alt, result, fallbacks }: { source: Source; 
     // 빠르게 지나간 기록은 디스크에서 읽기 전에 취소한다.
     const timer = setTimeout(() => void load(), attempt ? 0 : 40)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [ref, source.type, session, attempt, visible, fallbacks])
+  }, [ref, source.type, session, entryId, attempt, visible, fallbacks])
 
   const src = source.type === 'inline' && !response ? ref : response && 'data' in response ? response.data : null
   const problem = response && 'problem' in response ? response.problem : null
   const fullSize = response && 'data' in response ? response.originalSize : undefined
   const original = fullSize ? async () => {
-    const reply = await window.wwg.picture(session, resolved.current)
+    const reply = await window.wwg.picture(session, resolved.current, undefined, entryId)
     if ('problem' in reply) throw new Error(messages[reply.problem])
     return reply.data
   } : undefined
@@ -159,6 +161,7 @@ function Preview({ source, session, alt, result, fallbacks }: { source: Source; 
           onError={() => setResponse({ problem: 'format' })} />
         <span className="picture-caption"><Glyph name="photo" size={15} />
           <strong title={label}>{label}</strong>
+          {response && 'data' in response && response.archived && <span>DeepSeek 사본</span>}
           {opening ? <span role="status">원본 여는 중…</span> : size && <span>{size.width} × {size.height}</span>}
           <Glyph name="expand" size={15} />
         </span>

@@ -63,6 +63,7 @@ async function verify() {
     await manager.models(view.key)
     await win.loadFile(join(home, 'web/index.html'))
     assert.equal(await js('typeof window.renderTest'), 'function')
+    assert.deepEqual(await js('window.checkComposer(' + JSON.stringify(view) + ')'), [], '긴 모델명과 추론 강도를 한 줄에 표시')
     await manager.send(view.key, '실행 중 종료')
     await until(() => view.state === 'error', '중단된 연결을 감지하지 못함')
     const id = view.sessionId

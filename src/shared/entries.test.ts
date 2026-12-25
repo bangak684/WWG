@@ -143,6 +143,8 @@ test('펼치지 않은 도구에서도 마크다운·출력 경로·파일 목�
     ['완료\n![시안](<out/첫 번째.png>)\n[원본](out/two.jpg)', ['out/첫 번째.png', 'out/two.jpg']],
     ['1.0 s\nScreenshot saved to: ./build/demo.webp\n저장 위치: ./build/demo.webp', ['./build/demo.webp']],
     ['image.png\nout/plot.gif', ['image.png', 'out/plot.gif']],
+    ['Saved 첫.png 두번째.webp', ['첫.png', '두번째.webp']],
+    ['Saved 첫 번째.png', ['첫 번째.png']],
     ['{"path":"out/first.png","artifacts":[{"file_path":"out/last.jpeg"}]}', ['out/first.png', 'out/last.jpeg']],
     ['`screenshots/완료.png`', ['screenshots/완료.png']],
     ['{"image_path":"첫 시안.png"}', ['첫 시안.png']],

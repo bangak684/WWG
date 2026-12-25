@@ -14,7 +14,7 @@ export const current = JSON.parse(readFileSync(join(project, 'package.json'), 'u
 
 export function parsedVersion(value) {
   const info = updateVersion(value)
-  if (!info) throw Error('출시 전 버전은 정규 0.N.0 또는 테스트 0.0.N입니다. 정식 출시는 1.0.0부터입니다.')
+  if (!info) throw Error('출시 전에는 정규 0.N.0과 테스트 0.N.1, 0.N.2 형식을 사용하세요. 첫 정식 출시는 1.0.0입니다.')
   return info
 }
 

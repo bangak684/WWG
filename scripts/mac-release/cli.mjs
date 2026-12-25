@@ -1,4 +1,4 @@
-import { compareVersions } from '../../src/shared/update-version.ts'
+import { canPatch, compareVersions, testFor } from '../../src/shared/update-version.ts'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import signing from '../sign-local.cjs'
@@ -7,11 +7,11 @@ import { current, deltaName, parsedVersion, temporary } from './files.mjs'
 import { remote } from './github.mjs'
 import { prepare } from './prepare.mjs'
 
-const usage = `출시 전 정규 0.N.0 · 테스트 0.0.N · 정식 출시 1.0.0
+const usage = `출시 전 정규 0.N.0 · 테스트 0.N.1, 0.N.2, … · 정식 출시 1.0.0
 npm run release:zip
 npm run release:delta -- --from X.Y.Z [--to X.Y.Z] [--sparkle Sparkle-2.9.5.tar.xz]
 npm run release:verify -- [--to X.Y.Z] [--from X.Y.Z] [--sparkle Sparkle-2.9.5.tar.xz]
-npm run release:publish -- --from X.Y.Z --confirm v새버전 [--full-only | --sparkle 파일]
+npm run release:publish -- --from X.Y.Z --confirm v새버전 [--full-only | --patch-from X.Y.Z] [--sparkle 파일]
 npm run release:cleanup -- --from X.Y.Z --confirm v이전버전 [--full-only | --sparkle 파일]`
 
 export function options([action, ...args], appVersion = current) {
@@ -22,16 +22,25 @@ export function options([action, ...args], appVersion = current) {
   const { values } = parseArgs({ args, options: {
     ...(local && { to: string }),
     ...(action !== 'zip' && { from: string, sparkle: string }),
+    ...(github && { 'patch-from': string }),
     ...(github && { confirm: string, 'full-only': { type: 'boolean' } }),
   } })
-  const { from, confirm, sparkle, 'full-only': fullOnly } = values
+  const { from, confirm, sparkle, 'full-only': fullOnly, 'patch-from': patchFrom } = values
   const target = parsedVersion(values.to ?? appVersion)
   const to = target.value
-  if ((action === 'zip' || action === 'publish') && target.legacy) throw Error('0.0.1~0.0.6은 기존 배포본 전용입니다.')
-  if (github && fullOnly) {
+  if ((action === 'zip' || action === 'publish') && target.major === 0 && target.minor === 0) {
+    throw Error('0.0.x는 기존 배포본 전용입니다. 테스트판은 현재 정규판의 마지막 번호를 올리세요.')
+  }
+  if (patchFrom !== undefined) {
+    const source = parsedVersion(from)
+    const local = parsedVersion(patchFrom)
+    if (fullOnly || !testFor(source, local) || !canPatch(local, target) || compareVersions(target, local) <= 0) {
+      throw Error('추가 패치는 직전 정규판에 속한 테스트판에서 다음 버전으로만 만들 수 있습니다.')
+    }
+  } else if (github && fullOnly) {
     const source = parsedVersion(from)
     if (source.major === 0 && target.major > 0 && to !== '1.0.0') throw Error('첫 정식 출시 버전은 1.0.0입니다.')
-    if (target.test === source.test && compareVersions(target, source) <= 0) throw Error('같은 채널의 이전 버전보다 높아야 합니다.')
+    if (compareVersions(target, source) <= 0) throw Error('이전 버전보다 높아야 합니다.')
   } else if (github || action === 'delta' || from !== undefined) deltaName(from, to)
   if (sparkle !== undefined && (!from || fullOnly || !sparkle)) throw Error('패치에 사용할 Sparkle 공식 압축 파일을 지정하세요.')
   if (github) {
@@ -41,19 +50,23 @@ export function options([action, ...args], appVersion = current) {
     if (action === 'publish' && !target.test && parsedVersion(from).test) {
       throw Error('정규판 게시 시 --from에는 직전 정규판을 지정하세요.')
     }
+    if (action === 'publish' && target.test && parsedVersion(from).minor !== target.minor) {
+      throw Error('테스트판은 같은 부 버전의 정규판 또는 직전 테스트판에서 시작하세요.')
+    }
     const tag = 'v' + (action === 'publish' ? to : from)
     if (confirm !== tag) throw Error('원격 변경에는 --confirm ' + tag + ' 입력이 필요합니다.')
     if (/^0\.0\.[0-4]$/.test(from) && !fullOnly) throw Error('0.0.4 이전 공개판과 0.0.4는 전체 ZIP만 사용합니다. --full-only를 지정하세요.')
   }
-  return { action, to, from, confirm, sparkle, fullOnly }
+  return { action, to, from, confirm, sparkle, fullOnly, patchFrom }
 }
 
 function report(files) {
   for (const file of files) {
     if (!file.name.endsWith('.sha256')) console.log(`${file.name}  ${file.size} bytes  SHA-256 ${file.sha256}`)
   }
-  const patch = files.find(file => file.name.endsWith('.delta'))
-  if (patch) console.log('복원 및 검증 완료 · 전체 ZIP 대비 ' + ((1 - patch.size / files[0].size) * 100).toFixed(2) + '% 절감')
+  for (const patch of files.filter(file => file.name.endsWith('.delta'))) {
+    console.log(patch.name + ' 복원 및 검증 완료 · 전체 ZIP 대비 ' + ((1 - patch.size / files[0].size) * 100).toFixed(2) + '% 절감')
+  }
 }
 
 function main(args) {

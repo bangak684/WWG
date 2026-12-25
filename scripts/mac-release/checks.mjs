@@ -6,6 +6,7 @@ import { checkArchive, checkCompatibility, checkIdentity, compareTree, inspectTr
 import { options } from './cli.mjs'
 import { deltaName, describe, loadPair, save, temporary, zipName } from './files.mjs'
 import { remote } from './github.mjs'
+import { patchSources } from './prepare.mjs'
 import permissions from './permissions.cjs'
 import { binaryDelta, checkFormat, checkSize } from './sparkle.mjs'
 
@@ -16,12 +17,27 @@ const patch = 'WWG-0.9.0-to-0.10.0-mac-arm64.delta'
 test('정식 버전과 직전 버전, 고정 파일명만 허용한다', () => {
   assert.equal(deltaName(from, to), patch)
   assert.equal(zipName(to), 'WWG-0.10.0-mac-arm64.zip')
-  for (const value of ['0.0.3', '0.0.6', '0.0.7', '0.0.05', '0.9.1', '0.8.0', '0.11.0', '0.0.5/..', '0.0.5-rc.1', 'v0.0.5', '']) {
+  for (const value of ['0.0.3', '0.0.6', '0.0.7', '0.0.05', '0.8.1', '0.8.0', '0.11.0', '0.0.5/..', '0.0.5-rc.1', 'v0.0.5', '']) {
     assert.throws(() => deltaName(value, to))
   }
   assert.equal(options(['delta', '--from', '0.0.3', '--to', '0.0.4']).to, '0.0.4')
   assert.throws(() => options(['zip', '--output', '/tmp']))
   assert.throws(() => options(['delta']))
+})
+
+test('정규판을 보호하면서 로컬 첫 테스트판과 다음 정규판에 맞는 패치를 고른다', () => {
+  const plan = (from, to, ...args) => patchSources(options(['publish', '--from', from, '--confirm', 'v' + to, ...args], to))
+  assert.deepEqual(plan('0.2.0', '0.2.1'), ['0.2.0'])
+  assert.deepEqual(plan('0.2.0', '0.2.2', '--patch-from', '0.2.1'), ['0.2.1'])
+  assert.deepEqual(plan('0.2.1', '0.2.2'), ['0.2.1'])
+  assert.deepEqual(plan('0.2.0', '0.3.0', '--patch-from', '0.2.11'), ['0.2.0', '0.2.11'])
+  assert.deepEqual(plan('0.3.0', '0.3.1'), ['0.3.0'])
+  assert.deepEqual(plan('0.2.0', '0.3.0', '--full-only'), [])
+  for (const bad of ['0.0.9', '0.2.0', '0.2.2', '0.1.1', '0.3.1']) {
+    assert.throws(() => plan('0.2.0', '0.2.2', '--patch-from', bad))
+  }
+  assert.throws(() => plan('0.2.0', '0.2.2', '--patch-from', '0.2.1', '--full-only'))
+  assert.throws(() => plan('0.2.0', '0.2.3', '--patch-from', '0.2.1'))
 })
 
 test('원격 작업에는 정확한 대상 태그가 필요하고 지원 전 패치는 게시하지 않는다', () => {
@@ -228,15 +244,19 @@ test('업로드 중 출발 ZIP이 바뀌면 초안에서 멈추고 게시 후 �
   assert.deepEqual(failed.writes, ['draft', 'publish'])
 })
 
-test('정규판·테스트판은 독립적인 다자리 번호를 쓰고 채널 전환은 전체 ZIP만 허용한다', () => {
-  const one = '0.0.9', two = '0.0.10'
-  assert.equal(zipName(two), 'WWG-0.0.10-mac-arm64.zip')
-  assert.equal(deltaName(one, two), 'WWG-0.0.9-to-0.0.10-mac-arm64.delta')
-  assert.equal(deltaName(two, '0.0.11'), 'WWG-0.0.10-to-0.0.11-mac-arm64.delta')
+test('테스트판은 정규판에서 시작해 마지막 번호만 올리고 첫 패치도 허용한다', () => {
+  const one = '0.10.9', two = '0.10.10'
+  assert.equal(zipName(two), 'WWG-0.10.10-mac-arm64.zip')
+  assert.equal(deltaName(one, two), 'WWG-0.10.9-to-0.10.10-mac-arm64.delta')
+  assert.equal(deltaName(two, '0.10.11'), 'WWG-0.10.10-to-0.10.11-mac-arm64.delta')
   assert.equal(deltaName(to, '0.11.0'), 'WWG-0.10.0-to-0.11.0-mac-arm64.delta')
   assert.equal(deltaName('0.11.0', '1.0.0'), 'WWG-0.11.0-to-1.0.0-mac-arm64.delta')
-  assert.equal(zipName('0.0.256'), 'WWG-0.0.256-mac-arm64.zip')
-  for (const n of ['0.0.0', '0.0.01', '0.9.9', '0.0.7-test.1', '0.0.9007199254740992']) assert.throws(() => zipName(n))
+  assert.equal(zipName('0.10.256'), 'WWG-0.10.256-mac-arm64.zip')
+  for (const n of ['0.0.0', '0.0.01', '0.10.01', '0.0.7-test.1', '0.10.9007199254740992']) assert.throws(() => zipName(n))
+  assert.equal(deltaName('0.2.0', '0.2.1'), 'WWG-0.2.0-to-0.2.1-mac-arm64.delta')
+  assert.equal(options(['publish', '--from', '0.2.0', '--confirm', 'v0.2.1'], '0.2.1').to, '0.2.1')
+  assert.throws(() => options(['zip'], '0.0.10'), /기존 배포본/)
+  assert.throws(() => options(['publish', '--from', '0.2.0', '--confirm', 'v0.3.1', '--full-only'], '0.3.1'), /같은 부 버전/)
   assert.throws(() => deltaName(to, two))
   assert.throws(() => deltaName(one, '0.1.0'))
   assert.throws(() => options(['cleanup', '--from', to, '--confirm', 'v' + to, '--full-only'], one), /다른 채널/)
@@ -253,17 +273,18 @@ test('정규판·테스트판은 독립적인 다자리 번호를 쓰고 채널 
 })
 
 test('테스트판 게시와 정리 시 최신 정규판을 유지하고 테스트판만 교체한다', () => {
-  const one = '0.0.9', two = '0.0.10'
+  const one = '0.10.1', two = '0.10.2'
   const assets = value => files.slice(0, 2).map(f => ({ ...f, name: f.name.replace(to, value), path: f.path.replace(to, value) }))
   const stable = metadata(6, to, assets(to))
-  const releases = [stable]
+  const old = { ...metadata(4, '0.9.99', [], false), prerelease: true }
+  const releases = [stable, old]
   const writes = []
   let draft
   function gh(args) {
     if (args[0] === 'release') {
       assert.ok(args.includes('--draft') && args.includes('--prerelease') && args.includes('--latest=false'))
       const target = args[2].slice(1)
-      draft = { ...metadata(releases.length + 6, target, assets(target), true), prerelease: true }
+      draft = { ...metadata(releases.length + 5, target, assets(target), true), prerelease: true }
       releases.push(draft)
       writes.push(args[2])
       return ''
@@ -278,22 +299,23 @@ test('테스트판 게시와 정리 시 최신 정규판을 유지하고 테스�
     if (args.includes('DELETE')) {
       assert.ok(path.endsWith('/7'))
       writes.push('delete-test-1')
-      releases.splice(1, 1)
+      releases.splice(2, 1)
       return ''
     }
     if (path.endsWith('/latest')) return JSON.stringify(stable)
     if (path.endsWith('?per_page=100')) return JSON.stringify(releases)
-    if (path.endsWith('/tags/v' + one)) return JSON.stringify(releases[1])
+    if (path.endsWith('/tags/v' + one)) return JSON.stringify(releases[2])
     assert.fail('unknown request ' + path)
   }
   const run = (action, old, target) => remote({
     action, from: old, to: target, confirm: 'v' + (action === 'publish' ? target : old),
   }, { files: assets(target), previous: assets(old)[0] }, gh)
+  assert.throws(() => run('publish', to, '0.11.1'), /최신 정규판/)
   run('publish', to, one)
   assert.throws(() => run('cleanup', to, one), /다른 채널/)
   assert.throws(() => run('publish', to, two), /공개 상태/)
   run('publish', one, two)
   run('cleanup', one, two)
   assert.deepEqual(writes, ['v' + one, 'v' + two, 'delete-test-1'])
-  assert.deepEqual(releases.map(r => [r.tag_name, r.prerelease]), [['v' + to, false], ['v' + two, true]])
+  assert.deepEqual(releases.map(r => [r.tag_name, r.prerelease]), [['v' + to, false], [old.tag_name, true], ['v' + two, true]])
 })
