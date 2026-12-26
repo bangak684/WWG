@@ -4,6 +4,7 @@ import { deleteSession, forkSession, getSessionMessages, listSessions, query as 
 import { app, autoUpdater, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerSaveBlocker, safeStorage, screen, shell } from 'electron'
 import { WWG_VERSION } from '../shared/version'
 import { appUpdates, latestPackage, restartWhenIdle, updateChannels } from './app-update'
+import { gitUpdates, type GitBuild } from './git-update'
 import { isSafeExternalUrl } from '../shared/links'
 import { CLAUDE, type WwgEvent } from '../shared/types'
 import { createRuleStore } from './allow-rules'
@@ -50,6 +51,7 @@ import { createWorktree, createWorktreeStore, git } from './worktrees'
 import { loadWorkspaces, saveWorkspaces } from './workspaces'
 
 const indexHtml = join(import.meta.dirname, '../renderer/index.html')
+declare const __WWG_GIT__: GitBuild
 const appUrl = process.env.ELECTRON_RENDERER_URL ?? pathToFileURL(indexHtml).href
 
 // macOS에서는 키체인의 WWG 전용 키로 암호화한다. 리눅스에서 OS 보관소 없이 평문 키로 떨어지면 쓰지 않는다
@@ -220,6 +222,7 @@ async function startApp() {
   await coral.restore()
   let checkingImage = 0
   const agents = createAgentStore(join(app.getPath('userData'), 'agents.json'), shellEnv.PATH ?? '', agentSessions, {
+    env: shellEnv,
     launch: coral.launch,
     trash: file => shell.trashItem(file), reveal: file => shell.showItemInFolder(file),
     externalBusy: id => id === 'codex' && (!!desk?.imageCount || checkingImage > 0),
@@ -262,6 +265,7 @@ async function startApp() {
     providers,
     usage,
     dshMeter: meter.session,
+    dshPicture: meter.picture,
     compact: () => compact,
     worktrees: {
       list: (workspace) => worktrees.list(workspace),
@@ -289,7 +293,7 @@ async function startApp() {
     updateAwake()
     if (win && !win.isDestroyed()) win.webContents.send('wwg:deskChanged', desk?.active ?? 0)
   }
-  const images = codexImages(shellEnv)
+  const images = codexImages(shellEnv, agentSessions.dataDir)
   desk = new Desk({ generateImage: async (...args) => {
     if (agents.maintenance.holds('codex')) throw new Error('Codex 관리 작업을 마친 뒤 다시 시도하세요.')
     return images.generate(...args)
@@ -347,7 +351,10 @@ async function startApp() {
   const updates = appUpdates({
     native: canUpdate ? autoUpdater : null,
     channels: updateChannels(join(app.getPath('userData'), 'update-channel.json')),
-    latest: channel => latestPackage(WWG_VERSION, fetch, undefined, channel),
+    latest: channel => latestPackage(WWG_VERSION, fetch, undefined, channel, __WWG_GIT__.source),
+    git: gitUpdates(__WWG_GIT__, shellEnv.PATH ?? '', commit => ask(
+      'bangak684/WWG의 stable 커밋 ' + commit + '을 이 Mac에서 빌드하고 서명합니다.\n\n저장소의 코드와 의존성 설치 스크립트가 내 계정 권한으로 실행됩니다. 신뢰하는 커밋인지 확인하세요.',
+      '빌드하고 업데이트')),
     send: state => {
       if (win && !win.isDestroyed()) win.webContents.send('wwg:appUpdateChanged', state)
     },
@@ -365,8 +372,13 @@ async function startApp() {
   handle('wwg:setUpdateChannel', updates.setChannel)
   handle('wwg:downloadAppUpdate', updates.download)
   handle('wwg:restartForUpdate', updates.apply)
-  const updateTimer = canUpdate ? setInterval(() => void updates.check(), 4 * 60 * 60_000) : undefined
-  app.on('will-quit', () => { clearInterval(updateTimer); updates.close() })
+  const updateTimer = canUpdate ? setInterval(() => {
+    if (updates.snapshot().channel !== 'git') void updates.check()
+  }, 4 * 60 * 60_000) : undefined
+  const gitTimer = canUpdate ? setInterval(() => {
+    if (updates.snapshot().channel === 'git') void updates.check()
+  }, 5 * 60_000) : undefined
+  app.on('will-quit', () => { clearInterval(updateTimer); clearInterval(gitTimer); updates.close() })
   handle('wwg:storageState', storage.state)
   handle('wwg:changeStorage', storage.change)
   handle('wwg:migrateProviderKey', async id => {
@@ -459,7 +471,8 @@ async function startApp() {
     const unsaved = drafts.unsavedCount
     const pending = manager.pendingMessages()
     const updating = agents.maintenance.running
-    if (quitting === 'yes' || (active === 0 && unsaved === 0 && !updating && !pending.total)) {
+    const building = updates.building()
+    if (quitting === 'yes' || (active === 0 && unsaved === 0 && !updating && !building && !pending.total)) {
       quitting = 'yes'
       scheduler.stop()
       notifier.stop()
@@ -474,6 +487,7 @@ async function startApp() {
       pending.total ? '전송 대기 ' + pending.total + '개 중 글 ' + pending.saved + '개는 작업함에서 복구할 수 있습니다. 자동 전송되지는 않습니다.' : '',
       pending.images ? '대기 중인 첨부 이미지 ' + pending.images + '장은 종료하면 사라집니다.' : '',
       updating ? 'CLI 관리 작업이 아직 끝나지 않았습니다. 지금 종료하면 진행 중인 작업이 중단될 수 있습니다.' : '',
+      building ? '진행 중인 Git 업데이트 빌드가 중단됩니다.' : '',
       unsaved ? `초안 ${unsaved}개의 변경 사항을 저장하지 못했습니다. 종료하면 변경 사항이 사라집니다. 취소 후 작업함에서 저장을 다시 시도할 수 있습니다.` : '',
     ].filter(Boolean).join('\n\n')
     void ask(message, unsaved ? '저장하지 않고 종료' : '종료').then(async (yes) => {

@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url'
 import { build } from 'vite'
 import sharp from 'sharp'
 import { testServer } from './server.mjs'
+import { verifyCodexHistory } from './codex-history.mjs'
 
 const tests = process.argv.slice(2)
 if (!tests.length) tests.push('codex','deepseek','team','team-deepseek')
@@ -375,6 +376,7 @@ async function main() {
       assert(log.some(m => m.rate > 0), '실시간 속도 없음')
       assert.equal(reported ?? view.turnLive?.outputTokens,48)
     }
+    if (name === 'codex') await verifyCodexHistory({ root, dir, kit, env, manager, index, view, adapter:binary('codex-acp'), wait })
   }
 }
 try {

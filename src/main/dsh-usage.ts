@@ -5,6 +5,7 @@ import type { AgentSession } from './agents'
 import type { Step, UsageStore } from './usage'
 import { addUsage, NO_USAGE, type Usage, type UsageReport } from '../shared/usage'
 import { dshTokens } from './dsh-stream'
+import { indexDshDocument, indexDshPicture, readDshObject, type DshPictures } from './dsh-pictures'
 
 const valid = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
 const frame = (data: Buffer) => new Promise<{ buffer: Buffer; engine: { bytesWritten: number } }>((resolve, reject) => {
@@ -12,7 +13,7 @@ const frame = (data: Buffer) => new Promise<{ buffer: Buffer; engine: { bytesWri
     err ? reject(err) : resolve(result as unknown as { buffer: Buffer; engine: { bytesWritten: number } }))
 })
 const names = new Map([['opencode-go','deepseek/go'], ['deepseek-official','deepseek/official'], ['wwg-coralbricks','deepseek/coral']])
-type Cache = { file: string; dir: string; inode: number; offset: number; modified: number; seq: number; turn: number; last: Usage; time?: number }
+type Cache = { file: string; dir: string; inode: number; offset: number; modified: number; seq: number; turn: number; last: Usage; time?: number; pictures: DshPictures }
 const eligible = (s: AgentSession) => s.agent === 'deepseek' && /^[0-9a-f-]{36}$/i.test(s.sessionId)
 export function dshUsage(root: string, store: UsageStore, registered: () => AgentSession[]) {
   const cache = new Map<string, Cache>()
@@ -25,7 +26,7 @@ export function dshUsage(root: string, store: UsageStore, registered: () => Agen
     const resume = previous && previous.file === file && previous.dir === s.dir && previous.inode === stat.ino
     if (resume && previous.offset === stat.size && previous.modified === stat.mtimeMs) return
     const state: Cache = resume && previous.offset < stat.size ? { ...previous } :
-      { file, dir: s.dir, inode: stat.ino, offset: 0, modified: 0, seq: -1, turn: -1, last: NO_USAGE }
+      { file, dir: s.dir, inode: stat.ino, offset: 0, modified: 0, seq: -1, turn: -1, last: NO_USAGE, pictures: new Map() }
     const steps: Step[] = []
     const fd = await open(file, 'r')
     try {
@@ -52,6 +53,8 @@ export function dshUsage(root: string, store: UsageStore, registered: () => Agen
               state.seq = 0
               continue
             }
+            if (e?.type === 'tool/result') indexDshPicture(state.pictures, s.dir, e.data)
+            if (e?.type === 'tool/call') indexDshDocument(state.pictures, s.dir, e.data)
             if ((e?.type !== 'assistant/message' && e?.type !== 'assistant/attempt') || !valid(e.seq) || e.seq <= state.seq) continue
             const stream = e.data?.stream
             const u = dshTokens(e.data?.usage ?? (Array.isArray(stream)
@@ -120,6 +123,13 @@ export function dshUsage(root: string, store: UsageStore, registered: () => Agen
   let pending: Promise<void> | undefined
   const refresh = () => pending ??= scan().finally(() => { pending = undefined })
   return {
+    async picture(id: string, dir: string, call: string, file: string, preview: boolean) {
+      const s = registered().find(s => s.sessionId === id && s.dir === dir && eligible(s))
+      if (!s) return
+      await readOne(s)
+      const state = cache.get(id)
+      if (state?.dir === dir) return readDshObject(join(root, '..'), state.pictures, dir, call, file, preview)
+    },
     async session(id: string, expectedSeq?: number) {
       const s = registered().find(s => s.sessionId === id && eligible(s))
       if (!s) return { total: null }

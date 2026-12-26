@@ -11,7 +11,7 @@ import { CompactSettingsForm } from './Compact'
 import { Diagnostics } from './Diagnostics'
 import { Library } from './Library'
 import { LookPicker } from './Look'
-import { Glyph, type GlyphName } from './Mark'
+import { Glyph, Mark, type GlyphName } from './Mark'
 import { ModelSettingsForm, type ModelFormProps } from './ModelSettingsForm'
 import { MultiSettingsForm } from './Multi'
 import { ProviderSettings } from './Providers'
@@ -24,7 +24,7 @@ import { KEYS } from './shortcuts'
 import { CoralSettings, UsageReportView } from './Usage'
 import { useBackdropClose } from './useBackdropClose'
 
-const SECTIONS = [['look', '모양'], ['providers', '사용 CLI'], ['desktop', 'ChatGPT 앱 연결'], ['models', '모델'], ['folders', '폴더'], ['multi', '여러 세션'], ['subagents', '하위 에이전트'], ['library', '스킬·플러그인'], ['storage', '데이터 보관'], ['archive', '보관함'], ['compact', '자동 압축'], ['usage', '사용량'], ['update', '앱 업데이트'], ['diagnostics', '오류 기록'], ['keys', '단축키']] as const
+const SECTIONS = [['look', '모양'], ['providers', '하네스 관리'], ['desktop', 'ChatGPT 앱 연결'], ['models', '모델'], ['folders', '폴더'], ['multi', '여러 세션'], ['subagents', '하위 에이전트'], ['library', '스킬·플러그인'], ['storage', '데이터 보관'], ['archive', '보관함'], ['compact', '자동 압축'], ['usage', '사용량'], ['update', '앱 업데이트'], ['diagnostics', '오류 기록'], ['keys', '단축키']] as const
 export type Section = (typeof SECTIONS)[number][0]
 let lastSection: Section = 'look' // 다시 열면 보던 구획부터 보인다
 
@@ -86,14 +86,15 @@ export function Settings({ update, desk, onDeskData, look, onLook, agents, onAge
   const box = useRef<HTMLDialogElement>(null)
   const backdrop = useBackdropClose()
   const [section, setSection] = useState<Section>(start ?? lastSection)
-  const [accounts, setAccounts] = useState(false)
-  lastSection = section
+  const standalone = start === 'providers'
+  if (!standalone) lastSection = section
   useEffect(() => {
     box.current?.showModal()
   }, [])
   return (
-    <dialog ref={box} className="settings" aria-label="설정" onClose={onClose} {...backdrop}>
-      <nav className="settings-nav" aria-label="설정 구획">
+    <dialog ref={box} className={standalone ? 'settings harness-center' : 'settings'}
+      aria-label={standalone ? '하네스 관리' : '설정'} onClose={onClose} {...backdrop}>
+      {!standalone && <nav className="settings-nav" aria-label="설정 구획">
         <div className="drag" />
         <button className="quiet settings-back" onClick={() => box.current?.close()}>
           <span className="settings-back-label"><Glyph name="arrowLeft" size={13} />돌아가기</span>
@@ -104,35 +105,30 @@ export function Settings({ update, desk, onDeskData, look, onLook, agents, onAge
             key={id}
             className={SECTION_BREAK.has(id) ? 'row settings-item settings-item-break' : 'row settings-item'}
             aria-current={section === id ? 'true' : undefined}
-            onClick={() => { setSection(id); setAccounts(false) }}
+            onClick={() => setSection(id)}
           >
             <Glyph name={SECTION_ICON[id]} size={14} />
             <span>{name}</span>
           </button>
         ))}
-      </nav>
-      <div className="settings-body">
-        <div className="settings-page">
-          <h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1>
+      </nav>}
+      <div className={section === 'providers' ? 'settings-body harness-body' : 'settings-body'} key={section}>
+        <div className={section === 'providers' ? 'settings-page harness-page' : 'settings-page'}>
+          <header className="settings-title">
+            {standalone && <Mark size={28}/>}
+            <h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1>
+            {standalone && <button type="button" className="quiet harness-close" aria-label="하네스 관리 닫기" onClick={() => box.current?.close()}>
+              <kbd>esc</kbd><Glyph name="close" size={17}/>
+            </button>}
+          </header>
           {notice}
           {section === 'storage' && <StorageSettings />}
           {section === 'update' && <AppUpdateSettings state={update} run={run} />}
           {section === 'look' && <LookPicker look={look} onChange={onLook} />}
-          {section === 'providers' && (
-            <>
-              <div className="cli-views" role="group" aria-label="CLI 설정 화면">
-                <button type="button" aria-pressed={!accounts} onClick={() => setAccounts(false)}>하네스 관리</button>
-                <button type="button" aria-pressed={accounts} onClick={() => setAccounts(true)}>계정 및 API 키</button>
-              </div>
-              <div hidden={accounts}>
-                <CliManager onAgents={onAgents} onRemoved={onSessionsChanged} run={run} />
-              </div>
-              <div hidden={!accounts}>
-                <ProviderSettings state={providers} onChange={onProviders} />
-                <CoralSettings />
-              </div>
-            </>
-          )}
+          {section === 'providers' && <Recover title="하네스 관리 화면을 열 수 없습니다">
+            <HarnessPanel onAgents={onAgents} onSessionsChanged={onSessionsChanged} providers={providers}
+              onProviders={onProviders} models={models} run={run}/>
+          </Recover>}
           {section === 'desktop' && <ConnectionSettings data={desk} onData={onDeskData} />}
           {section === 'models' && <ModelSettingsForm {...models} />}
           {section === 'folders' && (
@@ -178,4 +174,48 @@ export function Settings({ update, desk, onDeskData, look, onLook, agents, onAge
       </div>
     </dialog>
   )
+}
+
+
+type HarnessProps = Pick<Props, 'onAgents' | 'onSessionsChanged' | 'providers' | 'onProviders' | 'models' | 'run'>
+
+// 작업 공간과 설정에서 같은 관리 화면을 사용한다. 모델을 열기 전에는 CLI로 모델 조회를 보내지 않는다.
+function HarnessPanel({ onAgents, onSessionsChanged, providers, onProviders, models, run }: HarnessProps) {
+  const [page, setPage] = useState<'list' | 'models' | 'accounts'>('list')
+  const [target, setTarget] = useState('')
+  const [accountsOpened, setAccountsOpened] = useState(false)
+  const nav = useRef<HTMLDivElement>(null)
+  const scroll = useRef(0)
+  const show = (next: typeof page, id?: string) => {
+    const body = nav.current?.closest('.settings-body')
+    if (body && page === 'list') scroll.current = body.scrollTop
+    if (next === 'models') {
+      const choice = models.clis.find(c => c.agent === id && (!c.provider || c.provider === LOGIN_PROVIDER))
+        ?? models.clis.find(c => c.agent === id)
+      setTarget(choice?.value ?? '')
+    }
+    if (next === 'accounts') setAccountsOpened(true)
+    setPage(next)
+    if (body) requestAnimationFrame(() => {
+      body.scrollTop = next === 'list' ? scroll.current : 0
+      if (next === 'accounts' && id && id !== 'claude') body.querySelector('.coral-settings')?.scrollIntoView({ block:'nearest' })
+    })
+  }
+  return <>
+    <div ref={nav} className="cli-views" role="group" aria-label="하네스 관리 화면">
+      <button type="button" aria-pressed={page === 'list'} onClick={() => show('list')}>내 하네스</button>
+      <button type="button" aria-pressed={page === 'models'} onClick={() => show('models')}>모델 관리</button>
+      <button type="button" aria-pressed={page === 'accounts'} onClick={() => show('accounts')}>계정 및 API 키</button>
+    </div>
+    <div hidden={page !== 'list'}>
+      <CliManager onAgents={onAgents} onRemoved={onSessionsChanged} run={run} visible={page === 'list'}
+        onModels={id => show('models', id)} onAccounts={id => show('accounts', id)}/>
+    </div>
+    {page === 'models' && <div className="harness-secondary"><ModelSettingsForm {...models} initialCli={target}/></div>}
+    {accountsOpened && <div className="harness-secondary" hidden={page !== 'accounts'}>
+      <h2>Claude Code</h2>
+      <ProviderSettings state={providers} onChange={onProviders} />
+      <CoralSettings />
+    </div>}
+  </>
 }

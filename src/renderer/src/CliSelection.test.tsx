@@ -48,3 +48,40 @@ test('선택한 하네스에만 일괄 관리 단추를 보여 주고 적용할 
   expect(display(['codex'])).toMatch(/disabled="">켜기/)
   expect(display(['deepseek'])).toMatch(/disabled="">끄기/)
 })
+test('현황은 검색 범위와 별개로 로그인·실패·작업 중을 세고 최근 확인순으로 정렬한다', () => {
+  const snapshot: CliInstallation[] = installed.map(info => {
+    if (info.id === 'deepseek') return { ...info, source: 'npm', package: '@deepseek-ai/dsh', version:'0.3.1',
+      connection:{ state:'login', checkedAt:500, message:'로그인 필요' } }
+    if (info.id === 'local') return { ...info, connection:{ state:'failed', checkedAt:200, message:'실패' } }
+    if (info.id === 'codex') return { ...info, connection:{ state:'connected', checkedAt:300, message:'연결됨' } }
+    return info
+  })
+  const attention = cliList(rows, snapshot, {query:'',scope:'attention'}, ids)
+  expect(attention.counts).toMatchObject({all:4, installed:3, enabled:2, busy:1, attention:2, login:1, failed:1, unchecked:0, managed:2})
+  expect(attention.chosen.map(r=>r.cli.id)).toEqual(['deepseek','local'])
+  for (const query of ['@DEEPSEEK-AI', '0.3.1', 'npm']) {
+    const list = cliList(rows, snapshot, {query,scope:'login'}, ids)
+    expect(list.counts).toEqual(attention.counts)
+    expect(list.chosen.map(r=>r.cli.id)).toEqual(['deepseek'])
+  }
+  expect(cliList(rows, snapshot, { ...allClis, sort:'recent' }, []).visible.map(r=>r.cli.id))
+    .toEqual(['deepseek','codex','local','claude'])
+  expect(cliList(rows, snapshot, { ...allClis, sort:'attention' }, []).visible.map(r=>r.cli.id))
+    .toEqual(['deepseek','local','codex','claude'])
+})
+
+test('공용 실행기와 Codex 본체를 구별하고 본체가 없는 경우에도 어댑터 연결 확인은 허용한다', () => {
+  const snapshot: CliInstallation[] = installed.map(info => {
+    if (info.id === 'codex') return { ...info, path:null, update:false, busy:false }
+    if (info.id === 'local') return { ...info, path:'/cli/uvx', runner:'uvx' }
+    return info
+  })
+  const list = cliList(rows, snapshot, {query:'',scope:'attention'}, ids)
+  expect(list.counts).toMatchObject({installed:1, enabled:2, missing:2, attention:1, runner:1, managed:1})
+  expect(list.chosen.map(r=>r.cli.id)).toEqual(['codex'])
+  expect(list.visible[0].adapterOnly).toBe(true)
+  expect(list.canUpdate).toBe(false)
+  expect(list.canCheck).toBe(true)
+  expect(cliList(rows, snapshot, {query:'',scope:'runner'}, ids).chosen.map(r=>r.cli.id)).toEqual(['local'])
+  expect(quickActions('사용 CLI 관리')[0][0]).toBe('providers')
+})

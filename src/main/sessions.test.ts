@@ -638,6 +638,54 @@ test('압축하는 동안에는 화면 상태에 압축 중이라고 알린다',
 
 const turnEnd = [{ type: 'result', subtype: 'success', is_error: false, result: '끝' }, { type: 'system', subtype: 'session_state_changed', state: 'idle' }]
 
+test.each([true, false])('중단 후 전송은 현재 응답이 끝난 뒤 선택한 질문과 나머지를 한 번씩 보낸다 · idle 먼저 %s', async idleFirst => {
+  const { manager, runs, added } = setup()
+  const v = await manager.open(DIR, null)
+  const send = (text:string) => manager.send(v.key, text, [], false, undefined, undefined, DEFAULT_TEAM)
+  await send('진행 중')
+  const run = runs[0]
+  run.emit(init)
+  await flush()
+  await send('나중에')
+  await send('먼저')
+  await manager.followup(v.key, v.outbox!.items[1].id, 'now')
+  expect(run.interrupt).toHaveBeenCalledOnce()
+  const canceled = { type:'result', subtype:'error_during_execution', is_error:true, errors:['작업을 중단했습니다.'] }
+  run.emit(idleFirst ? turnEnd[1] : canceled)
+  await flush()
+  const users = () => added(v.key).filter(e => e.kind === 'user').map(e => e.text)
+  expect(users()).toEqual(['진행 중'])
+  run.emit(idleFirst ? canceled : turnEnd[1])
+  await flush()
+  expect(users()).toEqual(['진행 중','먼저'])
+  turnEnd.forEach(run.emit)
+  await flush()
+  expect(users()).toEqual(['진행 중','먼저','나중에'])
+  expect(v.outbox).toBeUndefined()
+  expect(v.entries.some(e => e.kind === 'error')).toBe(false)
+  await manager.closeAll()
+})
+
+test('응답 오류 뒤에도 실행 중인 하위 작업까지 끝나면 다음 질문이 자동으로 나간다', async () => {
+  const { manager, runs } = setup()
+  const v = await manager.open(DIR, null)
+  await manager.send(v.key, '시작')
+  const run = runs[0]
+  run.emit(init)
+  run.emit({ type:'system', subtype:'task_started', task_id:'one', description:'빌드' })
+  await manager.send(v.key, '이어서', [], false, undefined, undefined, DEFAULT_TEAM)
+  run.emit({ type:'result', subtype:'error_during_execution', is_error:true, errors:['일시적인 오류'] })
+  run.emit(turnEnd[1])
+  await flush()
+  expect(v.outbox?.items).toHaveLength(1)
+  expect(v.outbox?.paused).toBeUndefined()
+  run.emit({ type:'system', subtype:'task_notification', task_id:'one', status:'completed' })
+  await flush()
+  expect(v.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['시작','이어서'])
+  expect(v.outbox).toBeUndefined()
+  await manager.closeAll()
+})
+
 test('WWG가 스스로 띄운 세션은 일이 끝나면 프로세스를 닫고, 글을 보내면 같은 세션을 다시 띄운다', async () => {
   const { manager, runs } = setup()
   const view = await manager.open(DIR, null)
@@ -893,6 +941,20 @@ test('세션 없이 Claude 연결별로 목록을 기억하고 다시 읽을 때
     expect(run.params.options.persistSession).toBe(false)
     expect(run.close).toHaveBeenCalledOnce()
   }
+})
+
+test('Claude 연결마다 하네스 작업 상태를 함께 보호하고 설치본 변경 시 모든 연결의 모델을 다시 읽는다', async () => {
+  const { manager, runs } = setup()
+  const ids = ['claude:login','claude:p-1']
+  const requests = ids.map(cli => manager.cliModels(cli,false))
+  expect(manager.busyAgent('claude')).toBe(true)
+  await Promise.all(requests)
+  expect(manager.busyAgent('claude')).toBe(false)
+  await Promise.all(ids.map(cli => manager.cliModels(cli,false)))
+  expect(runs).toHaveLength(2)
+  manager.agentChanged('claude',false,true)
+  await Promise.all(ids.map(cli => manager.cliModels(cli,false)))
+  expect(runs).toHaveLength(4)
 })
 
 test('모델 목록을 20초 안에 받지 못하면 닫고 다음에 다시 묻는다', async () => {

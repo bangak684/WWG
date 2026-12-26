@@ -1,11 +1,12 @@
 import type { TeamSettings } from '../shared/team-settings'
 import { randomUUID } from 'node:crypto'
 import { MAX_IMAGES, type ImageInput } from '../shared/attachments'
+import { causeOf } from '../shared/diagnostics'
 import type { Outbox, SessionView, StoredDraft, QueuedMessage } from '../shared/types'
 import { isEffort } from './validate'
 
 export type Backup = (row: StoredDraft, retry?: boolean) => Promise<void>
-export type Followup = { id: string; cooperation?: TeamSettings; text: string; effort: string | null; model: string | null; images: ImageInput[]; backup?: QueuedMessage['backup']; record?: StoredDraft }
+export type Followup = { id: string; cooperation?: TeamSettings; text: string; effort: string | null; model: string | null; images: ImageInput[]; backup?: QueuedMessage['backup']; issue?: string; record?: StoredDraft }
 export function acceptsEffort(view: SessionView, effort: unknown) {
   return effort === null || (isEffort(effort) && view.effortChoices.some(c => c.value === effort))
 }
@@ -17,11 +18,14 @@ export class Followups {
   paused?: string
   delivering?: string
   interrupting?: string
+  get next() {
+    return this.items.find(item => !item.issue)
+  }
   add(view: SessionView, text: string, images: ImageInput[], requested?: string | null) {
     if (this.items.length >= 10) throw new Error('메시지는 한 번에 10개까지 대기할 수 있습니다.')
     const count = this.items.reduce((n,i) => n + i.images.length, images.length)
     if (count > MAX_IMAGES) throw new Error('대기 중인 이미지는 모두 합해 ' + MAX_IMAGES + '장까지 보관할 수 있습니다.')
-    const last = this.items.at(-1)
+    const last = this.items.findLast(item => !item.issue)
     const effort = requested === undefined ? (last ? last.effort : view.effort) : requested
     if (!acceptsEffort(view, effort)) throw new Error('이 모델에서 지원하는 추론 강도를 선택하세요.')
     const item: Followup = { id:randomUUID(), text, effort, images, model:view.model }
@@ -56,13 +60,24 @@ export class Followups {
   }
   stop(reason: string) {
     this.interrupting = undefined
-    if (this.items.length) this.paused = reason
+    if (this.items.length) this.paused ??= reason
+  }
+  // 답변 하나의 실패는 다음 질문에 전파하지 않는다. 같은 연결에서 계속 막힐 때만 글을 보존한다.
+  afterError(message: string) {
+    if (!this.items.length || this.paused) return
+    // 소요 시간·토큰 수·작업 ID에 들어간 숫자를 HTTP 오류로 해석해 전송을 멈추지 않는다.
+    const status = /\b(?:HTTP(?:\/[\d.]+)?|status(?: code)?|API error)\s*[:=]?\s*(401|403|429)\b|^\s*(401|403|429)\s*$/i.exec(message)
+    const cause = causeOf(status?.[1] ?? status?.[2] ?? message.replace(/\d+/g, ''))
+    if (cause === 'auth') this.stop('로그인이나 API 키를 확인한 뒤 전송을 재개하세요.')
+    else if (cause === 'quota' || /too many requests/i.test(message)) this.stop('사용 한도를 확인한 뒤 전송을 재개하세요.')
+    else if (cause === 'access' || /권한 거절|승인 거절/.test(message)) this.stop('권한이 거절되었습니다. 대기 메시지를 확인한 뒤 전송을 재개하세요.')
+    else if (cause === 'resume') this.stop('대화 연결을 확인한 뒤 전송을 재개하세요.')
   }
   snapshot(): Outbox | undefined {
     if (!this.items.length) return undefined
     return {
       paused: this.paused, delivering: this.delivering, interrupting: this.interrupting,
-      items: this.items.map(({id,text,images,effort,backup}) => ({id,backup,preview:text.trim().slice(0,260),effort,images:images.length})),
+      items: this.items.map(({id,text,images,effort,backup,issue}) => ({id,backup,issue,preview:text.trim().slice(0,260),effort,images:images.length})),
     }
   }
 }

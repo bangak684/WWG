@@ -6,7 +6,7 @@ import { toolPicturePath, type ToolPictureContext } from '../shared/toolPictures
 const document = /\.(?:md|mdx|markdown)$/i
 
 // 명령을 실행하거나 폴더를 검색하지 않는다. 실제로 읽은 문서의 리터럴 경로만 후보로 삼는다.
-function documentFolders(command: string, cwd: string): string[] {
+export function documentFolders(command: string, cwd: string): string[] {
   const folders = new Set<string>()
   if (command.length > 16_384 || /\x60|\$\(|<<|[\r\n]/.test(command)) return []
   for (const part of command.split(/&&|\|\||[;|]/)) {

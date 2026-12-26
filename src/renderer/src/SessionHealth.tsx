@@ -135,12 +135,12 @@ function HealthDialog({ view, cli, now, onClose, onDiagnostics }: Props & { now:
   const note = status.quiet ? '1분 이상 새 신호가 없습니다. 긴 추론이나 도구 실행 중일 수 있습니다. 대화를 확인하고 필요할 때만 중단하세요.'
     : status.waiting ? '확인이 필요한 요청이 있습니다. 대화로 돌아가 응답하세요.'
     : h?.connection === 'stopping' ? '중단을 요청했습니다. 8초 안에 응답이 없으면 이 CLI의 연결을 닫습니다.'
-    : h?.connection === 'recovering' ? '유휴 연결을 한 번 복원하고 있습니다. 이전 요청은 다시 보내지 않습니다.'
+    : h?.connection === 'recovering' ? '같은 대화에 다시 연결하고 있습니다. 복원되면 전송 대기 중인 글만 이어 보냅니다.'
     : issue ? issue.join(' · ')
     : h?.connection === 'standby' ? '메시지를 보낼 때 이 Mac의 CLI를 실행합니다.'
     : view.agent !== CLAUDE && h?.canResume === false && view.sessionId ? '이 CLI는 이전 대화 다시 연결을 지원하지 않습니다.'
     : status.active ? '첫 답변까지 걸린 시간은 사용자에게 보이는 첫 답변 조각을 기준으로 합니다.'
-    : '다시 연결해도 이전 글이나 대기 메시지를 자동으로 전송하지 않습니다.'
+    : '이미 보낸 글은 다시 전송하지 않습니다. 보류한 글은 전송 재개를 눌러 보내세요.'
   return <dialog ref={dialog} className="sheet health-dialog" aria-label="세션 진단" onClose={onClose} {...backdrop}>
     <header>
       <h2>세션 진단</h2>

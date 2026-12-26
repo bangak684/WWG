@@ -50,7 +50,7 @@ export function Home({ notice, state, options, agents = [], pins = [], today, fo
               <p>프로젝트를 열면 기존 세션을 이어 가거나 원하는 CLI로 새 작업을 시작할 수 있습니다.</p>
               <div className="welcome-actions">
                 <button className="button button-primary" onClick={onAddWorkspace}><Glyph name="plus" size={14} />폴더 추가</button>
-                <button className="button" onClick={() => onTools?.('providers')}><Glyph name="terminal" size={14} />CLI 연결 설정</button>
+                <button className="button" onClick={() => onTools?.('providers')}><Glyph name="terminal" size={14} />하네스 관리</button>
               </div>
               <div className="welcome-secondary">
                 <button className="quiet" onClick={() => onOpen('', null, '@image')}><Glyph name="photo" size={13} />GPT 이미지 생성</button>
@@ -106,7 +106,7 @@ export function Home({ notice, state, options, agents = [], pins = [], today, fo
                   <div className="launch-links">
                     {agents.length > 1 && <button className="batch-open" onClick={onBatch}><Glyph name="parallel" size={12} />여러 CLI로 열기</button>}
                     <button onClick={onAddWorkspace}>폴더 추가</button>
-                    <button onClick={() => onTools?.('providers')}>CLI 설정</button>
+                    <button onClick={() => onTools?.('providers')}>하네스 관리</button>
                   </div>
                 </div>
                 {typeof status === 'string' && <OpenError error={status} retry={start} />}

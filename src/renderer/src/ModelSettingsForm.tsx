@@ -12,8 +12,8 @@ export type ModelFormProps = {
   onChange: (settings: ModelSettings) => void
 }
 
-export function ModelSettingsForm({ clis, settings, saving, onChange }: ModelFormProps) {
-  const [request, setRequest] = useState({ cli: '', force: false })
+export function ModelSettingsForm({ clis, settings, saving, onChange, initialCli = '' }: ModelFormProps & { initialCli?: string }) {
+  const [request, setRequest] = useState({ cli: initialCli, force: false })
   const cli = request.cli || clis[0]?.value || ''
   const [result, setResult] = useState<ModelChoice[] | 'error' | null>(null)
   const [search, setSearch] = useState('')
@@ -38,6 +38,7 @@ export function ModelSettingsForm({ clis, settings, saving, onChange }: ModelFor
     onChange({ hidden: Object.fromEntries(Object.entries(next).filter(([id]) => clis.some((c) => c.value === id))) })
   }
   const status = modelStatus(result)
+  if (!cli) return <p className="none">하네스를 켜면 이곳에서 표시할 모델을 선택할 수 있습니다.</p>
   return (
     <div className="form">
       <div className="model-tools">

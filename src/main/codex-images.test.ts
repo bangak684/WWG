@@ -1,6 +1,6 @@
 import { expect, test, vi, afterEach } from 'vitest'
 import { fileURLToPath } from 'node:url'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { codexImages, imageBytes, imageEnv } from './codex-images'
@@ -14,8 +14,13 @@ function setup(mode = 'ok') {
   roots.push(home)
   const env = { CODEX_HOME: home, USER: 'wwg-test-' + mode, PATH: dirname(process.execPath) + ':' + process.env.PATH,
     OPENAI_API_KEY: 'test-secret', CODEX_API_KEY: 'test-secret', OPENAI_BASE_URL: 'unused', OTHER: 'private' }
-  const client = codexImages(env, executable)
-  const messages = () => readFileSync(join(home, 'methods'), 'utf8').trim().split('\n').map(s => JSON.parse(s))
+  const dir = join(home, 'WWG')
+  const client = codexImages(env, dir, executable)
+  const messages = () => {
+    expect(existsSync(join(home, 'methods'))).toBe(false)
+    const profiles = join(dir, 'codex-home')
+    return readFileSync(join(profiles, readdirSync(profiles)[0], 'methods'), 'utf8').trim().split('\n').map(s => JSON.parse(s))
+  }
   return { client, messages, home, env }
 }
 const prompt = { prompt: '민트색 아이콘', ratio: 'square' } as const

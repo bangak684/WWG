@@ -3,7 +3,9 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { EventEmitter } from 'node:events'
 import { expect, test, vi } from 'vitest'
+import manifest from '../../package.json'
 import { appUpdates, latestPackage, newerPackage, restartWhenIdle, updateChannels } from './app-update'
+import { GitUpdateError, parseStableRef, sourceVersion, type GitUpdates } from './git-update'
 
 const digest = 'a'.repeat(64)
 const release = {
@@ -92,12 +94,12 @@ test('잘못된 선택 파일과 건너뛴 버전은 ZIP만 사용하며, 패치
   expect(() => newerPackage('0.10.0', { ...release, assets: [patch, { ...release.assets[0], digest: null }] })).toThrow('SHA-256')
 })
 
-function fixture(channels: ReturnType<typeof updateChannels> = { initial: 'stable', save: vi.fn() }) {
+function fixture(channels: ReturnType<typeof updateChannels> = { initial: 'stable', save: vi.fn() }, git?: GitUpdates) {
   const native = Object.assign(new EventEmitter(), { setFeedURL: vi.fn<(o: { url: string }) => void>(), checkForUpdates: vi.fn(), getFeedURL: () => '', quitAndInstall: vi.fn() })
   const latest = vi.fn(async (): Promise<typeof pkg | null> => pkg)
   const restart = vi.fn(async (): Promise<string | undefined> => undefined)
   const send = vi.fn()
-  const updates = appUpdates({ native, latest, send, restart, channels })
+  const updates = appUpdates({ native, latest, send, restart, channels, git })
   return { updates, native, latest, restart, send }
 }
 
@@ -247,13 +249,13 @@ function preview(version: string) {
     assets: [{ ...release.assets[0], name: 'WWG-' + version + '-mac-arm64.zip' }] }
 }
 
-test('테스트 채널은 정규판과 분리해 0.0.9, 0.0.10, 0.0.11을 숫자로 비교한다', async () => {
-  const newest = preview('0.0.11')
-  const invalid = preview('0.0.12')
+test('테스트 채널은 정규판과 분리해 0.11.9, 0.11.10, 0.11.11을 숫자로 비교한다', async () => {
+  const newest = preview('0.11.11')
+  const invalid = preview('0.11.12')
   const list = [
-    { ...invalid, draft: true }, { ...invalid, prerelease: false }, preview('0.0.9'),
-    preview('0.0.012'), preview('0.0.12-test.2'), preview('0.2.1'), preview('0.1.0'),
-    release, newest, preview('0.0.10'), null,
+    { ...invalid, draft: true }, { ...invalid, prerelease: false }, preview('0.11.9'),
+    preview('0.11.012'), preview('0.11.12-test.2'), preview('0.2.1'), preview('0.12.1'), preview('0.0.99'), preview('0.1.0'),
+    release, newest, preview('0.11.10'), null,
   ]
   const request = vi.fn(async (input: Parameters<typeof fetch>[0]) => Response.json(
     String(input).endsWith('/latest') ? release : list))
@@ -261,47 +263,84 @@ test('테스트 채널은 정규판과 분리해 0.0.9, 0.0.10, 0.0.11을 숫자
   expect(request).toHaveBeenCalledTimes(1)
   const found = await latestPackage('0.11.0', request, undefined, 'test')
   expect(request).toHaveBeenCalledWith('https://api.github.com/repos/bangak684/WWG/releases?per_page=100', expect.anything())
-  expect(found).toEqual({ version: '0.0.11', sha256: digest, size: 1234,
-    url: 'https://github.com/bangak684/WWG/releases/download/v0.0.11/WWG-0.0.11-mac-arm64.zip' })
-  expect(newerPackage('0.0.9', release, [preview('0.0.10')])?.version).toBe('0.0.10')
-  expect(newerPackage('0.0.10', release, list)?.version).toBe('0.0.11')
-  expect(newerPackage('0.0.11', release, list)).toBeNull()
-  expect(newerPackage('0.0.12', release, list)).toBeNull()
-  expect(() => newerPackage('0.0.9', newest)).toThrow()
-  expect(() => newerPackage('0.0.9', release, {})).toThrow('테스트')
-  expect(() => newerPackage('0.0.9', release, [{ ...newest, assets: [] }])).toThrow('ZIP')
-  expect(() => newerPackage('0.0.9', release, [{ ...newest, assets: [...newest.assets, ...newest.assets] }])).toThrow('ZIP')
+  expect(found).toEqual({ version: '0.11.11', sha256: digest, size: 1234,
+    url: 'https://github.com/bangak684/WWG/releases/download/v0.11.11/WWG-0.11.11-mac-arm64.zip' })
+  expect(newerPackage('0.11.9', release, [preview('0.11.10')])?.version).toBe('0.11.10')
+  expect(newerPackage('0.11.10', release, list)?.version).toBe('0.11.11')
+  expect(newerPackage('0.11.11', release, list)).toBeNull()
+  expect(newerPackage('0.11.12', release, list)).toBeNull()
+  expect(() => newerPackage('0.11.9', newest)).toThrow()
+  expect(() => newerPackage('0.11.9', release, {})).toThrow('테스트')
+  expect(() => newerPackage('0.11.9', release, [{ ...newest, assets: [] }])).toThrow('ZIP')
+  expect(() => newerPackage('0.11.9', release, [{ ...newest, assets: [...newest.assets, ...newest.assets] }])).toThrow('ZIP')
 })
 
-test('정규판과 테스트판의 공개 시점, 직접 정규 전환, 기존 정규판, 1.0.0 출시를 구분한다', () => {
-  const time = (day: number) => '2026-12-' + day + 'T00:00:00Z'
-  const regular = { ...release, published_at: time(22) }
-  const older = { ...preview('0.0.10'), published_at: time(21) }
-  const newer = { ...preview('0.0.11'), published_at: time(23) }
-  expect(newerPackage('0.0.6', regular)).toEqual(pkg)
-  expect(newerPackage('0.0.10', regular, [older])).toEqual(pkg)
-  expect(newerPackage('0.11.0', regular, [older])).toBeNull()
-  expect(newerPackage('0.11.0', regular, [newer])?.version).toBe('0.0.11')
-  expect(newerPackage('0.0.11', regular, [newer])).toBeNull()
-  expect(newerPackage('0.0.11', regular)).toEqual(pkg)
-  expect(newerPackage('0.0.11', { ...preview('0.0.6'), prerelease: false })).toBeNull()
-  expect(newerPackage('0.0.12', regular, [])).toBeNull()
-  expect(newerPackage('0.10.0', regular, [])).toEqual(pkg)
-  const launched = { ...preview('1.0.0'), prerelease: false }
-  expect(newerPackage('0.0.11', launched, [newer])?.version).toBe('1.0.0')
-  expect(newerPackage('1.0.0', launched, [newer])).toBeNull()
+function regular(version: string) {
+  return { ...preview(version), prerelease: false }
+}
+
+test('정규판의 마지막 번호만 올리고 새 정규판에 맞춰 테스트 번호를 다시 시작한다', () => {
+  const base = regular('0.2.0')
+  const first = preview('0.2.1')
+  const old = preview('0.0.9')
+  const next = regular('0.3.0')
+  expect(newerPackage('0.2.0', base, [first, old])?.version).toBe('0.2.1')
+  expect(newerPackage('0.2.1', base, [preview('0.2.2')])?.version).toBe('0.2.2')
+  expect(newerPackage('0.2.0', base, [old, preview('0.3.1')])).toBeNull()
+  expect(newerPackage('0.2.1', base, [])).toBeNull()
+  expect(newerPackage('0.2.1', base)?.version).toBe('0.2.0')
+  expect(newerPackage('0.3.1', base)).toBeNull()
+  expect(newerPackage('0.2.11', next, [preview('0.2.99')])?.version).toBe('0.3.0')
+  expect(newerPackage('0.3.0', next, [preview('0.2.99'), preview('0.3.1')])?.version).toBe('0.3.1')
+  expect(newerPackage('0.3.1', next, [preview('0.3.1')])).toBeNull()
+  expect(newerPackage('0.2.1', regular('1.0.0'), [first])?.version).toBe('1.0.0')
+  expect(newerPackage('1.0.0', regular('1.0.1'), [first])?.version).toBe('1.0.1')
+})
+
+test('기존 테스트판을 읽되 새 테스트 대상으로 재사용하지 않는다', () => {
+  const base = regular('0.2.0')
+  expect(newerPackage('0.0.6', base)?.version).toBe('0.2.0')
+  expect(newerPackage('0.0.9', base, [preview('0.0.10')])).toBeNull()
+  expect(newerPackage('0.0.9', base, [preview('0.2.1')])?.version).toBe('0.2.1')
+  expect(newerPackage('0.0.9', base)?.version).toBe('0.2.0')
+  expect(newerPackage('0.0.9', regular('0.0.6'))).toBeNull()
+  expect(newerPackage('0.0.9', regular('0.3.0'), [])?.version).toBe('0.3.0')
+})
+
+test('정규판에서 첫 테스트판으로 갈 때도 일치하는 차등 패치를 선택한다', () => {
+  const first = preview('0.2.1')
+  const name = 'WWG-0.2.0-to-0.2.1-mac-arm64.delta'
+  const tests = [{ ...first, assets: [...first.assets, { ...patch, name }] }]
+  expect(newerPackage('0.2.0', regular('0.2.0'), tests)?.delta).toMatchObject({
+    from_version: '0.2.0', url: 'https://github.com/bangak684/WWG/releases/download/v0.2.1/' + name,
+  })
+  expect(newerPackage('0.2.0', regular('0.2.0'), [first])?.delta).toBeUndefined()
+  expect(newerPackage('0.0.9', regular('0.2.0'), tests)?.delta).toBeUndefined()
+})
+
+test('테스트판의 다음 빌드와 다음 정규판에서 설치본과 일치하는 패치만 사용한다', () => {
+  const test = preview('0.2.2')
+  const next = regular('0.3.0')
+  const deltaFor = (from: string, to: string) => ({ ...patch, name: 'WWG-' + from + '-to-' + to + '-mac-arm64.delta' })
+  const tests = [{ ...test, assets: [...test.assets, deltaFor('0.2.1', '0.2.2')] }]
+  expect(newerPackage('0.2.1', regular('0.2.0'), tests)?.delta?.from_version).toBe('0.2.1')
+  expect(newerPackage('0.2.0', regular('0.2.0'), tests)?.delta).toBeUndefined()
+  const stable = { ...next, assets: [...next.assets, deltaFor('0.2.0', '0.3.0'), deltaFor('0.2.2', '0.3.0')] }
+  expect(newerPackage('0.2.0', stable)?.delta?.from_version).toBe('0.2.0')
+  expect(newerPackage('0.2.2', stable, tests)?.delta?.from_version).toBe('0.2.2')
+  expect(newerPackage('0.2.1', stable, tests)?.delta).toBeUndefined()
 })
 
 test('테스트판 패치는 macOS 빌드 번호와 연속된 테스트 번호가 일치할 때만 사용한다', async () => {
-  const next = preview('0.0.10')
-  const name = 'WWG-0.0.9-to-0.0.10-mac-arm64.delta'
+  const next = preview('0.11.10')
+  const name = 'WWG-0.11.9-to-0.11.10-mac-arm64.delta'
   const testRelease = { ...next, assets: [...next.assets, { ...patch, name }] }
   const request = async (input: Parameters<typeof fetch>[0]) =>
     Response.json(String(input).endsWith('/latest') ? release : [testRelease])
-  const check = (bundle: string) => latestPackage('0.0.9', request, async () => bundle, 'test')
-  expect((await check('0.0.9'))?.delta).toMatchObject({ from_version: '0.0.9',
-    url: 'https://github.com/bangak684/WWG/releases/download/v0.0.10/' + name })
-  expect((await check('0.0.8'))?.delta).toBeUndefined()
+  const check = (bundle: string) => latestPackage('0.11.9', request, async () => bundle, 'test')
+  expect((await check('0.11.9'))?.delta).toMatchObject({ from_version: '0.11.9',
+    url: 'https://github.com/bangak684/WWG/releases/download/v0.11.10/' + name })
+  expect((await check('0.11.8'))?.delta).toBeUndefined()
   expect(newerPackage('0.10.0', release, [testRelease])?.delta).toBeUndefined()
 })
 
@@ -331,7 +370,7 @@ test('채널 전환 시 지난 조회의 성공과 오류, 다운로드 후보�
     latest.mockImplementationOnce(async () => {
       await pending
       if (fail) throw Error('offline')
-      return newerPackage('0.11.0', release, [preview('0.0.10')])
+      return newerPackage('0.11.0', release, [preview('0.11.10')])
     }).mockResolvedValueOnce(null)
     const first = updates.setChannel('test')
     expect(updates.snapshot()).toMatchObject({ channel: 'test', phase: 'checking' })
@@ -358,4 +397,126 @@ test('다운로드 중과 재시작 대기 중에는 채널을 잠그고, 저장
     expect(save).toHaveBeenCalledTimes(1)
     expect(updates.snapshot()).toMatchObject({ channel: 'stable', phase: 'ready' })
   } finally { updates.close() }
+})
+
+const commit = 'c'.repeat(40)
+const installed = 'b'.repeat(40)
+const gitChannel = { initial: 'git' as const, save: vi.fn() }
+
+test('Git 채널은 stable의 정확한 해시만 비교하고 기존 앱으로 되돌아가는 소스를 거부한다', () => {
+  const ref = commit + '\trefs/heads/stable'
+  expect(parseStableRef(ref, installed)).toBe(commit)
+  expect(parseStableRef(ref, commit)).toBeNull()
+  for (const bad of ['', ref.slice(1), ref + '\n' + ref, ref + '/other', ref.replace('stable', 'main')]) {
+    expect(() => parseStableRef(bad, installed)).toThrow('stable')
+  }
+  const info = { name: 'wwg', version: '0.2.11', wwgGitUpdate: 1 }
+  expect(sourceVersion(info)).toBe('0.2.11')
+  for (const bad of [null, {}, { ...info, name: 'other' }, { ...info, wwgGitUpdate: undefined }, { ...info, version: '../1' }]) {
+    expect(() => sourceVersion(bad)).toThrow('지원')
+  }
+})
+
+test('Git에서 배포 채널로 돌아갈 때 버전이 같아도 전체 ZIP만 선택한다', () => {
+  expect(newerPackage(pkg.version, release, undefined, true)).toEqual(pkg)
+  expect(newerPackage('0.10.0', withPatch, undefined, true)).toEqual(pkg)
+  expect(newerPackage('0.11.13', release, [preview('0.11.10')], true)?.version).toBe('0.11.10')
+})
+
+test('푸시된 커밋을 확인만 하고 승인 전에는 빌드하지 않는다. 취소·실패 후 재시도가 가능하다', async () => {
+  const prepare = vi.fn<GitUpdates['prepare']>().mockResolvedValueOnce(null).mockRejectedValueOnce(new GitUpdateError('stable이 변경됐습니다.'))
+  const git = { installed, check: vi.fn(async (): Promise<string | null> => commit), prepare }
+  const { updates, latest, native } = fixture(gitChannel, git)
+  await updates.check()
+  expect(updates.snapshot()).toMatchObject({ phase: 'available', commit, installedCommit: installed })
+  expect(latest).not.toHaveBeenCalled()
+  expect(prepare).not.toHaveBeenCalled()
+  await updates.download()
+  expect(updates.snapshot().phase).toBe('available')
+  await updates.download()
+  expect(updates.snapshot()).toMatchObject({ phase: 'error', issue: 'stable이 변경됐습니다.' })
+  expect(native.checkForUpdates).not.toHaveBeenCalled()
+  git.check.mockResolvedValueOnce(null)
+  await updates.check()
+  expect(updates.snapshot()).toMatchObject({ phase: 'current', installedCommit: installed })
+  expect(updates.snapshot().commit).toBeUndefined()
+  await updates.setChannel('stable')
+  expect(latest).toHaveBeenCalledWith('stable')
+  expect(updates.snapshot().installedCommit).toBe(installed)
+})
+
+test.each([
+  { build: '배포본', installedCommit: undefined },
+  { build: 'Git 빌드', installedCommit: installed },
+])('$build에서 같은 버전의 새 커밋을 릴리스 조회 없이 확인하고 서명 검증 후 적용한다', async ({ installedCommit }) => {
+  const version = sourceVersion(manifest)
+  const dir = mkdtempSync(join(tmpdir(), 'wwg-git-feed-'))
+  const channelFile = join(dir, 'update-channel.json')
+  const path = join(dir, 'test.zip')
+  writeFileSync(path, 'zip')
+  const dispose = vi.fn(async () => {})
+  const prepare = vi.fn<GitUpdates['prepare']>(async (_, report) => {
+    report('빌드 중')
+    return { version, path, size: 3, sha256: digest, dispose }
+  })
+  const check = async () => parseStableRef(commit + '\trefs/heads/stable', installed)
+  const { updates, native, send, latest, restart } = fixture(updateChannels(channelFile), { installed: installedCommit, check, prepare })
+  try {
+    await updates.setChannel('git')
+    expect(updateChannels(channelFile).initial).toBe('git')
+    expect(updates.snapshot()).toMatchObject({ phase: 'available', channel: 'git', commit })
+    expect(updates.snapshot().installedCommit).toBe(installedCommit)
+    expect(latest).not.toHaveBeenCalled()
+    expect(prepare).not.toHaveBeenCalled()
+    await Promise.all([updates.download(), updates.download()])
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(commit, expect.any(Function), expect.any(AbortSignal))
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ progress: '빌드 중' }))
+    await expect(updates.setChannel('stable')).rejects.toThrow('채널')
+    const feed = native.setFeedURL.mock.calls[0][0].url
+    const zip = await (await fetch(feed)).json() as { url: string }
+    expect(zip).toEqual({ url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}\.zip$/), sha256: digest, size: 3, name: manifest.version })
+    expect((await fetch(zip.url, { method: 'HEAD' })).headers.get('content-length')).toBe('3')
+    expect((await fetch(zip.url, { method: 'POST' })).status).toBe(404)
+    expect((await fetch(zip.url + '/etc')).status).toBe(404)
+    expect(await (await fetch(zip.url)).text()).toBe('zip')
+    expect(dispose).not.toHaveBeenCalled()
+    await updates.apply()
+    expect(restart).not.toHaveBeenCalled()
+    native.emit('update-downloaded')
+    expect(dispose).toHaveBeenCalledOnce()
+    expect(updates.snapshot()).toMatchObject({ phase: 'ready', commit, version: manifest.version })
+    await expect(fetch(zip.url)).rejects.toThrow()
+    await updates.apply()
+    expect(restart).toHaveBeenCalledOnce()
+  } finally { updates.close(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('Git 빌드의 서명이 거부되면 ZIP을 정리하고 뒤늦은 완료 알림으로도 적용하지 않는다', async () => {
+  const dispose = vi.fn(async () => {})
+  const prepare = async () => ({ version: manifest.version, path: 'unused', sha256: digest, size: 1, dispose })
+  const { updates, native, restart } = fixture(gitChannel, { installed, check: async () => commit, prepare })
+  try {
+    await updates.check()
+    await updates.download()
+    native.emit('error', Error('code signature'))
+    native.emit('update-downloaded')
+    await updates.apply()
+    expect(updates.snapshot()).toMatchObject({ phase: 'error', issue: expect.stringContaining('서명') })
+    expect(dispose).toHaveBeenCalledOnce()
+    expect(restart).not.toHaveBeenCalled()
+  } finally { updates.close() }
+})
+
+test('빌드 도중 앱이 종료되면 프로세스를 취소하고 늦게 완성된 ZIP도 정리한다', async () => {
+  const dispose = vi.fn(async () => {})
+  const prepare = vi.fn<GitUpdates['prepare']>(async () => ({ version: pkg.version, path: 'unused', sha256: digest, size: 1, dispose }))
+  const { updates, native } = fixture(gitChannel, { installed, check: async () => commit, prepare })
+  await updates.check()
+  const pending = updates.download()
+  expect(updates.building()).toBe(true)
+  updates.close()
+  await pending
+  expect(prepare.mock.calls[0][2].aborted).toBe(true)
+  expect(dispose).toHaveBeenCalledOnce()
+  expect(native.setFeedURL).not.toHaveBeenCalled()
 })

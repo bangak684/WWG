@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import { WWG_VERSION } from '../shared/version'
 import { IMAGE_LIMIT, MAX_IMAGE_BASE64, MAX_IMAGE_BYTES, validImageBase64 } from '../shared/attachments'
@@ -8,6 +8,7 @@ import { contextReading } from '../shared/context-window'
 import { promptTokens } from '../shared/turn-tokens'
 import type { ImageStatus, ImageUsage, Ratio } from '../shared/image-generation'
 import { readPicture, signature } from './pictures'
+import { codexHome } from './codex-home'
 
 type Json = Record<string, unknown>
 const object = (v: unknown): Json => typeof v === 'object' && v && !Array.isArray(v) ? v as Json : {}
@@ -67,12 +68,11 @@ const flags = ['model_provider="openai"', 'web_search="disabled"', 'features.she
 const args = ['app-server', '--stdio', ...flags.flatMap((v) => ['-c', v])]
 
 // 한 요청에 하나의 임시 app-server를 사용한다. 프로젝트나 기존 코딩 세션에 연결하지 않는다.
-export function codexImages(shell: NodeJS.ProcessEnv, executable = 'codex') {
-  const env = imageEnv(shell)
-  const home = env.CODEX_HOME || join(env.HOME || homedir(), '.codex')
+export function codexImages(shell: NodeJS.ProcessEnv, dataDir: string, executable = 'codex') {
   function run(request?: ImageRequest, signal?: AbortSignal, started?: () => void, report?: (usage: ImageUsage) => void): Promise<Buffer> {
     return new Promise((resolveImage, reject) => {
       if (signal?.aborted) return reject(new Error('이미지 생성을 취소했습니다.'))
+      const { env, home } = codexHome(dataDir, imageEnv(shell))
       const cwd = mkdtempSync(join(tmpdir(), 'wwg-image-'))
       const child = spawn(executable, args, { cwd, env, stdio: 'pipe' })
       let finished = false

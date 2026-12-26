@@ -1,5 +1,5 @@
 // 일부 CLI가 성공 JSON으로 돌려주는 중단 원인이다. 출력과 사용량은 남기되
-// 이 차례의 결과로 자동 배정·검토 통과·대기열 전송을 이어가지 않는다.
+// 이 차례의 결과로 자동 배정하거나 검토를 통과시키지 않는다. 다음 질문은 별도로 처리한다.
 export function interruption(reason: unknown) {
   switch (reason) {
     case 'cancelled': return '작업을 중단했습니다.'

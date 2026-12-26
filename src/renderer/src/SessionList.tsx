@@ -27,6 +27,7 @@ type Handlers = {
   update: AppUpdate
   onShowUpdate: () => void
   onShowSettings: () => void
+  onShowHarnesses: () => void
   onShowUsage: () => void
   onSort: (sort: Sort) => void
   onHome: () => void
@@ -246,7 +247,9 @@ export function SessionList({ awake, state, rows, agents, providers, pins, close
       <div className="brand">
         <Mark size={22} />
         <strong>WWG</strong>
-        <button className="brand-version" title="앱 업데이트 확인" onClick={handlers.onShowUpdate}>{WWG_VERSION}</button>
+        <button className="brand-version" title={handlers.update.installedCommit ? 'Git ' + handlers.update.installedCommit + ' · 앱 업데이트 확인' : '앱 업데이트 확인'} onClick={handlers.onShowUpdate}>
+          {WWG_VERSION}{handlers.update.installedCommit && ' · ' + handlers.update.installedCommit.slice(0, 7)}
+        </button>
         {awake && awake !== 'off' && (
           <span className="awake" role="status" title="작업이 끝나거나 승인만 기다리면 잠자기 방지가 해제됩니다.">
             <Glyph name="bolt" size={11} />
@@ -267,6 +270,10 @@ export function SessionList({ awake, state, rows, agents, providers, pins, close
           <Glyph name="inbox" size={14} />
           <span className="nav-label">작업함</span>
           {handlers.pendingCount ? <span className="badge badge-wait">{handlers.pendingCount}</span> : handlers.draftIssue ? <span className="badge badge-error" role="alert">초안 오류</span> : handlers.queuedCount ? <span className="badge">대기 {handlers.queuedCount}</span> : <kbd>⌘I</kbd>}
+        </button>
+        <button className="quiet nav-home" onClick={handlers.onShowHarnesses}>
+          <Glyph name="terminal" size={14} />
+          <span className="nav-label">하네스 관리</span>
         </button>
         <button className="quiet find" onClick={handlers.onFind}>
           <Glyph name="search" size={14} />

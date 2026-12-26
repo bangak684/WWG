@@ -83,8 +83,8 @@ export type SubagentRun = {
   turnUsageInterim?: boolean
 }
 
-export type FollowupAction = 'retry' | 'pause' | 'resume' | 'now' | 'remove' | 'edit'
-export type QueuedMessage = { backup?: 'saving' | 'saved' | 'failed'; id: string; preview: string; images: number; effort: string | null }
+export type FollowupAction = 'retry' | 'resend' | 'pause' | 'resume' | 'now' | 'remove' | 'edit'
+export type QueuedMessage = { backup?: 'saving' | 'saved' | 'failed'; issue?: string; id: string; preview: string; images: number; effort: string | null }
 export type Outbox = { items: QueuedMessage[]; paused?: string; delivering?: string; interrupting?: string }
 export type Origin = { key: string; sessionId: string | null; title: string; kind: 'fork' | 'aside'; questions: number; clipped: boolean; attachments: number }
 export type SessionView = {
@@ -174,7 +174,7 @@ export interface WwgApi {
   onDesk(cb: (active: number) => void): () => void
   revealLink(key: string, ref: string): Promise<import('./links').RevealResult>
   importPicture(input: string | Uint8Array, mode: 'view' | 'attach' | 'file'): Promise<import('./image-import').ImageImport>
-  picture(key: string, ref: string, manual?: boolean | 'thumbnail'): Promise<import('./pictures').PreviewReply>
+  picture(key: string, ref: string, manual?: boolean | 'thumbnail', entryId?: string): Promise<import('./pictures').PreviewReply>
   awakeMode(): Promise<import('./multi').SleepMode>
   onAwake(cb: (mode: import('./multi').SleepMode) => void): () => void
   diagnostics(): Promise<import('./diagnostics').Diagnostic[]>

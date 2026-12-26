@@ -251,11 +251,14 @@ test('이미지 요청은 키와 경로를 검사하고 사용자가 눌러야 �
     await expect(call('wwg:picture', ...args)).rejects.toThrow('잘못된 요청')
   }
   await call('wwg:picture', 'k', 'x.png')
-  expect(manager.picture).toHaveBeenLastCalledWith('k', 'x.png', undefined)
+  expect(manager.picture).toHaveBeenLastCalledWith('k', 'x.png', undefined, false, undefined)
   await call('wwg:picture', 'k', '/tmp/y.png', 'thumbnail')
-  expect(manager.picture).toHaveBeenLastCalledWith('k', '/tmp/y.png', undefined, true)
+  expect(manager.picture).toHaveBeenLastCalledWith('k', '/tmp/y.png', undefined, true, undefined)
   await call('wwg:picture', 'k', '/tmp/y.png', true)
-  expect(manager.picture).toHaveBeenLastCalledWith('k', '/tmp/y.png', expect.any(Function))
+  expect(manager.picture).toHaveBeenLastCalledWith('k', '/tmp/y.png', expect.any(Function), false, undefined)
+  await call('wwg:picture', 'k', 'y.png', 'thumbnail', 'answer')
+  expect(manager.picture).toHaveBeenLastCalledWith('k', 'y.png', undefined, true, 'answer')
+  await expect(call('wwg:picture', 'k', 'y.png', 'thumbnail', {})).rejects.toThrow('잘못된 요청')
 })
 
 test('대형 이미지 묶음은 개별 이진 첨부를 순서대로 보내고 한 번 사용한 번호는 폐기한다', async () => {
@@ -306,6 +309,8 @@ test('추가 대화는 정해진 동작과 올바른 추론 값만 허용한다'
   expect(manager.send).toHaveBeenCalledWith('k','추가',[],false,undefined,'high')
   await call('wwg:followup','k','id','now')
   expect(manager.followup).toHaveBeenCalledWith('k','id','now')
+  await call('wwg:followup','k','id','resend')
+  expect(manager.followup).toHaveBeenCalledWith('k','id','resend')
 })
 
 test('웹 그림은 첨부를 취소하면 요청하지 않고 주소의 서명 쿼리를 확인창에 표시하지 않는다', async () => {

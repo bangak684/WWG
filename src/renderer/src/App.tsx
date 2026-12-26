@@ -518,6 +518,7 @@ export function App() {
         providers={providers}
         onFolderProvider={folderProvider}
         onShowSettings={() => setSettingsAt('last')}
+        onShowHarnesses={() => setSettingsAt('providers')}
         onShowUsage={() => setSettingsAt('usage')}
         sort={sort}
         onSort={setSort}
@@ -624,7 +625,7 @@ export function App() {
         subagent={roles.child(managing.sessionId)} onRole={(value) => setRoles((old) => ({ ...old, [managing.sessionId]: value }))}
         pinned={pins.includes(managing.sessionId)} onTogglePin={() => setPins(toggle(managing.sessionId))} onChanged={refreshAll} onClose={() => setManaging(null)} />}
       {settingsAt && (
-        <Settings update={update} desk={desk} onDeskData={accept}
+        <Settings key={settingsAt} update={update} desk={desk} onDeskData={accept}
           start={settingsAt === 'last' ? undefined : settingsAt}
           models={{
             clis,

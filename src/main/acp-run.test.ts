@@ -754,26 +754,65 @@ function lifecycle() {
   return { manager, events, dir, calls }
 }
 
-test('실행 중 종료는 자동 전송하지 않고 같은 세션과 모델로 수동 재연결한다', async () => {
+test('일시적인 답변 오류가 연달아 발생해도 입력 순서대로 한 번씩만 전송한다', async () => {
+  const { manager, dir, calls } = lifecycle()
+  const v = await manager.open(dir, null, 'fake')
+  const questions = ['일시적 오류', '일시적 오류', '세 번째', '네 번째']
+  for (const question of questions) await manager.send(v.key, question)
+  await vi.waitFor(() => expect(lines(v).at(-1)).toBe('assistant: a/one 네 번째'))
+  expect(v.outbox).toBeUndefined()
+  expect(v.entries.filter(e => e.kind === 'error')).toHaveLength(2)
+  expect(calls().filter(c => c.method === 'session/prompt').map(c => c.prompt)).toEqual(questions)
+})
+
+test.each([true,false])('인증 실패 시 남은 글을 지키고 직접 보류한 상태도 유지한다 · 직접 보류 %s', async manual => {
+  const { manager, dir, calls } = lifecycle()
+  const v = await manager.open(dir, null, 'fake')
+  await manager.send(v.key, '인증 오류')
+  await manager.send(v.key, '나중에 보낼 글')
+  const id = v.outbox!.items[0].id
+  if (manual) await manager.followup(v.key, id, 'pause')
+  await vi.waitFor(() => expect(v.state).toBe('idle'))
+  expect(v.outbox?.paused).toContain(manual ? '잠시 멈췄습니다' : '로그인')
+  expect(calls().filter(c => c.method === 'session/prompt')).toHaveLength(1)
+  await manager.followup(v.key, id, 'resume')
+  await vi.waitFor(() => expect(lines(v).at(-1)).toBe('assistant: a/one 나중에 보낼 글'))
+  expect(v.outbox).toBeUndefined()
+})
+
+test('실행 중 종료 시 같은 세션과 모델을 복원하고 아직 보내지 않은 글만 자동 전송한다', async () => {
   const { manager, dir, calls } = lifecycle()
   const v = await manager.open(dir, null, 'fake')
   await manager.setModel(v.key, 'b/two')
   await manager.send(v.key, '실행 중 종료')
-  await manager.send(v.key, '보류')
-  await vi.waitFor(() => expect(v.state).toBe('error'))
-  expect(v.health).toMatchObject({ connection: 'lost', cause: 'stopped' })
-  expect(v.outbox?.paused).toBeTruthy()
-  await manager.reconnect(v.key)
+  await manager.send(v.key, '두 번째')
+  await vi.waitFor(() => expect(v.health?.connection).toBe('recovering'))
+  expect(v.outbox?.paused).toBeUndefined()
+  await manager.send(v.key, '복원 중 추가')
+  await vi.waitFor(() => expect(lines(v).at(-1)).toBe('assistant: b/two 복원 중 추가'), { timeout:4000 })
   expect(v.health?.connection).toBe('connected')
   expect(v.state).toBe('idle')
   expect(v.model).toBe('b/two')
-  expect(v.outbox?.paused).toBeTruthy()
-  expect(calls().filter(c => c.method === 'session/prompt')).toHaveLength(1)
+  expect(v.outbox).toBeUndefined()
+  expect(v.entries.filter(e => e.kind === 'error')).toHaveLength(1)
+  expect(calls().filter(c => c.method === 'session/prompt').map(c => c.prompt)).toEqual(['실행 중 종료','두 번째','복원 중 추가'])
   expect(calls().filter(c => c.method === 'session/load')).toMatchObject([{ sessionId: 'fake-1' }])
-  await manager.followup(v.key, v.outbox!.items[0].id, 'resume')
-  await vi.waitFor(() => expect(lines(v).at(-1)).toBe('assistant: b/two 보류'))
+  expect(v.usage?.outputTokens).toBe(6)
+})
+
+test('연속 종료 시 복원을 한 번만 시도하고 남은 글은 수동 재개할 때까지 보존한다', async () => {
+  const { manager, dir, calls } = lifecycle()
+  const v = await manager.open(dir, null, 'fake')
+  for (const text of ['실행 중 종료','실행 중 종료','남은 글']) await manager.send(v.key, text)
+  await vi.waitFor(() => expect(v.health?.connection).toBe('lost'), { timeout:4000 })
+  expect(v.outbox?.items.map(i => i.preview)).toEqual(['남은 글'])
+  expect(v.outbox?.paused).toBeTruthy()
+  expect(calls().filter(c => c.method === 'session/load')).toHaveLength(1)
+  await manager.reconnect(v.key)
   expect(calls().filter(c => c.method === 'session/prompt')).toHaveLength(2)
-  expect(v.usage?.outputTokens).toBe(3)
+  await manager.followup(v.key, v.outbox!.items[0].id, 'resume')
+  await vi.waitFor(() => expect(lines(v).at(-1)).toBe('assistant: a/one 남은 글'))
+  expect(calls().filter(c => c.method === 'session/prompt')).toHaveLength(3)
 })
 
 test('응답이 끝난 뒤에만 끊어진 유휴 연결을 한 번 복원하고 프롬프트를 반복하지 않는다', async () => {
@@ -864,6 +903,36 @@ test('이미지 전송 준비 중 중단하면 첨부와 대기 메시지 모두
   expect(view.outbox?.paused).toBeTruthy()
   await manager.followup(view.key, view.outbox!.items[0].id, 'resume')
   await vi.waitFor(() => expect(lines(view)).toEqual(['user: 보류할 글', 'assistant: 보류할 글']))
+})
+
+test('첫 첨부 준비 실패는 뒤에 입력한 별도 질문을 보류하지 않는다', async () => {
+  const { manager, dir } = setup({ args: [FAKE, '', 'files'] })
+  const view = await manager.open(dir, null, 'fake')
+  const sending = manager.send(view.key, '잘못된 첨부', [{ ...attachedPng, data: 'aGk=' }])
+  await manager.send(view.key, '뒤의 질문')
+  await expect(sending).rejects.toThrow('이미지 파일 형식')
+  await vi.waitFor(() => expect(lines(view)).toEqual(['user: 뒤의 질문', 'assistant: 뒤의 질문']))
+  expect(view.outbox).toBeUndefined()
+})
+
+test.each([false,true])('대기 첨부 준비 실패는 그 글만 남기고 이후 질문을 모두 전송한다 · DeepSeek %s', async deepseek => {
+  const id = deepseek ? 'deepseek' : 'fake'
+  const { manager, dir } = setup({ id, args:[FAKE, '', deepseek ? 'images' : 'files'] })
+  const v = await manager.open(dir, null, id)
+  await manager.send(v.key, '시작')
+  await manager.send(v.key, '잘못된 첨부', [{ ...attachedPng, data:'aGk=' }])
+  await manager.send(v.key, '뒤의 질문')
+  await vi.waitFor(() => expect(lines(v).at(-1)).toBe('assistant: 뒤의 질문'))
+  expect(v.outbox?.paused).toBeUndefined()
+  expect(v.outbox?.items).toMatchObject([{ preview:'잘못된 첨부', issue:expect.stringContaining('이미지 파일 형식') }])
+  const failed = v.outbox!.items[0].id
+  await manager.followup(v.key, failed, 'resend')
+  await vi.waitFor(() => expect(v.outbox?.items[0].issue).toContain('이미지 파일 형식'))
+  await manager.send(v.key, '새 질문')
+  await vi.waitFor(() => expect(lines(v).at(-1)).toBe('assistant: 새 질문'))
+  expect(v.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['시작','뒤의 질문','새 질문'])
+  await manager.followup(v.key, failed, 'remove')
+  expect(v.outbox).toBeUndefined()
 })
 
 test('유휴 복원 직후 다시 죽은 어댑터는 자동으로 계속 띄우지 않는다', async () => {

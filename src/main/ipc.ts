@@ -82,7 +82,7 @@ export function registerIpc(deps: {
   }
   on('discardImages', async (tokens) => uploads.discard(ids(tokens, 6)))
   on('followup', async (key, id, action) => {
-    if (!manager.followup || (action !== 'retry' && action !== 'pause' && action !== 'resume' && action !== 'now' && action !== 'remove' && action !== 'edit')) return bad()
+    if (!manager.followup || (action !== 'retry' && action !== 'resend' && action !== 'pause' && action !== 'resume' && action !== 'now' && action !== 'remove' && action !== 'edit')) return bad()
     return manager.followup(str(key), str(id), action)
   })
   on('send', async (key, text, images, effort, cooperation) => {
@@ -174,11 +174,12 @@ export function registerIpc(deps: {
     if ('problem' in result && result.problem !== 'cancelled') deps.imageIssue?.(result.problem)
     return result
   })
-  on('picture', async (key, ref, manual) => {
+  on('picture', async (key, ref, manual, entryId) => {
     if (manual !== undefined && typeof manual !== 'boolean' && manual !== 'thumbnail') bad()
     if (!str(ref).length || str(ref).length > 4096) bad()
-    if (manual === 'thumbnail') return manager.picture(str(key), str(ref), undefined, true)
-    return manager.picture(str(key), str(ref), manual ? (file) => deps.confirm(`프로젝트 폴더 밖의 이미지를 이 대화에 표시할까요?\n\n${file}`) : undefined)
+    if (entryId !== undefined && (!str(entryId).length || str(entryId).length > 512)) bad()
+    const confirm = manual === true ? (file: string) => deps.confirm(`프로젝트 폴더 밖의 이미지를 이 대화에 표시할까요?\n\n${file}`) : undefined
+    return manager.picture(str(key), str(ref), confirm, manual === 'thumbnail', entryId as string | undefined)
   })
   on('diff', async (key, path) => deps.readDiff(manager.dirOf(str(key)), str(path)))
 }

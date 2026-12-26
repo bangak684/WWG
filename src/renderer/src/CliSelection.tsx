@@ -1,30 +1,57 @@
+import type { ReactNode } from 'react'
 import type { AgentSettings } from '../../shared/agents'
 import type { CliInstallation, CliRequest } from '../../shared/cli'
 import { Glyph } from './Mark'
 
 const scopes = {
-  all: '전체', installed: '설치됨', enabled: '켜짐', disabled: '꺼짐', busy: '작업 중', missing: '설치 필요',
+  all: '전체', installed: '설치됨', enabled: '켜짐', busy: '작업 중', attention: '확인 필요',
+  disabled: '꺼짐', missing: '설치 필요', login: '로그인 필요', failed: '연결 실패',
+  unchecked: '연결 확인 전', managed: '업데이트 지원', manual: '직접 관리', runner: 'npx · uvx 실행',
 }
-export type CliFilter = { query: string; scope: keyof typeof scopes }
+const summary = [
+  ['all', 'layers'], ['installed', 'terminal'], ['enabled', 'checkCircle'], ['busy', 'activity'], ['attention', 'alert'],
+] as const
+type Scope = keyof typeof scopes
+type Sort = 'default' | 'name' | 'recent' | 'attention'
+export type CliFilter = { query: string; scope: Scope; sort?: Sort }
 export const allClis: CliFilter = { query: '', scope: 'all' }
 
 export function cliList(rows: AgentSettings[], installed: CliInstallation[], filter: CliFilter, selected: string[]) {
   const byId = new Map(installed.map(info => [info.id, info]))
   const query = filter.query.trim().normalize('NFC').toLowerCase()
-  const visible = rows.map(cli => ({ cli, info: byId.get(cli.id) })).filter(({ cli, info }) => {
+  const counts = Object.fromEntries(Object.keys(scopes).map(s => [s, 0])) as Record<Scope, number>
+  const visible = rows.map(cli => {
+    const info = byId.get(cli.id)
+    const connection = info?.connection
+    // npx가 있어도 Codex 본체까지 발견했다는 뜻은 아니다. 어댑터의 연결 확인은 허용한다.
+    const adapterOnly = cli.installed && cli.id === 'codex' && cli.command === 'npx' && info?.path === null
+    const runner = cli.installed && !!info?.runner
+    const detected = cli.installed && !adapterOnly && !runner
+    const login = cli.installed && connection?.state === 'login'
+    const failed = cli.installed && connection?.state === 'failed'
     const matches = {
-      all: true, installed: cli.installed, enabled: cli.enabled, disabled: cli.installed && !cli.enabled,
-      busy: info?.busy, missing: !cli.installed,
+      all: true, installed: detected, enabled: cli.enabled, disabled: cli.installed && !cli.enabled,
+      busy: !!info?.busy, missing: !cli.installed || adapterOnly, login, failed, runner,
+      attention: login || failed || ((!cli.installed || adapterOnly) && cli.enabled),
+      unchecked: cli.installed && !connection, managed: detected && !!info?.update, manual: detected && !info?.update,
     }
-    return matches[filter.scope] && (!query || [cli.name, cli.id, cli.command, info?.package, info?.path]
-      .some(s => s?.normalize('NFC').toLowerCase().includes(query)))
-  }).sort((a, b) => Number(b.cli.installed) - Number(a.cli.installed))
+    for (const key of Object.keys(matches) as Scope[]) if (matches[key]) counts[key]++
+    return { cli, info, adapterOnly, matches }
+  }).filter(({ cli, info, matches }) => matches[filter.scope] && (!query ||
+    [cli.name, cli.id, cli.command, info?.package, info?.path, info?.source, info?.version]
+      .some(s => s?.normalize('NFC').toLowerCase().includes(query))))
+    .sort((a, b) => {
+      if (filter.sort === 'name') return a.cli.name.localeCompare(b.cli.name, 'ko', { numeric: true })
+      if (filter.sort === 'recent') return (b.info?.connection?.checkedAt ?? 0) - (a.info?.connection?.checkedAt ?? 0)
+      if (filter.sort === 'attention' && a.matches.attention !== b.matches.attention) return a.matches.attention ? -1 : 1
+      return Number(b.cli.installed) - Number(a.cli.installed)
+    })
   const selectable = visible.filter(row => row.cli.installed)
   // 새로고침 또는 필터 변경으로 보이지 않게 된 항목은 묶음 작업에서 제외한다.
   const picked = new Set(selected)
   const chosen = selectable.filter(({ cli }) => picked.has(cli.id))
   return {
-    visible, selectable, chosen,
+    visible, selectable, chosen, counts,
     filtered: !!query || filter.scope !== 'all',
     canCheck: chosen.some(({ info }) => !info?.busy),
     canUpdate: chosen.some(({ info }) => info?.update && !info.busy),
@@ -39,29 +66,52 @@ type Props = {
   onSelect: (ids: string[]) => void
   onEnable: (ids: string[], value: boolean) => void
   manage: (...request: CliRequest) => void
+  tools?: ReactNode
 }
 
-export function CliSelection({ list, filter, pending, onFilter, onSelect, onEnable, manage }: Props) {
-  const { selectable, chosen, canCheck, canUpdate } = list
+export function CliSelection({ list, filter, pending, onFilter, onSelect, onEnable, manage, tools }: Props) {
+  const { selectable, chosen, counts, canCheck, canUpdate } = list
   const ids = chosen.map(({ cli }) => cli.id)
   const all = !!ids.length && ids.length === selectable.length
   const change = (enabled: boolean) => chosen.filter(({ cli }) => cli.enabled !== enabled).map(({ cli }) => cli.id)
   const enable = change(true)
   const disable = change(false)
   return <>
+    <div className="cli-summary" role="group" aria-label="하네스 현황">
+      {summary.map(([scope, icon]) => (
+        <button key={scope} type="button" data-scope={scope} data-empty={!counts[scope]}
+          aria-pressed={filter.scope === scope} disabled={pending}
+          title={scope === 'attention' ? '로그인이 필요하거나 연결에 실패한 항목, 켜져 있지만 설치를 확인할 수 없는 항목' :
+            scope === 'installed' ? '이 Mac에서 실행 파일을 찾은 하네스입니다. npx·uvx만 있는 항목은 제외합니다.' :
+            scope === 'enabled' ? '새 대화에 표시하도록 설정한 항목' : scope === 'busy' ? 'WWG에서 작업 중인 하네스' : scopes[scope] + ' 보기'}
+          onClick={() => onFilter({ ...filter, scope: filter.scope === scope ? 'all' : scope })}>
+          <span><Glyph name={icon} size={15}/>{scopes[scope]}</span>
+          <strong>{counts[scope]}</strong>
+        </button>
+      ))}
+    </div>
     <div className="cli-filter">
-      <label className="cli-discovery-search">
+      <div className="cli-discovery-search">
         <Glyph name="search" size={15} />
-        <input type="text" aria-label="등록한 하네스 검색" placeholder="이름, 명령어 또는 경로 검색" maxLength={100}
+        <input type="text" aria-label="등록한 하네스 검색" placeholder="이름, 명령어, 경로 검색" maxLength={100}
           autoComplete="off" spellCheck={false} disabled={pending} value={filter.query}
           onChange={e => onFilter({ ...filter, query: e.target.value })} />
         {filter.query && <button type="button" className="icon-button" disabled={pending} aria-label="검색어 지우기"
-          onClick={() => onFilter({ ...filter, query: '' })}><Glyph name="close" size={13}/></button>}
-      </label>
+          onClick={e => {
+            e.currentTarget.parentElement?.querySelector('input')?.focus()
+            onFilter({ ...filter, query: '' })
+          }}><Glyph name="close" size={13}/></button>}
+      </div>
       <select aria-label="하네스 상태" className="settings-select" value={filter.scope} disabled={pending}
-        onChange={e => onFilter({ ...filter, scope: e.target.value as CliFilter['scope'] })}>
-        {Object.entries(scopes).map(([value, text]) => <option value={value} key={value}>{text}</option>)}
+        onChange={e => onFilter({ ...filter, scope: e.target.value as Scope })}>
+        {Object.entries(scopes).map(([value, text]) => <option value={value} key={value}>{value === 'all' ? '전체 상태' : text} · {counts[value as Scope]}</option>)}
       </select>
+      <select aria-label="하네스 정렬" className="settings-select" value={filter.sort ?? 'default'} disabled={pending}
+        onChange={e => onFilter({ ...filter, sort: e.target.value as Sort })}>
+        <option value="default">기본순</option><option value="name">이름순</option>
+        <option value="recent">최근 확인순</option><option value="attention">확인 필요순</option>
+      </select>
+      {tools}
     </div>
     <div className="cli-batch" data-selected={!!ids.length} role="group" aria-label="선택한 하네스 관리">
       <label className="cli-pick-all">
@@ -80,10 +130,15 @@ export function CliSelection({ list, filter, pending, onFilter, onSelect, onEnab
           <button type="button" className="button button-small" disabled={pending || !canUpdate}
             onClick={() => manage('updateSelected', ids)}><Glyph name="downloadCli" size={13}/>선택 업데이트</button>
         </div>
-        <small>켜기와 끄기는 새 대화에 적용됩니다. 연결 확인 시 CLI가 실행되며 빈 세션이 생길 수 있습니다.
+        <small>켜기·끄기는 새 대화에 적용됩니다. 연결 확인 시 CLI에 빈 세션이 남을 수 있습니다.
           {chosen.some(({ info }) => info?.busy) && ' 작업 중인 항목은 연결 확인과 업데이트에서 건너뜁니다.'}
         </small>
-      </> : <small>{selectable.length ? '표시된 설치 항목 ' + selectable.length + '개' : '선택할 수 있는 설치 항목이 없습니다.'}</small>}
+      </> : <>
+        <span aria-live="polite">{list.visible.length}개 표시</span>
+        {list.filtered && <button type="button" className="quiet" disabled={pending}
+          onClick={() => onFilter({ ...allClis, sort: filter.sort })}>필터 초기화</button>}
+        <small>스위치를 켜면 새 대화에 표시됩니다.</small>
+      </>}
     </div>
   </>
 }

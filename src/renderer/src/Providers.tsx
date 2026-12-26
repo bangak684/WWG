@@ -121,7 +121,7 @@ export function ProviderSettings({ state, onChange }: { state: ProviderState; on
         {state.providers.map((p) => (
           <li key={p.id}>
             <span className="item-name">{p.name}</span>
-            <span className="item-meta">{kindLabel(p.kind)}{p.keyError ? ' · 키 파일 권한 확인' : p.hasSecret ? ' · Claude Code에 저장됨' : p.legacySecret ? ' · 이전 키 있음' : ''}</span>
+            <span className="item-meta">{p.id === LOGIN_PROVIDER ? '기본 연결' : kindLabel(p.kind)}{p.keyError ? ' · 키 파일 권한 확인' : p.hasSecret ? ' · Claude Code에 저장됨' : p.legacySecret ? ' · 이전 키 있음' : ''}</span>
             {p.id !== LOGIN_PROVIDER && (
               <>
                 {p.legacySecret && <button className="button" onClick={() => {

@@ -5,6 +5,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { createAgentStore, createSessionIndex } from './agents'
 import { CliScanner } from './cli-inventory'
 import { compareVersion, install, type InstallCommand, runInstaller, UpdateError, verifyVersions } from './cli-installer'
+import { SessionManager, type Sdk } from './sessions'
 
 const folders: string[] = []
 afterEach(() => { for (const path of folders.splice(0)) rmSync(path,{recursive:true,force:true}) })
@@ -45,12 +46,13 @@ function fixture() {
   const reveal = vi.fn((_path:string)=>{})
   const externalBusy = vi.fn((_id:string)=>false)
   const deactivate = vi.fn((_id:string)=>{})
-  const store = () => createAgentStore(cfg,path,index,{roots,run,trash,reveal,externalBusy,deactivate})
-  const manager = { busyAgent: vi.fn((_id:string)=>false), agentChanged:vi.fn(), cliModels: vi.fn(async (_id:string, _force:boolean) => []) }
+  const env: NodeJS.ProcessEnv = { HOME: home, PATH: path }
+  const store = () => createAgentStore(cfg,path,index,{roots,run,trash,reveal,externalBusy,deactivate,env})
+  const manager = { busyAgent: vi.fn((_id:string)=>false), agentChanged:vi.fn(), invalidateModels:vi.fn(), cliModels: vi.fn(async (_id:string, _force:boolean) => []) }
   const agents = store()
   const ctl = agents.maintenance
   const manage = (op:unknown,id?:unknown) => ctl.manage(op,id,ask,manager)
-  return {home,roots,path,run,trash,reveal,externalBusy,deactivate,ask,store,manager,agents,ctl,manage,cli,file,link,formula,manifest,brew,local,npmPrefix,npm,brewBin,dshDir,dsh,opencode,cfg}
+  return {home,roots,path,env,run,trash,reveal,externalBusy,deactivate,ask,store,manager,agents,ctl,manage,cli,file,link,formula,manifest,brew,local,npmPrefix,npm,brewBin,dshDir,dsh,opencode,cfg}
 }
 
 test('Finder 실행 시 Claude 기본 설치 위치를 찾고 PATH 우선순위와 새 버전을 반영한다', async () => {
@@ -99,6 +101,26 @@ test('탐색은 명령을 실행하지 않고 설치 경로, 공식 인자와 �
   await expect(f.ctl.inventory(f.manager,'gemini\n')).rejects.toThrow()
   expect(f.run).not.toHaveBeenCalled()
   expect(existsSync(marker)).toBe(false)
+})
+
+test('검색, 숨김 항목과 사용자가 덮어쓴 명령에는 직접 버전 조회를 요청하지 않는다', async () => {
+  const f = fixture()
+  const command = f.file(f.cli('agy'))
+  f.file(f.cfg, JSON.stringify({ agents: [{ id: 'antigravity', name: 'Custom', command, args: ['acp'] }], hidden: ['opencode'] }))
+  const { maintenance } = f.store()
+  const spy = vi.spyOn(CliScanner.prototype, 'inspect')
+  try {
+    await maintenance.inventory(f.manager)
+    const probed = () => spy.mock.calls.filter(([, probe]) => probe === true).map(([def]) => def.id)
+    expect(probed()).toContain('claude')
+    expect(probed()).not.toContain('antigravity')
+    expect(probed()).not.toContain('opencode')
+    spy.mockClear()
+    await maintenance.inventory(f.manager, 'agy')
+    await maintenance.inventory(f.manager, '')
+    await maintenance.manage('checkSelected', ['antigravity'], f.ask, f.manager)
+    expect(probed()).toEqual([])
+  } finally { spy.mockRestore() }
 })
 
 test('기본 CLI는 목록에서만 제거하고 재실행과 복구가 가능하다',async () => {
@@ -185,6 +207,361 @@ test('연결 확인은 선택 순서와 진행 상태를 지키며 오류와 로
   ])
   expect(report.currentId).toBeUndefined()
   expect(f.ctl.running).toBe(false)
+  expect(f.run).not.toHaveBeenCalled()
+})
+
+test('모델을 확인하기 전에 Muse 런처가 가리키는 본체가 없으면 건너뛴다', async () => {
+  const f = fixture()
+  f.file(f.cli('muse'), 'MUSE_LAUNCHER_INSTALL:-0\nupdate_binary "$dir"\nmuse-stable')
+  f.file(f.cli('.muse-version'), '1.0.0')
+  expect((await f.ctl.inventory(f.manager)).installed.find(row => row.id === 'muse')?.installation).toBe('missing')
+  expect((await f.manage('checkSelected', ['muse'])).results[0].state).toBe('skipped')
+  expect(f.manager.cliModels).not.toHaveBeenCalled()
+})
+
+test('SDK의 불완전한 모델 정보와 ACP 프로세스의 로그인 오류를 실제 세션 경로에서 구별한다', async () => {
+  const f = fixture()
+  f.file(f.cli('claude'), '#!/bin/sh\necho \'{"loggedIn":true}\'\n')
+  f.file(f.cli('agy'), '#!/bin/sh\necho "Access token expired · secret-test" >&2\nexit 1\n')
+  const models = vi.fn().mockResolvedValueOnce([{}]).mockResolvedValueOnce([{ value: 27, displayName: null }])
+    .mockResolvedValueOnce([{ error: 'unauthorized' }]).mockResolvedValueOnce([])
+  const manager = new SessionManager({
+    sdk: { query: () => ({ supportedModels: models, close: vi.fn() }) } as unknown as Sdk,
+    get agents() { return f.agents.sdks }, env: { HOME: f.home, PATH: f.path }, emit: vi.fn(),
+    readGit: async () => ({ isRepo: false, branch: null, changes: [] }),
+  })
+  try {
+    const check = async (id: string) => (await f.ctl.manage('checkSelected', [id], f.ask, manager)).results[0]
+    for (let i = 0; i < 3; i++) {
+      const report = await check('claude')
+      expect(report).toMatchObject({ state: 'failed', auth: 'authenticated' })
+      expect(report.modelCount).toBeUndefined()
+    }
+    expect(await check('claude')).toMatchObject({ state: 'connected', auth: 'authenticated', modelCount: 0 })
+    const report = await check('antigravity')
+    expect(report).toMatchObject({ state: 'login', auth: 'login' })
+    expect(JSON.stringify(report)).not.toContain('secret-test')
+  } finally { await manager.closeAll() }
+})
+
+test('마지막 연결 확인은 하네스별로 보존하고 실행 파일이나 버전이 바뀌면 해당 결과만 버린다', async () => {
+  const f = fixture()
+  const list = async () => (await f.ctl.inventory(f.manager)).installed
+  const check = async (id: string) => (await list()).find(row => row.id === id)?.connection
+  expect((await list()).some(row => row.connection)).toBe(false)
+  expect(f.manager.cliModels).not.toHaveBeenCalled()
+  await f.manage('checkSelected',['deepseek'])
+  const before = await check('deepseek')
+  expect(before).toMatchObject({ state:'connected', modelCount:0, checkedAt:expect.any(Number) })
+  f.manager.cliModels.mockRejectedValueOnce(new Error('로그인이 필요합니다'))
+  await f.manage('checkSelected',['opencode'])
+  const login = await check('opencode')
+  expect(login).toMatchObject({state:'login',login:'opencode auth login'})
+  f.agents.setEnabled('deepseek',false)
+  expect(await check('deepseek')).toEqual(before)
+  expect((await f.store().maintenance.inventory(f.manager)).installed.some(row => row.connection)).toBe(false)
+  expect(readFileSync(f.cfg,'utf8')).not.toContain('checkedAt')
+  f.manifest('0.4.0')
+  expect(await check('deepseek')).toBeUndefined()
+  expect(await check('opencode')).toEqual(login)
+  f.formula('opencode','opencode-v2','2.5.2')
+  expect(await check('opencode')).toBeUndefined()
+  expect(f.manager.cliModels).toHaveBeenCalledTimes(2)
+  expect(f.run).not.toHaveBeenCalled()
+})
+
+test('Codex 실행기와 본체를 따로 추적하고 숨긴 항목의 이전 오류는 다시 표시하지 않는다', async () => {
+  const f = fixture()
+  const runner = f.file(f.cli('npx'))
+  const row = async () => (await f.ctl.inventory(f.manager)).installed.find(info => info.id === 'codex')
+  f.manager.cliModels.mockRejectedValueOnce(new Error('API_KEY=not-a-real-secret'))
+  await f.manage('checkSelected',['codex'])
+  expect(await row()).toMatchObject({path:null,connection:{state:'failed',message:'API_KEY=••••'}})
+  f.file(f.cli('codex'))
+  expect((await row())?.connection).toBeUndefined()
+  await f.manage('checkSelected',['codex'])
+  unlinkSync(runner)
+  expect((await row())?.connection).toBeUndefined()
+  f.file(runner)
+  await f.manage('checkSelected',['codex'])
+  expect((await row())?.connection?.state).toBe('connected')
+  await f.manage('hide','codex')
+  await f.manage('restore','codex')
+  expect((await row())?.connection).toBeUndefined()
+})
+
+test('Claude는 선택된 실행 경로와 셸 프로필에서만 인증을 확인하고 관리 결과에 계정 정보를 남기지 않는다', async () => {
+  const f = fixture()
+  f.env.CLAUDE_CONFIG_DIR = join(f.home, 'login profile')
+  f.file(f.cli('claude'), `#!/bin/sh
+    [ "$*" = "auth status" ] || exit 2
+    [ "$CLAUDE_CONFIG_DIR" = "$HOME/login profile" ] || exit 3
+    echo checked >> "$HOME/checked"
+    echo '{"loggedIn":false,"email":"account@example.test","token":"secret-test"}'
+    exit 1
+  `)
+  f.file(join(f.brew, 'bin/claude'), '#!/bin/sh\necho wrong >> "$HOME/checked"\n')
+  const checked = join(f.home, 'checked')
+  await f.ctl.inventory(f.manager)
+  expect(existsSync(checked)).toBe(false)
+  const report = await f.manage('checkSelected', ['claude'])
+  const snapshot = await f.ctl.inventory(f.manager)
+  expect(snapshot.installed.find(row => row.id === 'claude')?.connection).toMatchObject({
+    auth: 'login', state: 'login', modelCount: 0, login: 'claude',
+  })
+  expect(JSON.stringify([report, snapshot])).not.toMatch(/account@example|secret-test/)
+  expect(readFileSync(checked, 'utf8')).toBe('checked\n')
+  expect(f.manager.invalidateModels).toHaveBeenCalledWith('claude:login')
+  f.env.CLAUDE_CONFIG_DIR = join(f.home, 'other profile')
+  const fresh = await f.ctl.inventory(f.manager)
+  expect(fresh.installed.find(row => row.id === 'claude')?.connection).toBeUndefined()
+  expect(fresh.activity.results).toEqual([])
+  expect(f.run).not.toHaveBeenCalled()
+})
+
+test('Codex 인증에는 실행기 대신 지정한 본체와 WWG 전용 홈을 쓰고 인증 파일이 바뀌면 이전 결과를 지운다', async () => {
+  const f = fixture()
+  f.env.CODEX_HOME = join(f.home, 'original')
+  const auth = f.file(join(f.env.CODEX_HOME, 'auth.json'), 'fixture')
+  f.file(f.cli('npx'), '#!/bin/sh\necho runner >> "$HOME/wrong"\n')
+  f.file(f.cli('codex'), '#!/bin/sh\necho other >> "$HOME/wrong"\n')
+  f.env.CODEX_PATH = f.file(join(f.home, 'active/bin/codex'), `#!/bin/sh
+    [ "$*" = "login status" ] || exit 2
+    [ "$CODEX_HOME" = "$CODEX_SQLITE_HOME" ] || exit 3
+    [ -L "$CODEX_HOME/auth.json" ] || exit 4
+    echo "$CODEX_HOME" >> "$HOME/checked"
+    echo "Logged in using ChatGPT" >&2
+  `)
+  const check = async () => (await f.ctl.inventory(f.manager)).installed.find(row => row.id === 'codex')?.connection
+  expect(await check()).toBeUndefined()
+  expect(existsSync(join(f.home, 'codex-home'))).toBe(false)
+  await f.manage('checkSelected', ['codex'])
+  const row = (await f.ctl.inventory(f.manager)).installed.find(item => item.id === 'codex')
+  expect(row?.path).toBe(f.env.CODEX_PATH)
+  f.file(f.cli('codex'), 'inactive copy')
+  expect(await check()).toMatchObject({ state: 'connected', auth: 'authenticated', modelCount: 0 })
+  expect(readFileSync(join(f.home, 'checked'), 'utf8')).toMatch(/\/codex-home\/[a-f0-9]{16}\n$/)
+  expect(existsSync(join(f.home, 'wrong'))).toBe(false)
+  expect(f.env.CODEX_HOME).toBe(join(f.home, 'original'))
+  unlinkSync(auth)
+  expect(await check()).toBeUndefined()
+  expect(f.manager.cliModels).toHaveBeenCalledTimes(1)
+})
+
+test('Codex 전용 홈의 인증 파일 생성, 삭제와 링크 교체 모두 이전 인증 결과를 무효화한다', async () => {
+  const f = fixture()
+  f.file(f.cli('npx'))
+  f.file(f.cli('codex'), `#!/bin/sh
+    echo "$CODEX_HOME" > "$HOME/checked"
+    if [ -f "$CODEX_HOME/auth.json" ]; then echo "Logged in using ChatGPT"; exit 0; fi
+    echo "Not logged in" >&2
+    exit 1
+  `)
+  const check = () => f.manage('checkSelected', ['codex'])
+  const cached = async () => (await f.ctl.inventory(f.manager)).installed.find(row => row.id === 'codex')?.connection
+  await check()
+  expect(await cached()).toMatchObject({ auth: 'login' })
+  const file = join(readFileSync(join(f.home, 'checked'), 'utf8').trim(), 'auth.json')
+  f.file(file, 'private-fixture')
+  expect(await cached()).toBeUndefined()
+  await check()
+  expect(await cached()).toMatchObject({ auth: 'authenticated' })
+  unlinkSync(file)
+  expect(await cached()).toBeUndefined()
+  const original = f.file(join(f.home, '.codex/auth.json'), 'original-fixture')
+  await check()
+  expect(await cached()).toMatchObject({ auth: 'authenticated' })
+  expect(realpathSync(file)).toBe(original)
+  unlinkSync(file)
+  f.file(file, 'different-fixture')
+  expect(await cached()).toBeUndefined()
+  expect(f.ctl.activity().results).toEqual([])
+  expect(readFileSync(original, 'utf8')).toBe('original-fixture')
+  expect(readFileSync(file, 'utf8')).toBe('different-fixture')
+  expect(f.manager.cliModels).toHaveBeenCalledTimes(3)
+})
+
+test('Codex 전용 홈의 인증 파일이 연결 확인 도중 바뀌면 확인 결과를 저장하지 않는다', async () => {
+  const f = fixture()
+  f.file(f.cli('npx'))
+  f.file(f.cli('codex'), '#!/bin/sh\necho "fixture" > "$CODEX_HOME/auth.json"\necho "Logged in using ChatGPT"\n')
+  const report = await f.manage('checkSelected', ['codex'])
+  expect(report.results[0].state).toBe('skipped')
+  expect(f.manager.cliModels).not.toHaveBeenCalled()
+  expect((await f.ctl.inventory(f.manager)).installed.some(row => row.connection)).toBe(false)
+})
+
+test('Codex 전용 홈이 잘못됐거나 본체가 어댑터를 가리킬 때는 기본 홈이나 어댑터에서 인증 명령을 실행하지 않는다', async () => {
+  const f = fixture()
+  f.file(f.cli('npx'))
+  const script = '#!/bin/sh\necho "$*" >> "$HOME/unexpected"\necho "Logged in using ChatGPT"\n'
+  f.file(f.cli('codex'), script)
+  f.env.CODEX_HOME = 'relative'
+  await f.manage('checkSelected', ['codex'])
+  const row = async () => (await f.ctl.inventory(f.manager)).installed.find(item => item.id === 'codex')
+  expect((await row())?.connection?.auth).toBe('unknown')
+  delete f.env.CODEX_HOME
+  f.link(f.file(f.cli('codex-acp'), script), f.cli('codex'))
+  await f.manage('checkSelected', ['codex'])
+  expect((await row())?.connection?.auth).toBe('unknown')
+  expect(existsSync(join(f.home, 'unexpected'))).toBe(false)
+})
+
+test('인증 확인 도중 실행 파일이 교체되면 다른 파일에 연결을 시도하지 않는다', async () => {
+  const f = fixture()
+  f.file(f.cli('claude'), `#!/bin/sh
+    [ "$*" = "auth status" ] || exit 2
+    /bin/mv "$HOME/next" "$0"
+    echo '{"loggedIn":true}'
+  `)
+  f.file(join(f.home, 'next'))
+  const status = await f.manage('checkSelected', ['claude'])
+  expect(status.results[0].state).toBe('skipped')
+  expect(f.manager.cliModels).not.toHaveBeenCalled()
+})
+
+test('같은 이름으로 덮어쓴 명령과 사용자 등록 항목에는 인증 인자를 붙여 실행하지 않는다', async () => {
+  const f = fixture()
+  const command = f.file(f.cli('claude'), `#!/bin/sh\necho "$*" >> "$HOME/unexpected"\n`)
+  f.file(f.cli('codex'), `#!/bin/sh\necho "$*" >> "$HOME/unexpected"\n`)
+  f.file(f.cli('npx'))
+  f.file(f.cfg, JSON.stringify({ agents: [
+    { id: 'claude', name: 'Claude', command, args: ['--profile', 'other'] },
+    { id: 'codex', name: 'Codex', command: 'npx', args: ['-y', '@other/codex'] },
+    { id: 'custom', name: 'Claude', command: 'claude', args: [] },
+  ] }))
+  const store = f.store()
+  const ids = ['claude', 'codex', 'custom']
+  await store.maintenance.manage('checkSelected', ids, f.ask, f.manager)
+  const snapshot = await store.maintenance.inventory(f.manager)
+  for (const id of ids) expect(snapshot.installed.find(row => row.id === id)?.connection?.auth).toBe('unknown')
+  expect(existsSync(join(f.home, 'unexpected'))).toBe(false)
+  expect(f.manager.cliModels).toHaveBeenCalledTimes(3)
+})
+
+test('5분이 지난 연결 결과와 시계가 뒤로 이동한 결과는 현황과 목록에서 지우며 재검사하지 않는다', async () => {
+  const f = fixture()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+  try {
+    await f.manage('checkSelected', ['deepseek'])
+    clock.mockReturnValue(1_299_999)
+    expect(f.ctl.activity(f.manager).results[0]?.state).toBe('connected')
+    clock.mockReturnValue(1_300_000)
+    expect(f.ctl.activity(f.manager).results).toEqual([])
+    expect((await f.ctl.inventory(f.manager)).installed.some(row => row.connection)).toBe(false)
+    expect(f.manager.invalidateModels).toHaveBeenCalledWith('deepseek')
+    f.manager.cliModels.mockRejectedValueOnce(new Error('로그인이 필요합니다'))
+    await f.manage('checkSelected', ['opencode'])
+    clock.mockReturnValue(1_299_999)
+    const fresh = await f.ctl.inventory(f.manager)
+    expect(fresh.installed.some(row => row.connection)).toBe(false)
+    expect(fresh.activity.results).toEqual([])
+    expect(f.manager.cliModels).toHaveBeenCalledTimes(2)
+  } finally { clock.mockRestore() }
+})
+
+test('5분을 넘긴 일괄 확인도 완료 기록을 모두 반환하고 현재 연결만 항목별로 만료한다', async () => {
+  const f = fixture()
+  const agents = Array.from({ length: 17 }, (_, i) => ({
+    id: 'test-' + i, name: 'Test ' + i, command: f.file(f.cli('test-' + i)), args: [],
+  }))
+  f.file(f.cfg, JSON.stringify({ agents }))
+  const { maintenance } = f.store()
+  const ids = agents.map(a => a.id)
+  let now = 1_000_000
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+  try {
+    const progress: number[] = []
+    f.manager.cliModels.mockImplementation(async () => {
+      now += 19_500
+      progress.push(maintenance.activity(f.manager).results.length)
+      return []
+    })
+    const report = await maintenance.manage('checkSelected', ids, f.ask, f.manager)
+    expect(progress).toEqual(ids.map((_, i) => i))
+    expect(report.results.map(r => r.id)).toEqual(ids)
+    const snapshot = await maintenance.inventory(f.manager)
+    expect(snapshot.installed.find(row => row.id === ids[0])?.connection).toBeUndefined()
+    expect(snapshot.installed.find(row => row.id === ids.at(-1))?.connection?.state).toBe('connected')
+    expect(snapshot.activity.results).toHaveLength(ids.length)
+    now += 300_000
+    expect(maintenance.activity(f.manager).results).toEqual([])
+    expect(f.manager.cliModels).toHaveBeenCalledTimes(ids.length)
+  } finally { clock.mockRestore() }
+})
+
+test('직접 버전 조회가 실패했다가 같은 파일에서 성공해도 연결 결과를 유지한다', async () => {
+  const f = fixture()
+  f.file(f.cli('agy'))
+  const inspect = CliScanner.prototype.inspect
+  let attempts = 0
+  const spy = vi.spyOn(CliScanner.prototype, 'inspect').mockImplementation(async function (this: CliScanner, def, probe = false) {
+    const row = await inspect.call(this, def, false)
+    if (def.id === 'antigravity' && probe && ++attempts > 1) {
+      row.info.version = '1.2.3'
+      row.info.versionSource = 'cli'
+    }
+    return row
+  })
+  try {
+    const row = async () => (await f.ctl.inventory(f.manager)).installed.find(item => item.id === 'antigravity')
+    const status = await f.manage('checkSelected', ['antigravity'])
+    expect(status.results[0].state).toBe('connected')
+    expect(attempts).toBe(0)
+    expect((await row())?.version).toBeUndefined()
+    expect(await row()).toMatchObject({ version: '1.2.3', connection: { state: 'connected' } })
+    expect(f.manager.cliModels).toHaveBeenCalledTimes(1)
+  } finally { spy.mockRestore() }
+})
+
+test('응답 대기 중 실행 파일이 바뀌면 새 설치본에 이전 결과를 적용하지 않는다', async () => {
+  const f = fixture()
+  await f.manage('checkSelected', ['opencode'])
+  f.manager.cliModels.mockImplementationOnce(async () => {
+    f.formula('opencode', 'opencode-v2', '3.0.0')
+    return []
+  })
+  const status = await f.manage('checkSelected', ['opencode'])
+  expect(status.results[0]).toMatchObject({ state: 'skipped', message: expect.stringContaining('바뀌었습니다') })
+  expect((await f.ctl.inventory(f.manager)).installed.find(row => row.id === 'opencode')?.connection).toBeUndefined()
+  expect(f.manager.invalidateModels).toHaveBeenCalledWith('opencode')
+})
+
+test('인증 확인 도중 작업이 시작되면 목록 조회를 건너뛰고 잠금을 해제한다', async () => {
+  const f = fixture()
+  f.file(f.cli('claude'), `#!/bin/sh
+    if [ "$*" = "auth status" ]; then
+      echo busy > "$HOME/busy"
+      echo '{"loggedIn":true}'
+    fi
+  `)
+  f.manager.busyAgent.mockImplementation(id => id === 'claude' && existsSync(join(f.home, 'busy')))
+  expect((await f.manage('checkSelected', ['claude'])).results[0].state).toBe('skipped')
+  expect(f.manager.cliModels).not.toHaveBeenCalled()
+  expect(f.ctl.holds('claude')).toBe(false)
+})
+
+test('등록 명령이 사라졌다가 돌아와도 실행 불가로 건너뛴 시점의 예전 성공을 표시하지 않는다', async () => {
+  const f = fixture()
+  await f.manage('checkSelected', ['deepseek'])
+  chmodSync(f.dsh, 0o644)
+  expect((await f.manage('checkSelected', ['deepseek'])).results[0].state).toBe('skipped')
+  expect(f.manager.invalidateModels).toHaveBeenCalledWith('deepseek')
+  chmodSync(f.dsh, 0o755)
+  expect((await f.ctl.inventory(f.manager)).installed.find(row => row.id === 'deepseek')?.connection).toBeUndefined()
+})
+
+test('가벼운 작업 현황은 실행, 위임, 외부 작업을 합치고 CLI나 설치 도구를 실행하지 않는다', () => {
+  const f = fixture()
+  const finish = f.agents.beginDelegate(f.agents.all.find(def => def.id === 'deepseek')!)
+  f.manager.busyAgent.mockImplementation(id => id === 'opencode')
+  f.externalBusy.mockImplementation(id => id === 'codex')
+  expect(f.ctl.activity(f.manager).busyIds).toEqual(['codex','opencode','deepseek'])
+  finish()
+  f.manager.busyAgent.mockReturnValue(false)
+  f.externalBusy.mockReturnValue(false)
+  expect(f.ctl.activity(f.manager).busyIds).toEqual([])
+  expect(f.manager.cliModels).not.toHaveBeenCalled()
   expect(f.run).not.toHaveBeenCalled()
 })
 
@@ -397,7 +774,7 @@ test('직접 설치한 CLI를 먼저 사용하고 실행기 항목은 추가를 
   expect(added.find(c=>c.catalogId==='cline')?.registered).toBe('cline')
   expect(added.find(c=>c.catalogId==='auggie')?.registered).toBeUndefined()
   const row = (await f.ctl.inventory(f.manager)).installed.find(c=>c.id==='cline')
-  expect(row).toMatchObject({uninstall:false,update:false})
+  expect(row).toMatchObject({uninstall:false,update:false,runner:'npx'})
   expect(row?.note).toContain('공용 실행기')
   expect((await f.manage('hide','cline')).results[0].state).toBe('removed')
   expect(existsSync(f.cli('npx'))).toBe(true)

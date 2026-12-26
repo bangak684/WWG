@@ -255,7 +255,7 @@ export async function createProviderStore(opts: { file: string; secretsFile: str
     env(id: string, base: Record<string, string>): Record<string, string> {
       const p = config(id)
       const secret = profiles.read(p)
-      if (!secret && sealed.has(id)) fail('설정 → 사용 CLI에서 이전 키를 Claude Code로 옮기거나 새 키를 입력하세요.')
+      if (!secret && sealed.has(id)) fail('하네스 관리 → 계정 및 API 키에서 이전 키를 Claude Code로 옮기거나 새 키를 입력하세요.')
       return providerEnv(base, p, secret)
     },
     redact(text: string, id?: string | null): string {

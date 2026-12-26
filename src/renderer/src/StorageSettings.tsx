@@ -52,6 +52,6 @@ export function StorageSettings() {
     {error && <p className="notice" role="alert">{error}</p>}
     {result && <p className="none" role="status">{result}</p>}
     <p className="none">암호화 설정을 바꾸면 현재 저장된 기록도 함께 변환합니다. 각 CLI의 대화 원본과 로그인, 병렬 작업 기록에는 적용되지 않습니다.</p>
-    <p className="none">연결 키는 설정 → 사용 CLI에서 관리합니다. 파일 복원 지점 기록은 설정 → 여러 세션에서 끌 수 있습니다.</p>
+    <p className="none">연결 키는 하네스 관리 → 계정 및 API 키에서 관리합니다. 파일 복원 지점 기록은 설정 → 여러 세션에서 끌 수 있습니다.</p>
   </>
 }

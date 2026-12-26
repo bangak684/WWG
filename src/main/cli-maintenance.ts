@@ -1,19 +1,32 @@
 import { commandText } from '../shared/agents'
-import type { CliAction, CliActivity, CliInventory, CliResult } from '../shared/cli'
+import type { CliAction, CliActivity, CliCheck, CliInventory, CliResult } from '../shared/cli'
+import { LOGIN_PROVIDER } from '../shared/providers'
+import { CLAUDE } from '../shared/types'
 import type { AgentDef } from './agents'
 import { CliScanner, type Examined, type ScanRoots } from './cli-inventory'
 import { install, installedVersion, runInstaller, UpdateError, verifyVersions, type InstallerRun } from './cli-installer'
 import { checkConnection } from './cli-connection'
+import { authKey, checkAuth, prepareAuth, type AuthTarget } from './cli-auth'
 import type { SessionManager } from './sessions'
 
-type Manager = Pick<SessionManager, 'busyAgent' | 'agentChanged'>
+type Manager = Pick<SessionManager, 'busyAgent' | 'agentChanged'> & Partial<Pick<SessionManager, 'invalidateModels'>>
+type CheckManager = Manager & Pick<SessionManager, 'cliModels'>
 type Ask = (text: string, yes: string) => Promise<boolean>
-export type CliOptions = { externalBusy?: (id:string) => boolean; deactivate?: (id:string) => void; roots?: ScanRoots; run?: InstallerRun; trash?: (path: string) => Promise<void>; reveal?: (path: string) => void }
+export type CliOptions = {
+  env?: NodeJS.ProcessEnv
+  externalBusy?: (id: string) => boolean
+  deactivate?: (id: string) => void
+  roots?: ScanRoots
+  run?: InstallerRun
+  trash?: (path: string) => Promise<void>
+  reveal?: (path: string) => void
+}
 type Context = {
   path: string
   defs(): AgentDef[]
   hidden(id: string): boolean
-  connection(def: AgentDef): Pick<AgentDef, 'id' | 'command' | 'login'> | undefined
+  builtin(def: AgentDef): boolean
+  connection(def: AgentDef, info: Examined['info']): (Pick<AgentDef, 'id' | 'command' | 'login'> & { authTarget?: AuthTarget }) | undefined
   delegated(id: string): boolean
   connect(def: AgentDef, command: string, manager: Manager): void
   change(id: string, hidden: boolean, manager: Manager): void
@@ -39,6 +52,7 @@ export function selectedClis(defs: AgentDef[], ids: unknown): AgentDef[] {
 }
 const actionBusy = '이 CLI를 사용 중인 작업이 있어 건너뛰었습니다. 작업이 끝나면 다시 시도하세요.'
 const changed = '확인 중에 설치 위치나 설정이 바뀌었습니다. 새로고침 후 다시 시도하세요.'
+const checkLifetime = 5 * 60_000
 function detail(row: Row, uninstall: boolean) {
   const { def, info } = row
   const label = [def.name, info.version, info.source, info.package].filter(Boolean).join(' · ')
@@ -51,17 +65,58 @@ const failure = (error: unknown) => error instanceof UpdateError ? error.message
 
 export class CliMaintenance {
   private status: CliActivity = { total: 0, results: [] }
+  private checkReportAt?: number
   private locked = new Set<string>()
+  private connections = new Map<AgentDef, { key: string; home?: string; result: CliCheck; report: CliResult }>()
   constructor(private ctx: Context, private options: CliOptions = {}) {}
-  private scanner() { return new CliScanner(this.ctx.path, this.options.roots) }
+  private scanner() { return new CliScanner(this.ctx.path, this.options.roots, this.options.env?.CODEX_PATH) }
+  private async resolveConnection(scanner: CliScanner, def: AgentDef,
+    options: { info?: Examined['info']; home?: string; prepare?: boolean }) {
+    const current = options.info ?? (await scanner.inspect(def, false)).info
+    const cli = this.ctx.connection(def, current)
+    if (!cli) return
+    const key = await scanner.connectionKey(def, current)
+    if (!key) return
+    const profile = options.prepare ? prepareAuth(cli.authTarget) : null
+    const home = profile?.home ?? options.home
+    const identity = cli.authTarget ? JSON.stringify([key, await authKey(cli.authTarget, home)]) : key
+    return { cli, info: current, key: identity, profile, home }
+  }
+  private forget(def: AgentDef, manager?: Manager, keepReport = false) {
+    const saved = this.connections.get(def)
+    this.connections.delete(def)
+    if (saved && !keepReport && !this.running) this.status.results = this.status.results.filter(row => row !== saved.report)
+    manager?.invalidateModels?.(def.id)
+    if (def.id === CLAUDE) manager?.invalidateModels?.(CLAUDE + ':' + LOGIN_PROVIDER)
+  }
+  private expire(manager?: Manager) {
+    const now = Date.now()
+    // 행은 항목별 확인 시각에 만료한다. 일괄 진행 기록은 마지막 항목까지 끝난 시점부터 보존한다.
+    if (this.checkReportAt !== undefined && (now < this.checkReportAt || now - this.checkReportAt >= checkLifetime)) {
+      this.status.results = []
+      this.checkReportAt = undefined
+    }
+    const defs = this.ctx.defs()
+    for (const [def, { result }] of this.connections) {
+      const age = now - result.checkedAt
+      if (!defs.includes(def) || this.ctx.hidden(def.id)) this.forget(def, manager)
+      else if (age < 0 || age >= checkLifetime) this.forget(def, manager, true)
+    }
+  }
   get running() { return !!this.status.action }
   holds(id: string) { return this.locked.has(id) }
-  activity(): CliActivity { return { ...this.status, results: [...this.status.results] } }
+  activity(manager?: Manager): CliActivity {
+    this.expire(manager)
+    const status: CliActivity = { ...this.status, results: [...this.status.results] }
+    // 화면이 열려 있는 동안 디스크 탐색과 CLI 실행 없이 작업 상태만 갱신한다.
+    if (manager) status.busyIds = this.ctx.defs().filter(d => !this.ctx.hidden(d.id) && this.inUse(d.id, manager)).map(d => d.id)
+    return status
+  }
   private inUse(id: string, manager: Manager) {
     return manager.busyAgent(id) || this.ctx.delegated(id) || !!this.options.externalBusy?.(id)
   }
-  private async read(scanner: CliScanner, defs: AgentDef[]) {
-    return Promise.all(defs.map(async def => ({ def, ...await scanner.inspect(def) })))
+  private async read(scanner: CliScanner, defs: AgentDef[], probe = false) {
+    return Promise.all(defs.map(async def => ({ def, ...await scanner.inspect(def, probe && this.ctx.builtin(def)) })))
   }
   async reveal(id: string) {
     const def = this.ctx.defs().find(d=>d.id===id && !this.ctx.hidden(id))
@@ -70,20 +125,62 @@ export class CliMaintenance {
     if (!info.path) throw new Error('실행 파일이 없습니다. 설치 경로를 다시 확인하세요.')
     this.options.reveal(info.path)
   }
-  async inventory(manager: Manager, search: unknown = ''): Promise<CliInventory> {
-    if (typeof search !== 'string' || search.length > 80 || /[\p{Cc}\u2028\u2029]/u.test(search)) throw invalid()
+  async inventory(manager: Manager, search?: unknown): Promise<CliInventory> {
+    const query = search === undefined ? '' : search
+    if (typeof query !== 'string' || query.length > 80 || /[\p{Cc}\u2028\u2029]/u.test(query)) throw invalid()
     const defs = this.ctx.defs()
     const hidden = new Set(defs.filter(d => this.ctx.hidden(d.id)).map(d => d.id))
     const scanner = this.scanner()
-    const [rows, candidates, providers] = await Promise.all([this.read(scanner,defs), scanner.candidates(defs, hidden, search), scanner.providers(defs, hidden)])
-    const installed = rows.filter(row => !hidden.has(row.def.id)).map(({ info }) => ({ ...info, busy: this.inUse(info.id, manager) || this.holds(info.id) }))
+    const visible = defs.filter(d => !hidden.has(d.id))
+    const [rows, candidates, providers] = await Promise.all([
+      this.read(scanner, visible, search === undefined), scanner.candidates(defs, hidden, query), scanner.providers(defs, hidden),
+    ])
+    this.expire(manager)
+    const installed = await Promise.all(rows.map(async ({ def, info }) => {
+      const saved = this.connections.get(def)
+      const key = saved && (await this.resolveConnection(scanner, def, { info, home: saved.home }))?.key
+      const current = saved && this.connections.get(def) === saved
+      if (current && saved.key !== key) this.forget(def, manager)
+      const connection = current && saved.key === key ? saved.result : undefined
+      return { ...info, ...(connection && { connection }), busy: this.inUse(info.id, manager) }
+    }))
     return { installed, candidates, providers, activity: this.activity() }
   }
   private result(row: Row, state: CliResult['state'], message: string) {
     this.status.results.push({ id: row.def.id, name: row.def.name, state, message })
   }
 
-  async manage(op: unknown, id: unknown, ask: Ask, manager: Manager & Pick<SessionManager, 'cliModels'>): Promise<CliActivity> {
+  private async check(def: AgentDef, manager: CheckManager): Promise<CliResult> {
+    const { id, name } = def
+    const skip = (message: string): CliResult => ({ id, name, state: 'skipped', message })
+    if (this.inUse(id, manager)) return skip(actionBusy)
+    const connection = await this.resolveConnection(this.scanner(), def, { prepare: true })
+    if (!connection) {
+      this.forget(def, manager)
+      return skip('실행 파일을 찾지 못했습니다.')
+    }
+    const { cli, key, info, profile, home } = connection
+    const stale = async (info?: Examined['info']) => key !== (await this.resolveConnection(this.scanner(), def, { info, home }))?.key
+    const discard = () => {
+      this.forget(def, manager)
+      return skip(changed)
+    }
+    if (this.inUse(id, manager)) return skip(actionBusy)
+    const auth = await checkAuth(cli.authTarget, profile)
+    // 인증과 모델 조회 사이에는 버전 명령을 다시 실행하지 않고 경로와 프로필만 재확인한다.
+    if (cli.authTarget && await stale(info)) return discard()
+    if (this.inUse(id, manager)) return skip(actionBusy)
+    const result = await checkConnection(cli, (id, force) => manager.cliModels(id, force), auth)
+    // 응답 대기 중 교체된 실행 파일이나 계정에 다른 설치본의 결과를 붙이지 않는다.
+    if (await stale()) return discard()
+    if (result.state !== 'connected') this.forget(def, manager)
+    else if (id === CLAUDE) manager.invalidateModels?.(CLAUDE + ':' + LOGIN_PROVIDER)
+    const report = { id, name, ...result }
+    this.connections.set(def, { key, home, result: { ...result, checkedAt: Date.now() }, report })
+    return report
+  }
+
+  async manage(op: unknown, id: unknown, ask: Ask, manager: CheckManager): Promise<CliActivity> {
     if (!actions.includes(op as CliAction)) throw invalid()
     if (this.running) throw new Error('다른 CLI 관리 작업이 진행 중입니다.')
     const action = op as CliAction
@@ -93,6 +190,7 @@ export class CliMaintenance {
     if (action === 'updateAll' ? id !== undefined : !batch && typeof id !== 'string') throw invalid()
     const chosen = action === 'updateAll' ? available : selectedClis(available, batch ? id : [id])
     this.status = { action, total: chosen.length, results: [] }
+    this.checkReportAt = undefined
     try {
       if (action === 'checkSelected') {
         // 한 번에 하나씩 실행한다. 앞선 연결을 기다리는 동안 다른 작업이 시작될 수 있다.
@@ -101,27 +199,22 @@ export class CliMaintenance {
           this.status.currentId = id
           this.status.current = name
           this.status.phase = '연결 확인 중'
-          const busy = this.inUse(id, manager)
-          const connection = this.ctx.connection(def)
-          if (busy || !connection) {
-            this.status.results.push({ id, name, state: 'skipped', message: busy ? actionBusy : '실행 파일을 찾지 못했습니다.' })
-            continue
-          }
-          const result = await checkConnection(connection, (cli, force) => manager.cliModels(cli, force))
-          this.status.results.push({ id, name, ...result })
+          const report = await this.check(def, manager)
+          this.status.results.push(report)
         }
       } else {
         await this.maintain(action, defs, chosen, ask, manager)
       }
     } finally {
       this.locked.clear()
+      if (action === 'checkSelected') this.checkReportAt = Date.now()
       this.status.action = undefined
       this.status.current = undefined
       this.status.currentId = undefined
       this.status.phase = undefined
       this.ctx.rescan()
     }
-    return this.activity()
+    return this.activity(manager)
   }
 
   private async maintain(action: Exclude<CliAction, 'checkSelected'>, defs: AgentDef[], chosen: AgentDef[], ask: Ask, manager: Manager) {
@@ -139,6 +232,7 @@ export class CliMaintenance {
         if (!ok) this.result(row,'canceled','연결하지 않았습니다.')
         else if ((await this.scanner().alternative(def))?.fingerprint !== alt.fingerprint || this.inUse(def.id,manager)) this.result(row,'skipped',changed)
         else {
+          this.connections.delete(def)
           this.ctx.connect(def,alt.path,manager)
           this.result(row,'restored','기존 항목에 설치 위치를 연결했습니다.')
         }
@@ -147,10 +241,11 @@ export class CliMaintenance {
       const row = targets[0]
       const hidden = action === 'hide'
       if (this.inUse(row.def.id, manager)) this.result(row,'skipped',actionBusy)
-      else if (hidden && !await ask('WWG 목록에서 ‘' + row.def.name + '’ 항목을 제거할까요?\n\nMac의 프로그램과 대화 기록을 유지하고 연결된 예약만 끕니다. 기본 CLI는 ‘CLI 추가’에서 다시 표시할 수 있습니다.', '목록에서 제거')) {
+      else if (hidden && !await ask('WWG 목록에서 ‘' + row.def.name + '’ 항목을 제거할까요?\n\nMac의 프로그램과 대화 기록을 유지하고 연결된 예약만 끕니다. 기본 항목은 ‘하네스 추가’에서 다시 표시할 수 있습니다.', '목록에서 제거')) {
         this.result(row,'canceled','목록을 그대로 두었습니다.')
       } else if (!this.ctx.defs().includes(row.def) || this.inUse(row.def.id,manager)) this.result(row,'skipped',changed)
       else {
+        this.connections.delete(row.def)
         this.ctx.change(row.def.id,hidden,manager)
         this.result(row,hidden ? 'removed' : 'restored',hidden ? 'WWG 목록에서 제거했습니다.' : 'WWG 목록에 다시 추가했습니다.')
       }
@@ -213,7 +308,10 @@ export class CliMaintenance {
         if (outcome.state === 'current') { this.result(row,'current','현재 버전을 유지했습니다. ' + info.version); continue }
         this.status.phase = uninstall ? '제거 결과 확인 중' : '업데이트 결과 확인 중'
         const after = await this.scanner().inspect(def)
-        for (const alias of related) manager.agentChanged(alias.def.id,false,true)
+        for (const alias of related) {
+          this.connections.delete(alias.def)
+          manager.agentChanged(alias.def.id,false,true)
+        }
         if (outcome.state === 'removed') {
           if (after.actual && after.actual === row.actual) throw new UpdateError('실행 파일이 남아 있습니다. 설치 상태를 확인하세요.')
           this.ctx.disable(related.map(alias => alias.def.id))

@@ -11,6 +11,7 @@ const repeats = Number(process.env.WWG_QA_REPEATS ?? 0)
 const dir = join(root,'project')
 const profile = join(root,'profile')
 const trace = join(root,'trace.jsonl')
+const harness = process.argv.includes('--harness') ? require('./harness-check.cjs') : null
 const setup = (file,data) => writeFileSync(join(profile,file),JSON.stringify(data))
 app.setPath('home',process.env.HOME)
 app.setPath('userData',profile)
@@ -33,6 +34,7 @@ setup('agents.json',{
   agents:[{ id:'codex',name:'로컬 테스트 CLI',command:node,args:[resolve('src/main/fixtures/fake-acp.mjs'),trace,'team','native','packaged'] }],
 })
 dialog.showMessageBox = async () => ({ response:1,checkboxChecked:false })
+harness?.setup({root,setup,node,trace})
 const external = address => !['127.0.0.1','localhost','[::1]'].includes(new URL(address).hostname)
 const localFetch = globalThis.fetch
 globalThis.fetch = (resource,options) => external(resource.url ?? resource)
@@ -68,12 +70,14 @@ async function verify(win) {
     if (!process.argv.includes('--screenshots')) return
     const folder = resolve('release/desktop-screenshots')
     mkdirSync(folder,{ recursive:true })
-    const png = (await win.webContents.capturePage()).toPNG()
+    const capture = await win.webContents.capturePage()
+    const png = (harness ? capture.resize({width:win.getContentSize()[0]}) : capture).toPNG()
     assert(png.length > 10000)
     writeFileSync(join(folder,'packaged-'+name+'.png'),png)
   }
   try {
     await wait('document.body.innerText.includes("project") && typeof window.wwg?.send === "function"','프로젝트와 프리로드')
+    if (harness) return await harness.verify({win,js,wait,click,shot,trace})
     const agents = await js('window.wwg.agents()')
     assert.deepEqual(agents.map(a => a.id),['codex'])
     assert.equal(agents[0].name,'로컬 테스트 CLI')
@@ -229,6 +233,7 @@ async function verify(win) {
 const fail = error => { console.error(error); app.exit(1) }
 app.once('browser-window-created',(_,win) => {
   win.hide()
+  if (harness) win.show = () => {}
   win.webContents.setBackgroundThrottling(false)
   win.webContents.once('did-finish-load',()=>verify(win).then(()=>app.exit(0),fail))
 })

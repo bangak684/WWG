@@ -907,6 +907,8 @@ details[open] > summary > .disclosure-chevron { transform: rotate(90deg); }
 }
 .composer-left, .composer-right { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .composer-left { flex: 1; }
+/* 중단·전송 버튼을 제외하고 남은 폭을 기준으로 모델과 도구를 축약한다. */
+.composer-left:has(.composer-cli[aria-haspopup]) { container-type: inline-size; }
 .composer-right { flex: none; margin-left: auto; }
 .composer-row .button { height: 28px; border-radius: var(--radius-m); font-size: var(--text-s); }
 .composer-add { width: 28px; padding: 0; background: var(--surface); border-color: transparent; color: var(--muted); }
@@ -923,11 +925,11 @@ details[open] > summary > .disclosure-chevron { transform: rotate(90deg); }
 .composer-cli:hover:not(:disabled) { background: var(--hover); border-color: var(--line); }
 .composer-cli:disabled { opacity: 0.85; color: var(--muted); background: var(--surface); }
 .composer-cli-text .short-name { display: none; }
-@container (max-width: 640px) {
+@container (max-width: 560px) {
   .composer-cli-text .short-name { display: inline; }
   .composer-cli-text .long-name { display: none; }
 }
-.composer-cli-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-cli-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-cli svg:first-child, .composer-cli svg:last-child { color: var(--muted); }
 
 /* 입력창 인라인 추론 강도 선택 */
@@ -2107,9 +2109,6 @@ kbd {
 .subagent-panel-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .subagent-panel-foot .notice { margin: 0 0 6px; }
 
-/* 좁은 대화에서도 권한과 전송 버튼이 서로 겹치지 않게 한다. */
-.composer-left:has(.composer-permission) { flex-wrap: wrap; }
-.composer-left:has(.composer-permission) .composer-cli { max-width: min(260px, 100%); min-width: min(110px, 100%); }
 .composer-permission[data-high=true] { background: var(--err-soft); border-color: var(--err-line); color: var(--err-text); }
 .composer-permission[data-high=true] select, #rail-mode[data-high=true] { color: var(--err-text); font-weight: 600; }
 .composer-permission select { max-width: 120px; }

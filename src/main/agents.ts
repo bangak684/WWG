@@ -115,7 +115,19 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
 
   const maintenance = new CliMaintenance({
     path, defs: () => all, hidden, delegated: id => delegates.has(id),
-    connection: ({ id, command }) => resolveCommand(command) ? { id, command, login: preset(id)?.login } : undefined,
+    builtin: def => def === preset(def.id),
+    connection(def, info) {
+      const { id, command } = def
+      const active = resolveCommand(command)
+      if (!active || info.installation === 'missing') return
+      const base = preset(id)
+      const cli = { id, command, login: base?.login }
+      const env = options?.env
+      // 같은 id로 덮어쓴 명령이나 다른 프로필에는 내장 CLI의 인증 결과를 적용하지 않는다.
+      if (def !== base || !env || (id !== CLAUDE && id !== 'codex') || info.installation !== 'installed' || !info.path) return cli
+      if (id === CLAUDE && info.path !== active) return
+      return { ...cli, authTarget: { kind: id, file: info.path, env, dataDir: index.dataDir } }
+    },
     rescan: () => { found = scan() },
     disable(ids) {
       const enabled = { ...data.enabled }
@@ -243,8 +255,14 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
 
 export type AgentStore = ReturnType<typeof createAgentStore>
 
-export type AgentSession = { subagent?: boolean; agent: string; sessionId: string; dir: string; title: string; lastModified: number }
-export type SessionIndex = { list(agent: string, dir: string): AgentSession[]; touch(session: AgentSession): void; rename(agent: string, sessionId: string, title: string): void; remove(agent: string, sessionId: string): void }
+export type AgentSession = { subagent?: boolean; codexLocal?: true; agent: string; sessionId: string; dir: string; title: string; lastModified: number }
+export type SessionIndex = {
+  readonly dataDir: string
+  list(agent: string, dir: string): AgentSession[]
+  touch(session: AgentSession): void
+  rename(agent: string, sessionId: string, title: string): void
+  remove(agent: string, sessionId: string): void
+}
 
 const INDEX_LIMIT = 500
 
@@ -270,6 +288,7 @@ export function createSessionIndex(file: string): SessionIndex & { registered():
   }
   const find = (agent: string, sessionId: string) => all().find((s) => s.agent === agent && s.sessionId === sessionId)
   return {
+    dataDir: dirname(file),
     registered: () => all().slice(),
     list: (agent, dir) => all().filter((s) => s.agent === agent && s.dir === dir),
     touch(session) {

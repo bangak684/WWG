@@ -4,6 +4,8 @@ import { createInterface } from 'node:readline'
 import { interruption } from './turn-end'
 import { TEAM_NAME, teamCall } from './team-call'
 import { catalogMatch } from '../shared/agent-catalog'
+import { isCodexCli } from '../shared/agents'
+import { codexHome, importCodexSession } from './codex-home'
 import { WWG_VERSION } from '../shared/version'
 import { promptTokens, type TurnTokens } from '../shared/turn-tokens'
 import { compactReason } from '../shared/compaction'
@@ -392,7 +394,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
     listSessions: async ({ dir }) => index.list(def.id, dir).map((s) => ({ sessionId: s.sessionId, summary: s.title, lastModified: s.lastModified, ...(s.subagent === true ? { subagent: true } : {}) })),
     renameSession: async (sessionId, title) => index.rename(def.id, sessionId, title),
     deleteSession: async (sessionId) => index.remove(def.id, sessionId),
-    // 기록 파일을 직접 읽지 않는다. 세션을 열면 에이전트가 session/load로 기록을 다시 보내 준다
+    // 대화 본문은 에이전트가 session/load로 다시 보내 준다.
     getSessionMessages: async () => [],
     query({ prompt, options, acpEffort, acpMode, delegated: child, compact, onContext, onUsage, onMeter, onSignal, teamBridge, initialPrompt, ephemeral, reviewOnly }) {
       const cwd = options.cwd ?? process.cwd()
@@ -433,15 +435,17 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
         out.push({ type: 'system', subtype: 'session_mode', ...state } as unknown as SDKMessage)
       }
 
-      const env = acpEnv(def, options.env as NodeJS.ProcessEnv, compact?.().maxTokens,reviewOnly)
+      const env = acpEnv(def, options.env ?? process.env, compact?.().maxTokens,reviewOnly)
       const prepared = launch?.(def, env)
+      const launchEnv = prepared?.env ?? env
+      const codex = isCodexCli(def) ? codexHome(index.dataDir, launchEnv) : undefined
       const args = prepared?.args ?? def.args
       const overlay = onMeter && !ephemeral && options.persistSession !== false && dshOverlay(def)
       let meter: ReturnType<typeof dshStream> | undefined
       // 연결 중에 한 번만 사전을 불러온다. 불러오지 못하면 기존 화면 계측을 유지한다.
       const textModule = onMeter && !ephemeral && def.id !== 'deepseek' ? import('./codex-stream').catch(() => null) : null
       let textMeter: ReturnType<typeof import('./codex-stream').textStream> | undefined
-      const proc = spawn(def.command, overlay ? [...args, '--patch', overlay] : args, { cwd, env: prepared?.env ?? env, stdio: ['pipe', 'pipe', 'pipe'] })
+      const proc = spawn(def.command, overlay ? [...args, '--patch', overlay] : args, { cwd, env: codex?.env ?? launchEnv, stdio: ['pipe', 'pipe', 'pipe'] })
       let teamServer: Awaited<ReturnType<typeof import('./team-http').startTeamHttp>> | undefined
       let startingUpdates = 0
       let terminating = false
@@ -674,6 +678,11 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
         if (model.current !== value) throw new Error('CLI가 선택한 모델을 적용하지 않았습니다. 모델을 다시 선택하세요.')
       }
       const run = async () => {
+        if (codex && options.resume) {
+          const row = index.list(def.id, cwd).find(s => s.sessionId === options.resume)
+          if (row) await importCodexSession(codex, row)
+          if (closed || dead) return
+        }
         const init = await request('initialize', {
           protocolVersion: 1,
           clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, session: { notices: {} } },
@@ -753,7 +762,8 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
             ? [{ type: 'image', data: b.source.data, mimeType: b.source.media_type }] : [])
           if (!ephemeral) {
             try {
-              index.touch({ ...(delegated || child ? { subagent: true } : {}), agent: def.id, sessionId, dir: cwd, title: withoutLibrary(text).trim().slice(0, 60) || (pictures.length ? '이미지' : ''), lastModified: Date.now() })
+              index.touch({ ...(delegated || child ? { subagent: true } : {}), ...(codex && { codexLocal: true }),
+                agent: def.id, sessionId, dir: cwd, title: withoutLibrary(text).trim().slice(0, 60) || (pictures.length ? '이미지' : ''), lastModified: Date.now() })
             } catch (err) {
               console.error('WWG: 세션 목록 저장 실패', err) // 목록에 안 보일 뿐 대화는 계속한다
             }

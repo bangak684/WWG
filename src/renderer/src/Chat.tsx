@@ -8,7 +8,7 @@ import { chatTranscript } from './deskHelpers'
 import { IMAGE, type Ratio } from '../../shared/image-generation'
 import { ImageStart, ImageControls, generationRequest, type EditImage } from './ImageChat'
 import { ResultFile } from './RemoteChat'
-import { Picture, PictureSession } from './Picture'
+import { Picture, PictureEntry, PictureSession } from './Picture'
 import { isLocalLink } from '../../shared/links'
 import { FileLink, linkedChildren, linkedText, ReplyFiles, ResultLink, spacedLinks, webAddress } from './MessageLinks'
 import { writtenPictures } from './pictureSource'
@@ -186,12 +186,16 @@ const EntryView = memo(function EntryView({ entry, rewinds, tools, speaker }: { 
       )
     }
     case 'assistant':
-      if (entry.picture) return <div data-entry={entry.id}><Picture src={entry.picture} fallbacks={entry.pictureFallbacks} /></div>
+      if (entry.picture) return <div data-entry={entry.id}><PictureEntry.Provider value={entry.id}>
+        <Picture src={entry.picture} fallbacks={entry.pictureFallbacks} />
+      </PictureEntry.Provider></div>
       if (entry.decisionId) return <div data-entry={entry.id} className="answer"><TeamReply id={entry.decisionId} fallback={entry.text} /></div>
       return (
         <div data-entry={entry.id} className="answer">
           {speaker && <Speaker name={speaker} />}
-          <PlanReply text={entry.text}><Prose text={entry.text} /></PlanReply>
+          <PictureEntry.Provider value={entry.id}>
+            <PlanReply text={entry.text}><Prose text={entry.text} /></PlanReply>
+          </PictureEntry.Provider>
           <span className="msg-actions">
             {rewinds && entry.text && <button className="quiet" title="답변 전체를 인용합니다. 필요한 부분만 드래그해도 됩니다." onClick={() => rewinds.quote(entry.text)}>
               <Glyph name="quote" size={12} />인용</button>}
@@ -763,11 +767,11 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
   const hasEffort = !remote && view.effortChoices.length > 0
   const managedChild = !!view.teamId && !!view.subagent
   const canQueue = !remote && !managedChild && (view.agent !== CLAUDE || (automatic && !view.subagent) || !!view.teamId || !!view.outbox)
-  const queuing = canQueue && (active || !!view.teamId || !!view.outbox?.items.length)
-  const pending = view.outbox?.items.at(-1)
+  const pending = view.outbox?.items.findLast(item => !item.issue)
+  const queuing = canQueue && (active || !!view.teamId || !!view.outbox?.paused || !!pending)
   const targetEffort = nextEffort !== undefined ? nextEffort : pending ? pending.effort : view.effort
   const effortMissing = canQueue && nextEffort != null && !view.effortChoices.some(c=>c.value===nextEffort)
-  const effortForNext = hasEffort && canQueue && (queuing || nextEffort !== undefined)
+  const effortForNext = hasEffort && canQueue && (queuing || !!view.outbox || nextEffort !== undefined)
   const fullLabel = cliModelLabel(cli, view.model, choices.models, view)
   const buttonLabel = hasEffort ? cliModelLabel(cli, view.model, choices.models) : fullLabel
   // 계획 모드와 패스트 모드. 모델·CLI가 지원할 때만 입력창에 토글로 보인다
@@ -864,7 +868,7 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
     >
       {error ? <NoticeBar item={{ kind: 'error', text: error }} onClose={() => setError(null)} /> : notice}
       {view.teamId && !view.subagent && !active
-        ? <TeamOutput id={view.teamId} queued={view.outbox?.items.length ?? 0} />
+        ? <TeamOutput id={view.teamId} queued={view.outbox?.items.filter(i => !i.issue).length ?? 0} />
         : (!remote || (image && view.turnUsage)) && view.turnId && <TurnMeter key={view.turnId} id={view.turnId} view={view} />}
       {modeTiming && <p className="hint" role="status">{modeTiming}</p>}
       {canQueue && <FollowupQueue view={view} locked={!!(text || images.length || reading || sending)} onError={setError}
@@ -1101,8 +1105,8 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
             <button type="button" className="button button-primary composer-send" onClick={remote.connect}>연결하기</button>
           ) : (
             <button type="submit" className="button button-primary composer-send" title={sending ? '전송 중…' : queuing ? '다음 메시지로 추가 (Enter)' : waiting ? '답변 보내기' : '보내기 (Enter)'} aria-label={queuing ? '대기열에 추가' : undefined} disabled={managedChild || reading || sending || (!body.trim() && !images.length)}>
-              <span className={sending ? undefined : 'send-label'}>{sending ? '전송 중…' : queuing ? '대기 추가' : waiting ? '답변 보내기' : '보내기'}</span>
-              {!sending && <Glyph name="send" size={13} />}
+              <span className="send-label">{sending ? '전송 중…' : queuing ? '대기 추가' : waiting ? '답변 보내기' : '보내기'}</span>
+              <Glyph name={sending ? 'clock' : 'send'} size={13} />
             </button>
           )}
         </div>

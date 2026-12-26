@@ -46,7 +46,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   }
   const p = msg.params ?? {}
   if (process.argv[2]) appendFileSync(process.argv[2], JSON.stringify({ method: msg.method, clientVersion: p.clientInfo?.version, mcpServers: p.mcpServers, cwd: p.cwd && realpathSync(p.cwd), dir: process.cwd(), configId: p.configId, value: p.value, sessionId: p.sessionId,
-    ...(process.argv[3] === 'team' && p.prompt && { prompt: p.prompt.find(b => b.type === 'text')?.text ?? '',
+    ...(['team','lifecycle'].includes(process.argv[3]) && p.prompt && { prompt: p.prompt.find(b => b.type === 'text')?.text ?? '',
       ...(process.argv[5] === 'packaged' && { images:p.prompt.filter(b => b.type === 'image').map(b => b.mimeType) }) }) }) + '\n')
   const nativeTeam = process.argv[3] === 'team' && process.argv[4] === 'native'
   if (nativeTeam && p.mcpServers?.length) [offeredName,offeredUrl] = [p.mcpServers[0].name,p.mcpServers[0].url]
@@ -133,6 +133,8 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
         }
         if (said === '유휴 종료') setTimeout(() => process.exit(3), 150)
         if (said === '실행 중 종료') return process.exit(3)
+        if (said === '일시적 오류') return send({ id:msg.id, error:{ code:-1, message:'HTTP 503 network error (429 ms)' } })
+        if (said === '인증 오류') return send({ id:msg.id, error:{ code:-1, message:'HTTP 401 Unauthorized' } })
         update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text(model.currentValue + ' ' + said) })
         return send({ id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 7, outputTokens: 3 } } })
       }

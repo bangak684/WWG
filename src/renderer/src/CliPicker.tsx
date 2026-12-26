@@ -187,7 +187,7 @@ export function CliPicker({ view, onManage, onRemote, clis, settings, models, on
             <EffortSelect id="picker-effort" view={view} disabled={busy || saving} onChange={(level) => void apply(() => window.wwg.setEffort(view.key, level))} />
           </div>
         )}
-        {onManage && <button type="button" className="button button-small" onClick={() => { box.current?.close(); onManage() }}>CLI 관리</button>}
+        {onManage && <button type="button" className="button button-small" onClick={() => { box.current?.close(); onManage() }}>하네스 관리</button>}
         <button type="button" className="button button-small" onClick={() => box.current?.close()}>닫기</button>
       </div>
       {(saving || busy) && <p className="cli-status" role="status">{busy ? '실행이 끝난 뒤에 바꿀 수 있습니다' : '적용 중…'}</p>}
