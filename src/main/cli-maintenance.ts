@@ -1,5 +1,5 @@
 import { commandText } from '../shared/agents'
-import type { CliAction, CliActivity, CliCheck, CliInventory, CliResult } from '../shared/cli'
+import { freshCliCheck, type CliAction, type CliActivity, type CliCheck, type CliInventory, type CliResult } from '../shared/cli'
 import { LOGIN_PROVIDER } from '../shared/providers'
 import { CLAUDE } from '../shared/types'
 import type { AgentDef } from './agents'
@@ -52,7 +52,6 @@ export function selectedClis(defs: AgentDef[], ids: unknown): AgentDef[] {
 }
 const actionBusy = '이 CLI를 사용 중인 작업이 있어 건너뛰었습니다. 작업이 끝나면 다시 시도하세요.'
 const changed = '확인 중에 설치 위치나 설정이 바뀌었습니다. 새로고침 후 다시 시도하세요.'
-const checkLifetime = 5 * 60_000
 function detail(row: Row, uninstall: boolean) {
   const { def, info } = row
   const label = [def.name, info.version, info.source, info.package].filter(Boolean).join(' · ')
@@ -67,16 +66,18 @@ export class CliMaintenance {
   private status: CliActivity = { total: 0, results: [] }
   private checkReportAt?: number
   private locked = new Set<string>()
-  private connections = new Map<AgentDef, { key: string; home?: string; result: CliCheck; report: CliResult }>()
+  private connections = new Map<AgentDef, { key: string; home?: string; validUntil?: number; result: CliCheck; report: CliResult; manager: Manager }>()
+  private checks?: AbortController
+  private checking?: { id: string; invalidated: boolean }
   constructor(private ctx: Context, private options: CliOptions = {}) {}
   private scanner() { return new CliScanner(this.ctx.path, this.options.roots, this.options.env?.CODEX_PATH) }
   private async resolveConnection(scanner: CliScanner, def: AgentDef,
-    options: { info?: Examined['info']; home?: string; prepare?: boolean }) {
+    options: { info?: Examined['info']; home?: string; prepare?: boolean; signal?: AbortSignal }) {
     const current = options.info ?? (await scanner.inspect(def, false)).info
     const cli = this.ctx.connection(def, current)
     if (!cli) return
     const key = await scanner.connectionKey(def, current)
-    if (!key) return
+    if (!key || options.signal?.aborted) return
     const profile = options.prepare ? prepareAuth(cli.authTarget) : null
     const home = profile?.home ?? options.home
     const identity = cli.authTarget ? JSON.stringify([key, await authKey(cli.authTarget, home)]) : key
@@ -85,24 +86,40 @@ export class CliMaintenance {
   private forget(def: AgentDef, manager?: Manager, keepReport = false) {
     const saved = this.connections.get(def)
     this.connections.delete(def)
-    if (saved && !keepReport && !this.running) this.status.results = this.status.results.filter(row => row !== saved.report)
+    if (saved && !keepReport) {
+      const results = this.status.results
+      const i = results.indexOf(saved.report)
+      if (i >= 0) {
+        // 진행 중인 일괄 확인에서는 이미 처리한 항목의 자리와 개수를 보존한다.
+        if (this.status.action === 'checkSelected') results[i] = { id:def.id, name:def.name, state:'skipped', message:changed }
+        else results.splice(i, 1)
+      }
+    }
+    manager ??= saved?.manager
     manager?.invalidateModels?.(def.id)
     if (def.id === CLAUDE) manager?.invalidateModels?.(CLAUDE + ':' + LOGIN_PROVIDER)
+  }
+  invalidate(id: string, manager: Manager) {
+    if (this.checking?.id === id) this.checking.invalidated = true
+    const def = this.ctx.defs().find(d => d.id === id)
+    if (def) this.forget(def, manager)
+    else manager.invalidateModels?.(id)
   }
   private expire(manager?: Manager) {
     const now = Date.now()
     // 행은 항목별 확인 시각에 만료한다. 일괄 진행 기록은 마지막 항목까지 끝난 시점부터 보존한다.
-    if (this.checkReportAt !== undefined && (now < this.checkReportAt || now - this.checkReportAt >= checkLifetime)) {
+    if (this.checkReportAt !== undefined && !freshCliCheck(this.checkReportAt, now)) {
       this.status.results = []
       this.checkReportAt = undefined
     }
     const defs = this.ctx.defs()
-    for (const [def, { result }] of this.connections) {
-      const age = now - result.checkedAt
-      if (!defs.includes(def) || this.ctx.hidden(def.id)) this.forget(def, manager)
-      else if (age < 0 || age >= checkLifetime) this.forget(def, manager, true)
+    for (const [def, { result, validUntil }] of this.connections) {
+      if (!defs.includes(def) || this.ctx.hidden(def.id) || (validUntil !== undefined && now >= validUntil)) this.forget(def, manager)
+      else if (!freshCliCheck(result.checkedAt, now)) this.forget(def, manager, true)
     }
   }
+  // 종료 시 현재 모델 조회는 SessionManager가 닫는다. 이쪽에서는 인증 명령과 이후 항목을 멈춘다.
+  cancelChecks() { this.checks?.abort() }
   get running() { return !!this.status.action }
   holds(id: string) { return this.locked.has(id) }
   activity(manager?: Manager): CliActivity {
@@ -136,25 +153,31 @@ export class CliMaintenance {
       this.read(scanner, visible, search === undefined), scanner.candidates(defs, hidden, query), scanner.providers(defs, hidden),
     ])
     this.expire(manager)
-    const installed = await Promise.all(rows.map(async ({ def, info }) => {
+    const verified = await Promise.all(rows.map(async ({ def, info }) => {
       const saved = this.connections.get(def)
       const key = saved && (await this.resolveConnection(scanner, def, { info, home: saved.home }))?.key
-      const current = saved && this.connections.get(def) === saved
-      if (current && saved.key !== key) this.forget(def, manager)
-      const connection = current && saved.key === key ? saved.result : undefined
-      return { ...info, ...(connection && { connection }), busy: this.inUse(info.id, manager) }
+      if (saved && this.connections.get(def) === saved && saved.key !== key) this.forget(def, manager)
+      return { def, info, saved }
     }))
-    return { installed, candidates, providers, activity: this.activity() }
+    // 다른 행의 파일을 확인하는 동안 만료·교체된 결과를 같은 화면에 섞지 않는다.
+    const activity = this.activity()
+    const installed = verified.map(({ def, info, saved }) => {
+      const connection = saved && this.connections.get(def) === saved ? saved.result : undefined
+      return { ...info, ...(connection && { connection }), busy: this.inUse(info.id, manager) }
+    })
+    return { installed, candidates, providers, activity }
   }
   private result(row: Row, state: CliResult['state'], message: string) {
     this.status.results.push({ id: row.def.id, name: row.def.name, state, message })
   }
 
-  private async check(def: AgentDef, manager: CheckManager): Promise<CliResult> {
+  private async check(def: AgentDef, manager: CheckManager, signal: AbortSignal): Promise<CliResult> {
     const { id, name } = def
     const skip = (message: string): CliResult => ({ id, name, state: 'skipped', message })
     if (this.inUse(id, manager)) return skip(actionBusy)
-    const connection = await this.resolveConnection(this.scanner(), def, { prepare: true })
+    this.checking = { id, invalidated: false }
+    const invalidated = () => signal.aborted || this.checking?.invalidated || !this.ctx.defs().includes(def) || this.ctx.hidden(id)
+    const connection = await this.resolveConnection(this.scanner(), def, { prepare: true, signal })
     if (!connection) {
       this.forget(def, manager)
       return skip('실행 파일을 찾지 못했습니다.')
@@ -165,18 +188,25 @@ export class CliMaintenance {
       this.forget(def, manager)
       return skip(changed)
     }
+    if (invalidated()) return discard()
     if (this.inUse(id, manager)) return skip(actionBusy)
-    const auth = await checkAuth(cli.authTarget, profile)
+    // 응답에 만료 시각이 있으면 내부에서만 사용하고 IPC로는 인증 판정만 넘긴다.
+    const { validUntil, ...auth } = await checkAuth(cli.authTarget, profile, signal)
     // 인증과 모델 조회 사이에는 버전 명령을 다시 실행하지 않고 경로와 프로필만 재확인한다.
-    if (cli.authTarget && await stale(info)) return discard()
+    if (signal.aborted || (cli.authTarget && await stale(info)) || invalidated()) return discard()
     if (this.inUse(id, manager)) return skip(actionBusy)
     const result = await checkConnection(cli, (id, force) => manager.cliModels(id, force), auth)
     // 응답 대기 중 교체된 실행 파일이나 계정에 다른 설치본의 결과를 붙이지 않는다.
-    if (await stale()) return discard()
+    if (signal.aborted || await stale() || invalidated()) return discard()
+    if (validUntil !== undefined && result.auth === 'authenticated' && Date.now() >= validUntil) {
+      this.forget(def,manager)
+      return skip('확인 중에 인증이 만료되었습니다. 다시 확인하세요.')
+    }
     if (result.state !== 'connected') this.forget(def, manager)
     else if (id === CLAUDE) manager.invalidateModels?.(CLAUDE + ':' + LOGIN_PROVIDER)
     const report = { id, name, ...result }
-    this.connections.set(def, { key, home, result: { ...result, checkedAt: Date.now() }, report })
+    this.connections.set(def, { key, home, validUntil:result.auth === 'authenticated' ? validUntil : undefined,
+      result: { ...result, checkedAt: Date.now() }, report, manager })
     return report
   }
 
@@ -193,19 +223,24 @@ export class CliMaintenance {
     this.checkReportAt = undefined
     try {
       if (action === 'checkSelected') {
+        this.checks = new AbortController()
+        const { signal } = this.checks
         // 한 번에 하나씩 실행한다. 앞선 연결을 기다리는 동안 다른 작업이 시작될 수 있다.
         for (const def of chosen) {
           const { id, name } = def
           this.status.currentId = id
           this.status.current = name
           this.status.phase = '연결 확인 중'
-          const report = await this.check(def, manager)
-          this.status.results.push(report)
+          const report = !signal.aborted && await this.check(def, manager, signal)
+          this.status.results.push(report && !signal.aborted ? report :
+            { id, name, state:'canceled', message:'연결 확인을 취소했습니다.' })
         }
       } else {
         await this.maintain(action, defs, chosen, ask, manager)
       }
     } finally {
+      this.checks = undefined
+      this.checking = undefined
       this.locked.clear()
       if (action === 'checkSelected') this.checkReportAt = Date.now()
       this.status.action = undefined

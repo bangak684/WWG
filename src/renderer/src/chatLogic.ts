@@ -121,9 +121,9 @@ export function shouldSend(e: { key: string; shiftKey: boolean; isComposing: boo
   return e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.isComposing && !e.defaultPrevented && !e.repeat && !(e.metaKey && reserveMetaEnter)
 }
 
-export function questionEnter(e: Parameters<typeof shouldSend>[0], input: boolean) {
+export function questionEnter(e: Parameters<typeof shouldSend>[0] & { keyCode?: number }, input: boolean) {
   if (e.key !== 'Enter') return null
-  if (!shouldSend(e, true)) return 'block'
+  if (e.keyCode === 229 || !shouldSend(e, true)) return 'block'
   return input ? 'submit' : null
 }
 
@@ -166,10 +166,10 @@ export function toolSummary(_name: string, input: unknown): string {
 
 // 직접 쓴 글이 있으면 고른 것 대신 그 글을 쓴다. 답하지 않은 질문은 넣지 않는다.
 export function buildAnswers(questions: Question[], picks: Record<string, string[]>, freeText: Record<string, string>): Record<string, string | string[]> {
-  const answers: Record<string, string | string[]> = {}
+  const answers: Record<string, string | string[]> = Object.create(null)
   for (const q of questions) {
-    const typed = freeText[q.question]?.trim()
-    const picked = picks[q.question] ?? []
+    const typed = Object.hasOwn(freeText, q.question) && freeText[q.question].trim()
+    const picked = Object.hasOwn(picks, q.question) ? picks[q.question] : []
     if (typed) answers[q.question] = typed
     else if (picked.length) answers[q.question] = q.multiSelect ? picked : picked[0]
   }

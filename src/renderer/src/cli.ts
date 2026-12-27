@@ -2,7 +2,7 @@ import { LOGIN_PROVIDER, type ProviderView } from '../../shared/providers'
 import { modelLabel, type ModelSettings } from '../../shared/models'
 import { CLAUDE, type AgentChoice, type EffortChoice, type ModelChoice, type SessionView, type WwgApi } from '../../shared/types'
 import { errorText, findModel, freshSession } from './chatLogic'
-import { hiddenModels, visibleModels } from './models'
+import { hiddenModels, matchesModel, visibleModels } from './models'
 
 // "사용 CLI" 선택 상자의 한 줄. Claude Code는 연결(로그인, API 키, Bedrock 등)마다 한 줄이고, 다른 CLI는 자기 로그인을 쓰므로 하나씩이다
 export type CliChoice = { value: string; label: string; agent: string; provider: string | null }
@@ -59,7 +59,7 @@ export function scheduleModelRead(cli: string, column: 'cli' | 'model', result: 
 }
 
 export function pickerChoices(clis: CliChoice[], lists: ReadonlyMap<string, ModelChoice[] | 'error' | null>, settings: ModelSettings, view: CliSession, search: string) {
-  const query = search.trim().toLowerCase()
+  const query = search.trim().normalize('NFC').toLowerCase()
   return clis.map((cli) => {
     const result = lists.get(cli.value)
     const list = Array.isArray(result) ? result : []
@@ -67,8 +67,8 @@ export function pickerChoices(clis: CliChoice[], lists: ReadonlyMap<string, Mode
     const current = findModel(list, model)
     const models = [defaultModel, ...visibleModels(list, hiddenModels(settings, cli.value), current)]
     if (model && !current) models.push({ ...defaultModel, value: model, displayName: model })
-    const matches = cli.label.toLowerCase().includes(query) ? models : models.filter((m) =>
-      m.displayName.toLowerCase().includes(query) || m.value.toLowerCase().includes(query))
+    const matches = !query || cli.label.normalize('NFC').toLowerCase().includes(query)
+      ? models : models.filter((m) => matchesModel(m, query))
     return { cli, models: matches, current: current?.value ?? model ?? '' }
   }).filter((row) => row.models.length)
 }
@@ -76,10 +76,10 @@ export function pickerChoices(clis: CliChoice[], lists: ReadonlyMap<string, Mode
 export function pickerKey(key: string, column: 'cli' | 'model', index: number, count: number, composing = false) {
   if (composing) return null
   if (key === 'Escape') return 'close'
+  if (!count) return null
   if (key === 'Tab') return column === 'cli' ? 'model' : 'cli'
   if (key === 'ArrowLeft') return 'cli'
   if (key === 'ArrowRight') return 'model'
-  if (!count) return null
   if (key === 'Enter') return 'pick'
   if (key === 'ArrowDown') return (index + 1) % count
   if (key === 'ArrowUp') return (index + count - 1) % count

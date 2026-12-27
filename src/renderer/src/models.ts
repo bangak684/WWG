@@ -1,5 +1,29 @@
 import type { ModelChoice } from '../../shared/types'
-import type { ModelSettings } from '../../shared/models'
+import { modelLabel, type ModelSettings } from '../../shared/models'
+
+// CLI에 보낼 값이 같은 항목은 한 번만 고를 수 있다. 다른 이름은 검색과 표시에 남긴다.
+// 이름만 같고 값이 다른 모델은 공급자·모델 ID를 함께 표시한다.
+export function modelOptions(models: ModelChoice[]): ModelChoice[] {
+  const options = new Map<string, { model: ModelChoice; names: Set<string> }>()
+  const owner = new Map<string, string>()
+  const ambiguous = new Set<string>()
+  for (const model of models) {
+    const { value, displayName } = model
+    const name = displayName.normalize('NFC')
+    const prior = owner.get(name)
+    if (prior !== undefined && prior !== value) ambiguous.add(name)
+    owner.set(name, value)
+    const entry = options.get(value)
+    if (entry) entry.names.add(name)
+    else options.set(value, { model, names: new Set([name]) })
+  }
+  if (!ambiguous.size && options.size === models.length) return models
+  return Array.from(options.values(), ({ model, names }) => {
+    const labels = [...names]
+    if (labels.some(name => ambiguous.has(name))) names.add(modelLabel(model.value) ?? model.value)
+    return names.size === 1 ? model : { ...model, displayName: [...names].join(' · ') }
+  })
+}
 
 export function hiddenModels({ hidden }: ModelSettings, cli: string): string[] {
   return Object.hasOwn(hidden, cli) ? hidden[cli] : []
@@ -20,6 +44,11 @@ export function changeHidden(hidden: string[], targets: ModelChoice[], enabled: 
   return [...off]
 }
 
+export function matchesModel(model: ModelChoice, query: string) {
+  return !query || model.displayName.normalize('NFC').toLowerCase().includes(query) ||
+    model.value.normalize('NFC').toLowerCase().includes(query)
+}
+
 export function modelGroups(models: ModelChoice[], search: string) {
   const groups = new Map<string, ModelChoice[]>()
   for (const m of models) {
@@ -29,8 +58,8 @@ export function modelGroups(models: ModelChoice[], search: string) {
     group.push(m)
     groups.set(name, group)
   }
-  const query = search.trim().toLowerCase()
+  const query = search.trim().normalize('NFC').toLowerCase()
   return Array.from(groups, ([name, all]) => ({
-    name, all, matches: all.filter((m) => m.displayName.toLowerCase().includes(query) || m.value.toLowerCase().includes(query)),
+    name, all, matches: all.filter((m) => matchesModel(m, query)),
   })).filter((group) => group.matches.length)
 }

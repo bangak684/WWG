@@ -221,6 +221,7 @@
 .board-status[data-state='running'] { color: var(--run-text); font-weight: 600; }
 .board-status[data-state='error'] { color: var(--err-text); font-weight: 600; }
 .board-none { padding: 34px 0; text-align: center; color: var(--muted); font-size: var(--text-s); }
+.board-none .button { display: flex; margin: 10px auto 0; }
 .board-more { height: auto; padding: 11px 0; margin-top: 4px; justify-content: center; color: var(--muted); font-size: var(--text-s); }
 
 /* 첫 화면 빈 상태 */

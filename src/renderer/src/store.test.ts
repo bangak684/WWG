@@ -1,4 +1,4 @@
-import { sessionRoles, sessionDisplay, allRows as deskRows } from './store'
+import { childHistory, allRows as deskRows } from './store'
 import { expect, test, vi } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -7,7 +7,7 @@ import { Chat, moveDraft, seedDraft } from './Chat'
 import { CliPicker } from './CliPicker'
 import { Home } from './Home'
 import type { SessionMeta, SessionView } from '../../shared/types'
-import { closedSections, compactChange, compactResult, railVisible, rowDetails, sessionList, withoutTeamDuplicates, foldChildHistory, visibleRows, filePage, FILE_PAGE, goalToggle, fileRange, revealFolder, addNotice, resultNotice, requestLabel, folderLimit, forkId, openId, activeSessions, initialState, progressLabel, reducer, rowsFor, showActivePanel, titleOf, type AppState } from './store'
+import { closedSections, compactChange, compactResult, railVisible, rowDetails, sessionList, filePage, FILE_PAGE, goalToggle, fileRange, revealFolder, addNotice, resultNotice, requestLabel, folderLimit, forkId, openId, activeSessions, initialState, progressLabel, reducer, rowsFor, showActivePanel, titleOf, type AppState } from './store'
 
 vi.mock('./Settings', () => ({}))
 
@@ -24,8 +24,8 @@ test('선택 창은 두 목록과 현재 항목을 알리고 대화가 있을 �
     { label: 'Claude Code', value: 'claude:login', agent: 'claude', provider: 'login' },
     { label: 'Codex', value: 'codex', agent: 'codex', provider: null },
   ]
-  const render = (key: string) => renderToStaticMarkup(createElement(CliPicker, {
-    view: view({ key, model: 'opus' }), clis, settings: { hidden: {} },
+  const render = (key: string, busy = false) => renderToStaticMarkup(createElement(CliPicker, {
+    view: view({ key, model: 'opus' }), busy, clis, settings: { hidden: {} },
     models: [{ value: 'opus[1m]', displayName: 'Opus', supportsAutoMode: true }], onPick: async () => {}, onClose: () => {},
   }))
   const html = render('saved')
@@ -36,6 +36,7 @@ test('선택 창은 두 목록과 현재 항목을 알리고 대화가 있을 �
   expect(html).toContain('기본 모델')
   expect(html.match(/새 세션으로 열림/g)).toHaveLength(1)
   expect(render('new:1')).not.toContain('새 세션으로 열림')
+  expect(render('saved', true)).toContain('실행이 끝난 뒤에 바꿀 수 있습니다')
 })
 
 test('선택 창과 정보는 지원할 때만 같은 추론 강도와 기본 항목을 보인다', ({ onTestFinished }) => {
@@ -43,7 +44,7 @@ test('선택 창과 정보는 지원할 때만 같은 추론 강도와 기본 �
   onTestFinished(() => { vi.unstubAllGlobals() })
   const clis = [{ label: 'Codex', value: 'codex', agent: 'codex', provider: null }]
   const render = (v: SessionView) => [
-    renderToStaticMarkup(createElement(CliPicker, { view: v, clis, settings: { hidden: {} }, models: [], onPick: async () => {}, onClose: () => {} })),
+    renderToStaticMarkup(createElement(CliPicker, { view: v, busy: false, clis, settings: { hidden: {} }, models: [], onPick: async () => {}, onClose: () => {} })),
     renderToStaticMarkup(createElement(Rail, { view: v, mode: 'summary', clis, hidden: [], onMode: () => {}, onResult: () => {},
       modelState: { models: [], status: null, failed: false, retry: () => {} } })),
   ]
@@ -151,8 +152,8 @@ test('요약은 작업이 있을 때만 작업 묶음을 보이고 Diff 전환�
   }))
   try {
     const html = render([])
-    expect(html).not.toContain('하위 에이전트·작업')
-    expect(render([{ id: '1', kind: '작업', description: '읽기', status: 'completed' }])).toContain('하위 에이전트·작업')
+    expect(html).not.toContain('백그라운드 작업')
+    expect(render([{ id: '1', kind: '작업', description: '읽기', status: 'completed' }])).toContain('백그라운드 작업')
     expect(html).toContain('Diff')
     expect(render([], 'diff')).toContain('aria-label="변경 내용"')
     const sections = Array.from(html.matchAll(/<details([^>]*)><summary>(.*?)<\/summary>/g), ([, attrs, body]) => ({
@@ -517,7 +518,9 @@ test('검색에서 고른 폴더만 열고 고정 세션이나 이미 열린 폴
   const closed = ['/a', '/b']
   const row = rowsFor(withViews(view({ sessionId: 's' })), '/a')[0]
   expect(revealFolder(closed, [], { dir: '/a', row })).toEqual(['/b'])
-  expect(revealFolder(closed, ['s'], { dir: '/a', row })).toBe(closed)
+  const pinned = [{ dir: '/a', row }]
+  expect(revealFolder(closed, pinned, { dir: '/a', row })).toBe(closed)
+  expect(revealFolder(closed, pinned, { dir: '/a', row:{ ...row, agent:'codex' } })).toEqual(['/b'])
   expect(revealFolder(closed, [], { dir: '/c', row })).toBe(closed)
 })
 
@@ -534,29 +537,26 @@ test('Claude 세션 기록에서 현재 모델의 별칭은 남기고 지원하�
   expect(html).toContain('자동 판단')
 })
 
-test('메인만 보기는 열려 있거나 고정된 하위 세션까지 숨기고 실제 상태와 활동은 유지한다', () => {
+test('직접 지정한 예전 하위 기록도 목록에서 제외하며 원본과 명시적으로 연 탭은 보존한다', () => {
   const state = withViews(view({ key: 'a', sessionId: 'main' }), view({ key: 'b', sessionId: 'child', state: 'running' }))
   state.workspaces = ['/a']
   state.lists = { '/a': [meta('main'), { ...meta('child'), subagent: true }, meta('old')] }
-  const main = sessionDisplay(state, sessionRoles(state.lists, { old: true }, true))
-  expect(sessionList(main, ['child'], 'recent').pinned).toHaveLength(0)
+  const main = { ...state, roleOverrides: { old: true, child: false } }
+  expect(sessionList(main, ['child', 'old'], 'recent').pinned).toHaveLength(0)
   expect(deskRows(main).map((f) => f.row.sessionId)).toEqual(['main'])
-  expect(main.selected).toBeNull()
+  expect(childHistory(main).map((f) => f.row.sessionId)).toEqual(['child', 'old'])
   expect(activeSessions(main)).toHaveLength(0)
-  expect(activeSessions(state)[0].key).toBe('b')
-  expect(state.selected).toBe('b')
-  const all = sessionDisplay(state, sessionRoles(state.lists, { old: true }, false))
-  expect(deskRows(all).filter((f) => f.row.subagent)).toHaveLength(2)
-  expect(deskRows(sessionDisplay(state, sessionRoles(state.lists, { child: false }, true)))).toHaveLength(3)
+  expect(main.selected).toBe('b')
+  expect(main.views.b.state).toBe('running')
+  expect(deskRows(state).map(f => f.row.sessionId)).toEqual(['main', 'old'])
 })
 
-test('작업함에는 메인만 보기 상태에서도 하위 세션의 승인과 ChatGPT 앱 질문을 같이 표시한다', async () => {
+test('작업함에는 하위 세션의 승인과 ChatGPT 앱 질문을 같이 표시한다', async () => {
   const { Inbox } = await import('./Inbox')
   const child = view({ key: 'child', dir: '/demo', title: '코드 확인', subagent: true, agent: 'codex', state: 'requires_action',
     pending: [{ kind: 'permission', id: 'confirm-id', toolName: 'Read', input: {} }] })
   const raw = withViews(child)
-  const filtered = sessionDisplay(raw, sessionRoles(raw.lists, {}, true))
-  expect(filtered.views.child).toBeUndefined()
+  expect(rowsFor(raw, child.dir)).toEqual([])
   const html = renderToStaticMarkup(createElement(Inbox, { views: raw.views, select: vi.fn(), questions: [{
     id: 'desktop', agent: '@desktop', prompt: '확인 사항', updates: [{ kind: 'question', text: '어떻게 진행할까요?' }],
   } as never], restore: vi.fn(), close: vi.fn() }))
@@ -600,39 +600,4 @@ test('새 ACP의 임시 세션 번호가 있어도 첫 전송 전 초안은 새 
   expect(getDraft('session:new:scratch')?.session).toBe('allocated')
   eraseDraft('session:new:scratch')
   expect(getDraft('session:new:scratch')).toBeUndefined()
-})
-
-test('자동 협업 담당 행이 따로 보이면 중복만 숨기고 승인 이동과 고정은 유지한다', () => {
-  const state = { ...withViews(view({ key:'worker', subagent:true, sessionId:'w', state:'requires_action' }),
-    view({ key:'other', state:'running' })), workspaces:['/a'] }
-  const rows = sessionList(state, [], 'recent')
-  expect(withoutTeamDuplicates(rows,[])).toBe(rows)
-  const visible = withoutTeamDuplicates(rows,[{ key:'worker' }])
-  expect(visible.folders[0].rows.map(r => r.key)).toEqual(['other'])
-  expect(visible.folders[0].waiting).toBe(0)
-  expect(visible.waiting).toHaveLength(0)
-  expect(visible.working[0].row.key).toBe('other')
-  expect(rows.waiting[0].row.key).toBe('worker')
-  expect(rows.folders[0].waiting).toBe(1)
-  const pinned = sessionList(state,['w'],'recent')
-  expect(withoutTeamDuplicates(pinned,[{ key:'worker' }]).pinned[0].row.key).toBe('worker')
-})
-
-test('지난 담당 기록은 묶고 고정·작업 중·승인·읽지 않음·오류·선택한 행은 그대로 둔다', () => {
-  const child = (key:string, fields:Partial<SessionView> = {}) => view({ key,sessionId:key,subagent:true,...fields })
-  const state = { ...withViews(
-    child('old1'),child('old2'),child('pin'),child('new'),child('picked'),
-    child('busy',{ state:'running' }),child('pending',{state:'requires_action'}),child('failed',{state:'error'}),view()
-  ), workspaces:['/a'], unread:{ new:true as const } }
-  const rows = sessionList(state,['pin'],'recent')
-  const compact = foldChildHistory(rows,'picked',[])
-  expect(compact.folders[0]).toMatchObject({ historyCount:2,historyOpen:false })
-  expect(compact.folders[0].rows.map(row=>row.key).sort()).toEqual(['busy','failed','k1','new','pending','picked'])
-  expect(compact.pinned).toBe(rows.pinned)
-  expect(compact.waiting).toBe(rows.waiting)
-  expect(compact.working).toBe(rows.working)
-  const expanded = foldChildHistory(rows,'picked',['/a'])
-  expect(expanded.folders[0].rows).toBe(rows.folders[0].rows)
-  expect(visibleRows(compact,[]).map(item=>item.row.key)).not.toContain('old1')
-  expect(visibleRows(expanded,[]).map(item=>item.row.key)).toContain('old1')
 })

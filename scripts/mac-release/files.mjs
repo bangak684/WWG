@@ -1,4 +1,5 @@
 import { canPatch, updateVersion } from '../../src/shared/update-version.ts'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   closeSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync,
@@ -11,6 +12,20 @@ import { fileURLToPath } from 'node:url'
 export const project = fileURLToPath(new URL('../../', import.meta.url))
 export const release = join(project, 'release')
 export const current = JSON.parse(readFileSync(join(project, 'package.json'), 'utf8')).version
+
+// Git 채널의 개인 빌드와 미커밋 작업본은 공개용 ZIP으로 식별하지 않는다.
+export function releaseRevision() {
+  if (process.env.WWG_SOURCE_REVISION) return
+  const git = (...args) => execFileSync('git', args, { cwd: project, encoding: 'utf8', stdio: 'pipe' }).trim()
+  try {
+    const commit = git('rev-parse', '--verify', 'HEAD')
+    if (/^[a-f0-9]{40}$/.test(commit) && !git('status', '--porcelain', '--untracked-files=normal', '--',
+      'package.json', 'package-lock.json', 'src', 'scripts', 'build', 'resources', 'electron-builder.yml',
+      'electron.vite.config.ts', 'tsconfig*.json')) return commit
+  } catch {
+    // Git 이력이 없어도 로컬 설치용 ZIP은 만들 수 있다.
+  }
+}
 
 export function parsedVersion(value) {
   const info = updateVersion(value)

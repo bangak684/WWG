@@ -3,6 +3,7 @@ import { Chat } from '../../src/renderer/src/Chat'
 import { TeamActivities } from '../../src/renderer/src/LeadBoard'
 import { ChatTasks } from '../../src/renderer/src/TaskDesk'
 import { SubagentPanel } from '../../src/renderer/src/SubagentPanel'
+import { FollowupQueue } from '../../src/renderer/src/FollowupQueue'
 import { DEFAULT_MODELS } from '../../src/shared/models'
 import type { DeskSnapshot, Job } from '../../src/shared/desk'
 import { createRoot } from 'react-dom/client'
@@ -10,6 +11,10 @@ import type { SessionView } from '../../src/shared/types'
 import { ConnectionStatus } from '../../src/renderer/src/SessionHealth'
 import { TurnMeter } from '../../src/renderer/src/TurnMeter'
 import { applyLook } from '../../src/renderer/src/applyLook'
+import { checkPanel } from './panel'
+import { checkPicker } from './picker'
+import { checkInventory } from './inventory'
+import { checkHistory } from './history'
 import '../../src/renderer/src/styles.css'
 import '../../src/renderer/src/workspace.css'
 import '../../src/renderer/src/pictures.css'
@@ -27,7 +32,7 @@ function Scenario({ sample }: { sample: Sample }) {
   }
   const noop = () => {}
   const agents = [{ id: 'fake', name: '로컬 CLI' }]
-  const team = <ChatTasks data={sample.desk} mainOnly={false} page={page} setPage={setPage} onData={noop} connect={noop}
+  const team = <ChatTasks data={sample.desk} page={page} setPage={setPage} onData={noop} connect={noop}
     sessionKey={view.key} dir={view.dir} agents={agents} folders={[view.dir]} first="fake"
     worktree={false} views={sample.views} go={open} openImage={noop} />
   return <div className="app" style={{ gridTemplateColumns: child ? 'minmax(0, 1fr) 325px' : 'minmax(0, 1fr)' }}>
@@ -48,6 +53,20 @@ let copy = ''
 Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (s: string) => { copy = s } } })
 Object.assign(window, {
   copied: () => copy,
+  checkPanel: (view: SessionView) => checkPanel(root,view),
+  checkPicker: (view: SessionView) => checkPicker(root,view),
+  checkInventory: () => checkInventory(root),
+  checkHistory: () => checkHistory(root),
+  renderQueue(view: SessionView, dark: boolean) {
+    const noop = () => {}
+    applyLook({ theme: 'wwg', mode: dark ? 'dark' : 'light' })
+    root.render(<div className="app" style={{ gridTemplateColumns:'minmax(0, 1fr)' }}>
+      <Chat cli="Codex" model={view.model ?? '기본'} view={view} title={view.title} opening={{}} list={false} rail={false}
+        findAt={0} notice={null} onToggleList={noop} onToggleRail={noop} onCloseFind={noop} onRewind={noop} onFork={noop}
+        picker={{ clis:[], models:[], settings:DEFAULT_MODELS, onPick:async () => {} }}/>
+      <div hidden className="qa-inbox"><FollowupQueue view={view} locked onError={noop}/></div>
+    </div>)
+  },
   async checkComposer(view: SessionView) {
     applyLook({ theme: 'wwg', mode: 'light' })
     const noop = () => {}

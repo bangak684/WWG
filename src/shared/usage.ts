@@ -15,31 +15,36 @@ export function estimate(u: Usage, price?: Price): number | null {
 
 export const NO_USAGE: Usage = { costUsd: null, inputTokens: 0, outputTokens: 0 }
 const valid = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+const count = (v: unknown): v is number => valid(v) && Number.isSafeInteger(v)
 
 // 캐시를 읽고 쓴 토큰도 입력으로 센다
 export function usageOfResult(msg: { total_cost_usd?: unknown; modelUsage?: unknown }): Usage | null {
   const costUsd = valid(msg.total_cost_usd) ? msg.total_cost_usd : null
-  const models = typeof msg.modelUsage === 'object' && msg.modelUsage !== null ? (Object.values(msg.modelUsage) as Array<Record<string, unknown> | null>) : []
+  const models = typeof msg.modelUsage === 'object' && msg.modelUsage !== null && !Array.isArray(msg.modelUsage)
+    ? Object.values(msg.modelUsage) as Array<Record<string, unknown> | null> : []
   let inputTokens = 0
   let outputTokens = 0
   let hasTokens = false
   for (const m of models) {
     for (const n of [m?.inputTokens, m?.cacheReadInputTokens, m?.cacheCreationInputTokens]) {
-      if (!valid(n)) continue
+      if (!count(n)) continue
       inputTokens += n
       hasTokens = true
     }
-    if (valid(m?.outputTokens)) {
+    if (count(m?.outputTokens)) {
       outputTokens += m.outputTokens
       hasTokens = true
     }
   }
-  return costUsd === null && !hasTokens ? null : { costUsd, inputTokens, outputTokens }
+  if (!hasTokens || !count(inputTokens + outputTokens)) return costUsd === null ? null : { ...NO_USAGE, costUsd }
+  return { costUsd, inputTokens, outputTokens }
 }
 
 export function addUsage(a: Usage, b: Usage): Usage {
   const costUsd = a.costUsd === null ? b.costUsd : b.costUsd === null ? a.costUsd : a.costUsd + b.costUsd
-  return { costUsd, inputTokens: a.inputTokens + b.inputTokens, outputTokens: a.outputTokens + b.outputTokens }
+  const inputTokens = a.inputTokens + b.inputTokens, outputTokens = a.outputTokens + b.outputTokens
+  if (!count(inputTokens + outputTokens) || (costUsd !== null && !valid(costUsd))) return a
+  return { costUsd, inputTokens, outputTokens }
 }
 
 // shortcut: 재시작 후 첫 누적 비용이 직전 이상이면 이어진 것으로 본다, CLI가 초기화 여부를 알려 주면 그 신호를 쓴다

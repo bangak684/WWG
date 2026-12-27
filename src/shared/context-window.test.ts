@@ -31,6 +31,13 @@ test('이번 요청에 일부만 보고되면 알 수 없는 수량은 미제공
   expect(promptTokens({ totalTokens: 13 })).toEqual({ inputTokens: null, outputTokens: null, totalTokens: 13 })
 })
 
+test('입출력보다 작은 합계와 출력보다 큰 추론 수는 채택하지 않는다', () => {
+  expect(promptTokens({ inputTokens:8, outputTokens:5, totalTokens:2, thoughtTokens:6 }))
+    .toEqual({ inputTokens:8, outputTokens:5, totalTokens:13 })
+  expect(promptTokens({ inputTokens:8, totalTokens:7 })).toEqual({ inputTokens:8, outputTokens:null, totalTokens:null })
+  expect(promptTokens({ inputTokens:Number.MAX_SAFE_INTEGER, outputTokens:1 })).toBeNull()
+})
+
 test('새 요청에 갱신되지 않은 수치는 이전 보고임을 밝힌다', () => {
   const reading = { ...contextReading({ totalTokens: 41 }), contextReport: { at: 123000, turn: 'a' } }
   expect(contextLabels({ ...reading, turnId: 'a' }).previous).toBe(false)

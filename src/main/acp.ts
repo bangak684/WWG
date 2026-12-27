@@ -1,19 +1,24 @@
 import type { CoralLaunch } from './coral'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { isDeepStrictEqual } from 'node:util'
 import { interruption } from './turn-end'
+import { redactDiagnostic } from './redact'
 import { TEAM_NAME, teamCall } from './team-call'
 import { catalogMatch } from '../shared/agent-catalog'
-import { isCodexCli } from '../shared/agents'
 import { codexHome, importCodexSession } from './codex-home'
+import { codexLaunch, pathDirs } from './cli-paths'
+import { codexExecutable, findExecutable } from './paths'
 import { WWG_VERSION } from '../shared/version'
 import { promptTokens, type TurnTokens } from '../shared/turn-tokens'
 import { compactReason } from '../shared/compaction'
+import { validCliLabel as identifier } from '../shared/cli'
+import { cliCause, cliHttpStatus } from '../shared/diagnostics'
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { AgentDef, SessionIndex } from './agents'
 import { autoGate, recordApproval, type Gate } from './approval'
 import { createQueue } from './queue'
-import type { Sdk } from './sessions'
+import type { AgentRun, Sdk } from './sessions'
 import { pictureOf } from '../shared/pictures'
 import { outputPictures, toolPicturePath, toolPictures } from '../shared/toolPictures'
 import { toolPictureContext } from './acp-pictures'
@@ -34,7 +39,7 @@ const LIB_OPEN = '<wwg-library>'
 const LIB_CLOSE = '</wwg-library>'
 // 도구 설명과 사용자 본문을 구분한다. 빈 줄 두 개를 쓰는 기존 메시지는 그대로 복원한다.
 const REQUEST_SEPARATOR = '\n사용자 요청\n'
-const hideLink = (s: string) => s.replace(/\/mcp\/[0-9a-f]{64}/g, '/mcp/[hidden]')
+const hideLink = (s: string) => redactDiagnostic(s).replace(/\/mcp\/[0-9a-f]{64}/g, '/mcp/[hidden]')
 export function withLibrary(intro: string, text: string, separateRequest = false): string {
   if (!intro) return text
   const safe = intro.replaceAll(LIB_OPEN, '〈wwg-library〉').replaceAll(LIB_CLOSE, '〈/wwg-library〉')
@@ -92,7 +97,9 @@ export function toolOf(call: Json): { name: string; input: Record<string, unknow
 // ACP 규격의 오류 번호 -32000은 로그인이 필요하다는 뜻이다(Antigravity는 'Authentication required'로 답한다)
 export const AUTH_REQUIRED = -32000
 export function errorText(error: Json): string {
-  const message = String(error.message ?? '에이전트 오류')
+  const message = typeof error.message === 'string' && error.message.trim() ? hideLink(error.message) : '에이전트 오류'
+  const status = cliHttpStatus(error)
+  if (status) return message.startsWith('HTTP ' + status) ? message : `HTTP ${status} · ${message}`
   return error.code === AUTH_REQUIRED ? `로그인이 필요합니다 (${message})` : message
 }
 
@@ -119,9 +126,11 @@ function takeReplayImages(text: string, images: Json[]): string {
 }
 
 // 승인은 '이번 한 번'만 고른다. 그 선택지가 없다고 '항상 허용'으로 넓히지 않는다
-export function pickOption(options: unknown, allow: boolean): unknown {
+export function pickOption(options: unknown, allow: boolean): string | undefined {
   const list = Array.isArray(options) ? options.filter(isObj) : []
-  return list.find((o) => o.kind === (allow ? 'allow_once' : 'reject_once'))?.optionId
+  const id = list.find((o) => o.kind === (allow ? 'allow_once' : 'reject_once'))?.optionId
+  // 같은 ID를 '항상'과 '한 번'에 함께 쓰는 응답은 의도를 보장할 수 없다.
+  return identifier(id) && list.filter(o => o.optionId === id).length === 1 ? id : undefined
 }
 
 // session/update 알림을 받아 Claude SDK 메시지 모양으로 내보낸다. live가 아닐 때(지난 기록을 다시 받는 중)는 글자 단위 조각을 내보내지 않는다
@@ -132,7 +141,22 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
   let userImages: Json[] = []
   let plans = 0
   let supportsCompact = false
-  let interim: Json | undefined
+  let interim: { raw: Json; sample: TurnTokens } | undefined
+  // 한 차례 안에서 이미 보고된 수량 뒤의 빈 알림만 무시한다. 다음 차례의 0은 정상값이다.
+  const measured = (t: TurnTokens) => !!(t.inputTokens || t.outputTokens || t.totalTokens || t.cachedTokens)
+  const usageSample = (raw: unknown) => {
+    const sample = promptTokens(raw)
+    return sample && !measured(sample) && interim && measured(interim.sample) ? null : sample
+  }
+  // 실시간 계측기와 결과 기록이 같은 수치를 사용한다. 총량만 받으면 앞서 받은 세부값과 대조한다.
+  const finalUsage = (response: unknown) => {
+    const final = isObj(response) && isObj(response.usage) ? response.usage : undefined
+    const report = usageSample(final)
+    const partial = interim?.sample
+    const details = report && report.inputTokens === null && report.outputTokens === null &&
+      partial?.inputTokens != null && partial.outputTokens !== null && partial.totalTokens === report.totalTokens
+    return { report:details ? partial : report, usage:(report && !details ? final : interim?.raw) ?? {} }
+  }
   let costUsd: number | undefined
   let context: { totalTokens: number; maxTokens: number; percentage: number } | undefined
   const models = new Map<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number }>()
@@ -163,6 +187,7 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
   return {
     flush,
     resetUsage: () => { interim = undefined },
+    reportedUsage: (response: unknown) => finalUsage(response).report,
     canCompact: () => supportsCompact,
     currentContext: () => context,
     clearContext: () => { context = undefined },
@@ -173,20 +198,19 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
     result(response: unknown, model: string) {
       flush()
       // session/prompt는 차례별 토큰을 주지만 usage_update의 비용은 이미 누적값이다
-      const final = isObj(response) && isObj(response.usage) ? response.usage : undefined
-      const usage = (final && promptTokens(final) ? final : interim) ?? {}
+      const { report, usage } = finalUsage(response)
       interim = undefined
       const { inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens } = usage
-      const reported = promptTokens(usage)
-      if (reported && usage === final) onUsage?.(reported)
+      if (report) onUsage?.(report)
       if ([inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens].some(isCount)) {
         const prev = models.get(model)
-        models.set(model, {
+        const next = {
           inputTokens: (prev?.inputTokens ?? 0) + (isCount(inputTokens) ? inputTokens : 0),
           outputTokens: (prev?.outputTokens ?? 0) + (isCount(outputTokens) ? outputTokens : 0),
           cacheReadInputTokens: (prev?.cacheReadInputTokens ?? 0) + (isCount(cachedReadTokens) ? cachedReadTokens : 0),
           cacheCreationInputTokens: (prev?.cacheCreationInputTokens ?? 0) + (isCount(cachedWriteTokens) ? cachedWriteTokens : 0),
-        })
+        }
+        if (isCount(next.inputTokens + next.outputTokens + next.cacheReadInputTokens + next.cacheCreationInputTokens)) models.set(model, next)
       }
       const reason = isObj(response) ? response.stopReason : undefined
       const error = reason === 'end_turn' ? undefined : interruption(reason) ?? 'CLI가 작업의 정상 종료를 확인하지 않았습니다.'
@@ -214,10 +238,10 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
           break
         case 'usage_update': {
           const { used, size, cost } = u
-          const sample = live() && promptTokens(u.turnUsage ?? u.usage)
-          if (sample) {
-            const counters = u.turnUsage ?? u.usage
-            if (isObj(counters)) interim = counters
+          const raw = u.turnUsage ?? u.usage
+          const sample = live() && usageSample(raw)
+          if (sample && isObj(raw)) {
+            interim = { raw, sample }
             onUsage?.(sample, true)
           }
           if (isCount(used) && isCount(size) && size > 0) {
@@ -337,43 +361,89 @@ export function createTranslator(emit: (msg: SDKMessage) => void, live: () => bo
 
 export type ModelOption = { legacy?: true; id: string; current: string | null; choices: { value: string; displayName: string; description: string }[] }
 
-function selectOption(result: unknown, category: 'model' | 'thought_level'): ModelOption | null {
-  const list = isObj(result) && Array.isArray(result.configOptions) ? result.configOptions.filter(isObj) : []
+function malformedModels(): never {
+  throw new Error('CLI의 모델 목록 응답을 확인할 수 없습니다.')
+}
+
+// 대화 중에는 읽을 수 있는 선택지를 유지한다. 연결 확인은 손상된 일부 항목을
+// 숨긴 뒤 빈 목록이나 불완전한 목록을 정상 응답으로 기록하면 안 된다.
+function optionObjects(value: unknown, strict: boolean): Json[] {
+  if (!Array.isArray(value)) return strict ? malformedModels() : []
+  const items = value.filter(isObj)
+  if (strict && items.length !== value.length) malformedModels()
+  return items
+}
+
+function choice(entry: Json, key: 'value' | 'modelId', strict: boolean, provider = '') {
+  const value = entry[key]
+  if (strict && entry.description != null && typeof entry.description !== 'string') malformedModels()
+  if (!identifier(value) || (entry.name !== undefined && !identifier(entry.name))) {
+    if (strict) malformedModels()
+    return []
+  }
+  const name = entry.name ?? value
+  const displayName = provider && !name.startsWith(provider) ? `${provider} · ${name}` : name
+  return [{ value, displayName, description: typeof entry.description === 'string' ? entry.description : '' }]
+}
+
+// 같은 표시 이름은 공급자마다 가능하지만 같은 선택 값으로 두 항목을 지정할 수 없다.
+function uniqueChoices(choices: ModelOption['choices'], strict: boolean) {
+  const seen = new Set<string>()
+  return choices.filter(({ value }) => {
+    if (seen.has(value)) return strict ? malformedModels() : false
+    seen.add(value)
+    return true
+  })
+}
+
+function selectOption(result: unknown, category: 'model' | 'thought_level', strict = false): ModelOption | null {
+  const list = isObj(result) && result.configOptions != null ? optionObjects(result.configOptions, strict) : []
+  if (strict && (new Set(list.map(o => o.id)).size !== list.length || list.some(o => !identifier(o.id) ||
+      !identifier(o.type) || (o.category != null && !identifier(o.category))))) malformedModels()
   const aliases = category === 'model' ? ['model','model_id'] : ['thought_level','reasoning_effort','thinking_level']
-  const selects = list.filter(o => o.type === 'select' && typeof o.id === 'string')
-  const opt = selects.find(o => o.category === category) ?? selects.find(o => o.category == null && aliases.includes(String(o.id)))
+  const matches = list.filter(o => o.category === category || (o.category == null && typeof o.id === 'string' && aliases.includes(o.id)))
+  const selects = matches.filter(o => o.type === 'select' && identifier(o.id))
+  if (strict && selects.length !== matches.length) malformedModels()
+  const opt = selects.find(o => o.category === category) ?? selects[0]
   if (!opt) return null
+  // 같은 범주에 보조 모델 선택지가 있어도 손상된 목록을 연결 성공으로 기록하지 않는다.
+  if (strict) for (const other of selects) if (other !== opt) readSelect(other, category, true)
+  return readSelect(opt, category, strict)
+}
+
+function readSelect(opt: Json, category: 'model' | 'thought_level', strict: boolean): ModelOption {
+  if (strict && ((opt.currentValue != null && !identifier(opt.currentValue)) ||
+      (opt.name != null && !identifier(opt.name)))) malformedModels()
   // dsh는 같은 모델을 여러 공급자에서 제공한다. ACP 선택 값은 그대로 두고 표시 이름만 구분한다.
   const choices: ModelOption['choices'] = []
-  for (const group of (Array.isArray(opt.options) ? opt.options : []).filter(isObj)) {
+  for (const group of optionObjects(opt.options, strict)) {
+    if (strict && group.options !== undefined && (group.value !== undefined ||
+        (group.group !== undefined && !identifier(group.group)) ||
+        (group.name !== undefined && !identifier(group.name)))) malformedModels()
     const provider = category !== 'model' || !Array.isArray(group.options) ? ''
       : group.group === 'deepseek-official' ? 'DeepSeek 공식'
         : group.group === 'opencode-go' ? 'OpenCode Go' : group.group === 'wwg-coralbricks' ? 'CoralBricks' : ''
-    const entries = Array.isArray(group.options) ? group.options.filter(isObj) : [group]
-    for (const entry of entries) {
-      if (typeof entry.value !== 'string') continue
-      const name = String(entry.name ?? entry.value)
-      const displayName = provider && !name.startsWith(provider) ? `${provider} · ${name}` : name
-      choices.push({ value: entry.value, displayName, description: String(entry.description ?? '') })
-    }
+    const entries = group.options === undefined ? [group] : optionObjects(group.options, strict)
+    for (const entry of entries) choices.push(...choice(entry, 'value', strict, provider))
   }
   return {
     id: opt.id as string,
-    current: typeof opt.currentValue === 'string' ? opt.currentValue : null,
-    choices,
+    current: identifier(opt.currentValue) ? opt.currentValue : null,
+    choices:uniqueChoices(choices, strict),
   }
 }
 
-export function modelOption(result: unknown): ModelOption | null {
-  const modern = selectOption(result,'model')
-  if (modern?.choices.length) return modern
+export function modelOption(result: unknown, strict = false): ModelOption | null {
+  const modern = selectOption(result,'model',strict)
+  if (!strict && modern?.choices.length) return modern
   // 일부 이전 ACP 구현은 models만 제공한다. 이때만 구형 모델 전환 방식을 사용한다.
-  const legacy = isObj(result) && isObj(result.models) ? result.models : null
-  if (!legacy || !Array.isArray(legacy.availableModels)) return modern
-  const choices = legacy.availableModels.filter(isObj).flatMap(m =>
-    typeof m.modelId === 'string' && m.modelId ? [{ value:m.modelId, displayName:String(m.name ?? m.modelId), description:String(m.description ?? '') }] : [])
-  if (!choices.length) return modern
-  return { id:'model', legacy:true, current:typeof legacy.currentModelId === 'string' ? legacy.currentModelId : null, choices }
+  if (!isObj(result) || result.models == null) return modern
+  const legacy = result.models
+  if (!isObj(legacy)) return strict ? malformedModels() : modern
+  if (strict && legacy.currentModelId != null && !identifier(legacy.currentModelId)) malformedModels()
+  const choices = uniqueChoices(optionObjects(legacy.availableModels, strict).flatMap(m => choice(m, 'modelId', strict)), strict)
+  if (modern?.choices.length || !choices.length) return modern
+  return { id:'model', legacy:true, current:identifier(legacy.currentModelId) ? legacy.currentModelId : null, choices }
 }
 
 export function effortOption(result: unknown): ModelOption | null {
@@ -386,6 +456,21 @@ export function effortOption(result: unknown): ModelOption | null {
 
 const errorResult = (text: string): SDKMessage => ({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: [text] }) as unknown as SDKMessage
 const state = (value: 'idle' | 'running'): SDKMessage => ({ type: 'system', subtype: 'session_state_changed', state: value }) as unknown as SDKMessage
+
+// 실행을 생략해도 spawn의 ENOENT와 같은 경로로 세션에 오류를 한 번 전달한다.
+function unavailable(message: string): AgentRun {
+  const reject = async (): Promise<never> => { throw new Error(message) }
+  let closed = false
+  return {
+    async *[Symbol.asyncIterator]() {
+      // 세션을 연 직후 같은 작업에서 보낸 첫 질문까지 대화에 남긴다.
+      await new Promise<void>(resolve => setImmediate(resolve))
+      if (!closed) throw new Error(message)
+    },
+    supportedModels:reject, getContextUsage:reject, setModel:reject, setPermissionMode:reject,
+    interrupt:async () => {}, close() { closed = true },
+  }
+}
 
 // gate가 있으면 권한 요청을 먼저 gate에 묻는다. 'ask'일 때만 사용자 카드(canUseTool)로 넘긴다.
 // approval이 'auto'인 에이전트는 따로 주지 않아도 autoGate를 쓴다
@@ -400,6 +485,8 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
       const cwd = options.cwd ?? process.cwd()
       const out = createQueue<SDKMessage>()
       let aborter = new AbortController()
+      let activePrompt: number | undefined
+      const approvals = new Map<string | number, { params:Json; cancel:AbortController }>()
       const waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
       let nextId = 1
       let sessionId = ''
@@ -438,14 +525,19 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
       const env = acpEnv(def, options.env ?? process.env, compact?.().maxTokens,reviewOnly)
       const prepared = launch?.(def, env)
       const launchEnv = prepared?.env ?? env
-      const codex = isCodexCli(def) ? codexHome(index.dataDir, launchEnv) : undefined
+      const file = findExecutable(def.command, pathDirs(launchEnv.PATH))
+      if (!file) return unavailable(`명령을 찾을 수 없습니다: ${def.command}\n${def.name}를 설치했는지 확인하세요.`)
+      if (file.muse === null) return unavailable('Muse 런처가 사용할 본체와 버전을 확인할 수 없습니다.')
       const args = prepared?.args ?? def.args
+      const kind = codexLaunch(def, file, args)
+      const codex = kind ? codexHome(index.dataDir, kind === 'adapter'
+        ? { ...launchEnv, CODEX_PATH:codexExecutable(launchEnv) } : launchEnv) : undefined
       const overlay = onMeter && !ephemeral && options.persistSession !== false && dshOverlay(def)
       let meter: ReturnType<typeof dshStream> | undefined
       // 연결 중에 한 번만 사전을 불러온다. 불러오지 못하면 기존 화면 계측을 유지한다.
       const textModule = onMeter && !ephemeral && def.id !== 'deepseek' ? import('./codex-stream').catch(() => null) : null
       let textMeter: ReturnType<typeof import('./codex-stream').textStream> | undefined
-      const proc = spawn(def.command, overlay ? [...args, '--patch', overlay] : args, { cwd, env: codex?.env ?? launchEnv, stdio: ['pipe', 'pipe', 'pipe'] })
+      const proc = spawn(file.launch, overlay ? [...args, '--patch', overlay] : args, { cwd, env: codex?.env ?? launchEnv, stdio: ['pipe', 'pipe', 'pipe'] })
       let teamServer: Awaited<ReturnType<typeof import('./team-http').startTeamHttp>> | undefined
       let startingUpdates = 0
       let terminating = false
@@ -475,8 +567,10 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
           if (dead || closed || finished) return reject(dead ?? new Error('닫힘'))
           const id = nextId++
           // 긴 작업에는 제한을 두지 않는다. 응답하지 않는 연결·설정 요청은 정리한다.
-          if (method === 'session/prompt') waiting.set(id, { resolve, reject })
-          else {
+          if (method === 'session/prompt') {
+            activePrompt = id
+            waiting.set(id, { resolve, reject })
+          } else {
             const timer = setTimeout(() => {
               waiting.delete(id)
               const err = new Error(`${def.name} 응답 시간 초과 (${method})`)
@@ -531,10 +625,10 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
         if (!closed && !finished) exited(code)
       })
 
-      const decide = async (params: Json): Promise<Json> => {
-        const { signal } = aborter
+      const decide = async (params: Json, signal: AbortSignal): Promise<Json> => {
         // 모델 목록만 묻는 임시 실행에는 도구를 쓸 권한이 필요 없다.
-        if (signal.aborted || options.persistSession === false || ephemeral || (params.sessionId && params.sessionId !== sessionId)) return { outcome: 'cancelled' }
+        if (!live || signal.aborted || options.persistSession === false || ephemeral || params.sessionId !== sessionId) return { outcome: 'cancelled' }
+        textMeter?.pause('tool')
         const asked = isObj(params.toolCall) ? params.toolCall : {}
         const id = typeof asked.toolCallId === 'string' ? asked.toolCallId : `permission:${nextId++}`
         const call = { ...tr.call(id), ...asked }
@@ -571,7 +665,59 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
         return optionId === undefined ? { outcome: 'cancelled' } : { outcome: 'selected', optionId }
       }
 
+      const probe = options.persistSession === false && !ephemeral
+      const early: Json[] = []
+      let earlySize = 0
+      const updateSession = (params: Json) => {
+        try {
+          if (isObj(params.update) && params.update.sessionUpdate === 'config_option_update' && (probe || Array.isArray(params.update.configOptions))) {
+            if (probe && !Array.isArray(params.update.configOptions)) malformedModels()
+            readConfig(params.update, model)
+          }
+          if (isObj(params.update) && params.update.sessionUpdate === 'current_mode_update' && typeof params.update.currentModeId === 'string') {
+            permissions.changed(params.update.currentModeId)
+            modeChanged()
+          }
+          if (def.id === 'codex' && isObj(params.update) && params.update.sessionUpdate === 'agent_message_chunk') {
+            const text = textOf(params.update.content)
+            if (text.startsWith('Warning: Model metadata') && metadataWarning.test(text)) {
+              tr.update({ sessionUpdate:'notice', title:text.trim(), severity:'warning' })
+              return
+            }
+          }
+          tr.update(params.update)
+          if (live && !closed && !dead && isObj(params.update)) {
+            const u = params.update
+            if (u.sessionUpdate === 'agent_message_chunk') textMeter?.answer(textOf(u.content))
+            else if (u.sessionUpdate === 'agent_thought_chunk') {
+              onSignal?.('reasoning')
+              textMeter?.pause('reasoning')
+            } else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
+              const phase = u.status === 'completed' || u.status === 'failed' ? 'waiting' : 'tool'
+              onSignal?.(phase)
+              textMeter?.pause(phase)
+            } else if (u.sessionUpdate === 'usage_update') onSignal?.()
+          }
+        } catch (err) {
+          if (probe) throw err
+          console.error('WWG: ACP 알림 처리 실패')
+        }
+      }
+
+      // 관리 화면의 일회성 확인에는 대화 기록이나 이미지가 없다. 개행을 보내지 않는
+      // CLI도 readline이 계속 메모리에 쌓기 전에 확인을 종료한다.
+      if (probe) {
+        let bytes = 0
+        proc.stdout.on('data', (chunk: Buffer) => {
+          bytes += chunk.length
+          if (bytes <= 8 * 1024 * 1024 || dead || closed) return
+          die(new Error('CLI의 연결 확인 응답이 너무 큽니다.'))
+          proc.stdout.destroy()
+          terminate()
+        })
+      }
       createInterface({ input: proc.stdout }).on('line', (line) => {
+        if (closed || dead || finished) return
         let msg: unknown
         try {
           msg = JSON.parse(line)
@@ -583,7 +729,21 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
           const w = typeof msg.id === 'number' ? waiting.get(msg.id) : undefined
           if (!w) return
           waiting.delete(msg.id as number)
-          if (isObj(msg.error)) w.reject(new Error(errorText(msg.error)))
+          if (msg.id === activePrompt) {
+            // 같은 표준 출력 묶음의 다음 행도 이미 종료된 작업의 권한을 받을 수 없다.
+            activePrompt = undefined
+            for (const { cancel } of approvals.values()) cancel.abort()
+            approvals.clear()
+            if (isObj(msg.result) && 'sessionId' in msg.result && msg.result.sessionId !== sessionId) {
+              w.reject(new Error('CLI 응답의 세션 ID가 현재 대화와 다릅니다.'))
+              return
+            }
+          }
+          if ((msg.jsonrpc !== undefined && msg.jsonrpc !== '2.0') ||
+              (msg.error != null && (!isObj(msg.error) || msg.result != null)) ||
+              (msg.error == null && !Object.hasOwn(msg, 'result'))) {
+            w.reject(new Error('CLI의 JSON-RPC 응답을 확인할 수 없습니다.'))
+          } else if (isObj(msg.error)) w.reject(new Error(errorText(msg.error)))
           else w.resolve(msg.result)
           return
         }
@@ -591,55 +751,54 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
         if (msg.method === '_wwg/tokens') {
           if (live && !closed && !dead) meter?.update(params)
         } else if (msg.method === 'session/update') {
+          const expected = sessionId || options.resume
+          if (expected && 'sessionId' in params && params.sessionId !== expected) return
+          if (!live && !identifier(params.sessionId)) return
           if (!live) startingUpdates++
-          if (sessionId && typeof params.sessionId === 'string' && params.sessionId !== sessionId) return
-          try {
-            if (isObj(params.update) && params.update.sessionUpdate === 'config_option_update' && Array.isArray(params.update.configOptions)) {
-              readConfig(params.update, model)
+          if (!expected) {
+            // session/new 응답과 같은 청크에서 먼저 온 알림은 세션 ID를 확인한 후에만 적용한다.
+            earlySize += line.length
+            if (early.length >= 1024 || earlySize > 8 * 1024 * 1024) {
+              die(new Error('세션 생성 전에 받은 알림이 너무 많습니다.'))
+              terminate()
+              return
             }
-            if (isObj(params.update) && params.update.sessionUpdate === 'current_mode_update' && typeof params.update.currentModeId === 'string') {
-              permissions.changed(params.update.currentModeId)
-              modeChanged()
-            }
-            if (def.id === 'codex' && isObj(params.update) && params.update.sessionUpdate === 'agent_message_chunk') {
-              const text = textOf(params.update.content)
-              if (text.startsWith('Warning: Model metadata') && metadataWarning.test(text)) {
-                tr.update({ sessionUpdate:'notice', title:text.trim(), severity:'warning' })
-                return
-              }
-            }
-            tr.update(params.update)
-            if (live && !closed && !dead && isObj(params.update)) {
-              const u = params.update
-              if (u.sessionUpdate === 'agent_message_chunk') textMeter?.answer(textOf(u.content))
-              else if (u.sessionUpdate === 'agent_thought_chunk') {
-                onSignal?.('reasoning')
-                textMeter?.pause('reasoning')
-              } else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
-                const phase = u.status === 'completed' || u.status === 'failed' ? 'waiting' : 'tool'
-                onSignal?.(phase)
-                textMeter?.pause(phase)
-              } else if (u.sessionUpdate === 'usage_update') onSignal?.()
-            }
-          } catch (err) {
-            console.error('WWG: ACP 알림 처리 실패', err)
+            early.push(params)
+          } else {
+            try { updateSession(params) }
+            catch { die(new Error('CLI의 모델 목록 응답을 확인할 수 없습니다.')); terminate() }
           }
         } else if (msg.id !== undefined && msg.method === 'session/request_permission') {
-          textMeter?.pause('tool')
           const id = msg.id
-          void decide(params).then(
-            (outcome) => write({ id, result: { outcome } }),
-            () => write({ id, result: { outcome: { outcome: 'cancelled' } } }),
-          )
+          const cancelled = { outcome:'cancelled' }
+          if (activePrompt === undefined || (typeof id !== 'string' && (typeof id !== 'number' || !Number.isSafeInteger(id)))) {
+            write({ id, result:{ outcome:cancelled } })
+            return
+          }
+          // 동일한 미결 요청은 한 번만 묻고 한 번만 답한다. 내용까지 바뀐 ID는 어느 쪽도 승인하지 않는다.
+          const pending = approvals.get(id)
+          if (pending) {
+            if (!isDeepStrictEqual(pending.params, params)) pending.cancel.abort()
+            return
+          }
+          const cancel = new AbortController()
+          approvals.set(id, { params, cancel })
+          const signal = AbortSignal.any([aborter.signal, cancel.signal])
+          const respond = (outcome:Json) => {
+            if (approvals.get(id)?.cancel !== cancel) return
+            approvals.delete(id)
+            write({ id, result:{ outcome:signal.aborted ? cancelled : outcome } })
+          }
+          void decide(params, signal).then(respond, () => respond(cancelled))
         } else if (msg.id !== undefined) {
           // 파일·터미널 대행은 맡지 않는다고 알렸다. 그래도 오면 없는 메서드라고 답한다
           write({ id: msg.id, error: { code: -32601, message: 'Method not found' } })
         }
       })
 
-      const readConfig = (result: unknown, fallback: ModelOption | null = null) => {
-        model = modelOption(result) ?? fallback
-        effort = effortOption(result)
+      const readConfig = (result: unknown, fallback: ModelOption | null = null, fallbackEffort: ModelOption | null = null) => {
+        model = modelOption(result, probe) ?? fallback
+        effort = effortOption(result) ?? fallbackEffort
         permissions.read(result)
         modeChanged()
         // shortcut: ACP는 모델별 첫 현재 값을 기본으로 본다, 기본값을 따로 알려 주면 그 값을 쓴다.
@@ -660,21 +819,35 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
           modeChanged()
         }
       }
+      // session/set_config_option은 새 설정 목록을 돌려준다. 요청한 값을 복사해 성공을 추정하지 않는다.
+      const confirmConfig = (result:unknown, category:'model' | 'thought_level', id:string, value:string) => {
+        const selected = selectOption(result, category, true)
+        if (!isObj(result) || ('sessionId' in result && result.sessionId !== sessionId) ||
+            selected?.id !== id || selected.current !== value || !selected.choices.some(c => c.value === value)) {
+          throw new Error(category === 'model' ? 'CLI가 선택한 모델을 적용하지 않았습니다. 모델을 다시 선택하세요.'
+            : 'CLI가 선택한 추론 강도를 적용하지 않았습니다.')
+        }
+      }
       const setEffort = async (level: string | null) => {
         const value = level ?? defaultEfforts.get(model?.current ?? null)
         if (!effort || !value || !effort.choices.some((c) => c.value === value)) throw new Error('잘못된 요청')
-        const result = await request('session/set_config_option', { sessionId, configId: effort.id, value })
-        effort = effortOption(result) ?? { ...effort, current: value }
+        const configId = effort.id
+        const result = await request('session/set_config_option', { sessionId, configId, value })
+        confirmConfig(result, 'thought_level', configId, value)
+        effort = effortOption(result)
       }
       const setModel = async (value?: string) => {
         if (!model || !value) throw new Error(`${def.name}의 모델은 그 에이전트의 설정에서 바꿉니다`)
         const before = tr.currentContext()
         const changing = model.current !== value
-        const result = model.legacy
+        const previous = model
+        const result = previous.legacy
           ? await request('session/set_model', { sessionId, modelId:value })
-          : await request('session/set_config_option', { sessionId, configId: model.id, value })
+          : await request('session/set_config_option', { sessionId, configId: previous.id, value })
+        if (!previous.legacy) confirmConfig(result, 'model', previous.id, value)
+        else if (result !== null && (!isObj(result) || ('sessionId' in result && result.sessionId !== sessionId))) malformedModels()
         if (changing && before === tr.currentContext()) tr.clearContext()
-        readConfig(result, { ...model, current: value })
+        readConfig(result, { ...previous, current: value })
         if (model.current !== value) throw new Error('CLI가 선택한 모델을 적용하지 않았습니다. 모델을 다시 선택하세요.')
       }
       const run = async () => {
@@ -688,7 +861,9 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
           clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, session: { notices: {} } },
           clientInfo: { name: 'wwg', title: 'WWG', version: WWG_VERSION },
         })
-        const caps = isObj(init) && isObj(init.agentCapabilities) ? init.agentCapabilities : {}
+        if (!isObj(init) || (init.protocolVersion === undefined ? !isObj(init.agentCapabilities) : init.protocolVersion !== 1) ||
+            (init.agentCapabilities !== undefined && !isObj(init.agentCapabilities))) throw new Error('CLI의 ACP 초기화 응답을 확인할 수 없습니다.')
+        const caps = isObj(init.agentCapabilities) ? init.agentCapabilities : {}
         if (teamBridge && isObj(caps.mcpCapabilities) && caps.mcpCapabilities.http === true &&
             !child && !ephemeral && !reviewOnly && !closed && !dead) {
           try {
@@ -707,6 +882,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
             // 로그인·권한 거부나 일부 재생까지 마친 연결은 재시도하지 않는다. 질문은 아직 전송 전이다.
             const message = err instanceof Error ? err.message : ''
             if (!teamServer || closed || dead || before !== startingUpdates ||
+                ['auth','access','network','timeout','quota'].includes(cliCause(message)) ||
                 !/mcp/i.test(message) || !/unsupported|not supported|unknown field|unrecognized|not implemented/i.test(message) ||
                 /authentication|permission|denied|forbidden|policy/i.test(message)) throw err
             teamServer.close()
@@ -721,14 +897,22 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
           if (caps.loadSession !== true && !canResume) throw new Error(`${def.name}는 지난 세션 이어 하기를 지원하지 않습니다.`)
           resumedWithoutHistory = caps.loadSession !== true
           const method = resumedWithoutHistory ? 'session/resume' : 'session/load'
-          readConfig(await openSession(method,options.resume))
+          const restored = await openSession(method,options.resume)
+          // 일부 CLI는 복원 성공 시 null을 보낸다. ID를 명시했다면 요청한 대화여야 한다.
+          if (restored !== null && (!isObj(restored) || ('sessionId' in restored && restored.sessionId !== options.resume))) {
+            throw new Error('CLI의 세션 복원 응답을 확인할 수 없습니다.')
+          }
+          // session/load 중 먼저 재생된 설정은 결과가 비어 있어도 유효하다.
+          readConfig(restored, model, isObj(restored) && restored.configOptions != null ? null : effort)
           sessionId = options.resume
           tr.flush()
         } else {
           const created = await openSession('session/new')
-          if (!isObj(created) || typeof created.sessionId !== 'string') throw new Error(`${def.name}가 세션을 만들지 못했습니다.`)
+          if (!isObj(created) || !identifier(created.sessionId)) throw new Error(`${def.name}가 세션을 만들지 못했습니다.`)
           sessionId = created.sessionId
           readConfig(created)
+          for (const event of early) if (event.sessionId === sessionId) updateSession(event)
+          early.length = 0
         }
         if (options.model && options.model !== model?.current) await setModel(options.model)
         if (acpEffort && effort?.choices.some((c) => c.value === acpEffort)) await setEffort(acpEffort)
@@ -764,8 +948,8 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
             try {
               index.touch({ ...(delegated || child ? { subagent: true } : {}), ...(codex && { codexLocal: true }),
                 agent: def.id, sessionId, dir: cwd, title: withoutLibrary(text).trim().slice(0, 60) || (pictures.length ? '이미지' : ''), lastModified: Date.now() })
-            } catch (err) {
-              console.error('WWG: 세션 목록 저장 실패', err) // 목록에 안 보일 뿐 대화는 계속한다
+            } catch {
+              console.error('WWG: 세션 목록 저장 실패') // 목록에 안 보일 뿐 대화는 계속한다
             }
           }
           out.push(state('running'))
@@ -805,7 +989,7 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
             } finally {
               meter?.finish()
               meter = undefined
-              textMeter?.finish(isObj(response) && response.stopReason !== 'cancelled' ? promptTokens(response.usage) : null)
+              textMeter?.finish(isObj(response) && response.stopReason !== 'cancelled' ? tr.reportedUsage(response) : null)
               textMeter = undefined
             }
             lastTurn = Date.now()
@@ -822,7 +1006,11 @@ export function acpSdk(def: AgentDef, index: SessionIndex, gate: Gate | undefine
       void run()
         .catch((err) => {
           // 프로세스가 죽어서 난 오류면 die가 이미 알렸다
-          if (!dead) fail(new Error(hideLink(`${err instanceof Error ? err.message : String(err)}\n터미널에서 \`${def.login ?? def.command}\`를 실행해 로그인과 설정을 확인하세요.`)))
+          if (dead) return
+          const message = hideLink(err instanceof Error ? err.message : String(err))
+          const hint = cliCause(message) === 'auth' && options.persistSession !== false
+            ? `\n터미널에서 \`${def.login ?? def.command}\`를 실행해 로그인과 설정을 확인하세요.` : ''
+          fail(new Error(message + hint))
         })
         .finally(() => {
           finished = true

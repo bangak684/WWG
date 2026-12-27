@@ -6,6 +6,7 @@ import { WWG_VERSION } from '../../shared/version'
 import { elapsed, errorText } from './chatLogic'
 import { Copy } from './Copy'
 import { Glyph } from './Mark'
+import { viewActivity } from './sessionActivity'
 import { rateLabel } from './TurnMeter'
 import { useBackdropClose } from './useBackdropClose'
 
@@ -23,23 +24,29 @@ function duration(ms: number) {
   return elapsed(ms)
 }
 
-export function sessionStatus(view: SessionView, now: number) {
+export function sessionStatus(view: SessionView, now: number, displayState?: SessionView['state']) {
   const h = view.health
   const link = h?.connection ?? 'standby'
-  const active = view.state === 'running'
-  const waiting = view.state === 'requires_action' || !!view.pending.length
-  const busy = active || waiting || !!view.changingMode || !!view.teamId || view.tasks.some(x => x.status === 'running')
-  const quiet = !!(h && active && !waiting && link === 'connected' && now - h.lastSignalAt >= QUIET_AFTER_MS)
+  const background = view.tasks.some(x => x.status === 'running')
+  const group = displayState ?? viewActivity(view)
+  const ownRequest = view.state === 'requires_action' || !!view.pending.length
+  const waiting = ownRequest || group === 'requires_action'
+  const active = view.state === 'running' || group === 'running'
+  const delegated = !ownRequest && (waiting || (active && view.state !== 'running'))
+  const busy = active || waiting || !!view.changingMode || !!view.teamId || background
+  // 하위 작업이 진행 중일 때 상위 CLI의 마지막 신호로 응답 지연을 판정하지 않는다.
+  const quiet = !!(h && view.state === 'running' && !waiting && link === 'connected' && now - h.lastSignalAt >= QUIET_AFTER_MS)
   const canReconnect = !busy && !['connecting', 'recovering', 'stopping'].includes(link) &&
     !(view.agent !== CLAUDE && view.sessionId && h?.canResume === false) && !(view.agent === CLAUDE && link === 'standby' && !h?.cause)
   const label = link === 'stopping' ? linkNames.stopping
+    : delegated ? waiting ? '하위 응답 대기' : background ? '백그라운드 작업 중' : '하위 작업 중'
     : waiting ? '응답 대기' : quiet ? '새 신호 없음'
     : link === 'lost' || link === 'recovering' || link === 'connecting' ? linkNames[link]
     : view.compacting ? '압축 중' : view.state === 'error' ? '오류'
     : active ? phaseNames[h?.phase ?? 'waiting'] : linkNames[link]
-  const tone = waiting || quiet || link === 'recovering' ? 'requires_action'
+  const tone = delegated ? group : waiting || quiet || link === 'recovering' ? 'requires_action'
     : link === 'lost' ? 'error' : view.state
-  return { label, tone, link: linkNames[link], active, waiting, quiet, canReconnect }
+  return { label, tone, link: linkNames[link], active, waiting, delegated, quiet, canReconnect }
 }
 
 export function healthRows(view: SessionView, now: number) {
@@ -70,10 +77,10 @@ function loadSummary(load: ProcessLoad) {
   return ['CPU ' + load.cpu + '%', load.rssMiB.toLocaleString('ko-KR') + ' MiB', '프로세스 ' + load.processes + '개'].join(' · ')
 }
 
-export function healthReport(view: SessionView, now: number, sample?: ProcessSample | null) {
+export function healthReport(view: SessionView, now: number, sample?: ProcessSample | null, displayState?: SessionView['state']) {
   // 사용자 지정 CLI 이름과 모델 식별자에도 주소나 비밀값이 들어갈 수 있다.
   const agent = ['claude', 'codex', 'deepseek', 'opencode', 'gemini', 'agy'].includes(view.agent) ? view.agent : '기타 CLI'
-  const status = sessionStatus(view, now)
+  const status = sessionStatus(view, now, displayState)
   const issue = view.health?.cause
   return ['WWG ' + WWG_VERSION + ' · ' + agent, '연결 · ' + status.link, '상태 · ' + status.label,
     ...healthRows(view, now).map(([key, value]) => key + ' · ' + value),
@@ -83,7 +90,7 @@ export function healthReport(view: SessionView, now: number, sample?: ProcessSam
   ].join('\n')
 }
 
-type Props = { view: SessionView; cli: string; onDiagnostics?: () => void }
+type Props = { view: SessionView; displayState?: SessionView['state']; cli: string; onDiagnostics?: () => void }
 
 function ResourceRows({ sample }: { sample: ProcessSample | null | undefined }) {
   if (!sample) return <p className="health-muted">{sample === undefined ? '자원 사용량을 읽는 중…' : '이 Mac에서 프로세스 사용량을 확인할 수 없습니다.'}</p>
@@ -96,14 +103,14 @@ function ResourceRows({ sample }: { sample: ProcessSample | null | undefined }) 
   </>
 }
 
-function HealthDialog({ view, cli, now, onClose, onDiagnostics }: Props & { now: number; onClose: () => void }) {
+function HealthDialog({ view, displayState, cli, now, onClose, onDiagnostics }: Props & { now: number; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [sample, setSample] = useState<ProcessSample | null>()
   const [working, setWorking] = useState(false)
   const [message, setMessage] = useState('')
   const [failure, setFailure] = useState('')
   const backdrop = useBackdropClose()
-  const status = sessionStatus(view, now)
+  const status = sessionStatus(view, now, displayState)
   const h = view.health
   const issue = h?.cause && causes[h.cause]
   const close = () => dialog.current?.close()
@@ -133,6 +140,8 @@ function HealthDialog({ view, cli, now, onClose, onDiagnostics }: Props & { now:
     finally { setWorking(false) }
   }
   const note = status.quiet ? '1분 이상 새 신호가 없습니다. 긴 추론이나 도구 실행 중일 수 있습니다. 대화를 확인하고 필요할 때만 중단하세요.'
+    : status.delegated && status.waiting ? '하위 에이전트의 요청이 있습니다. 요약 또는 작업함에서 응답하세요.'
+    : status.delegated ? '진행 중인 작업을 요약에서 확인하세요. 아래 응답 기록은 상위 대화 기준입니다.'
     : status.waiting ? '확인이 필요한 요청이 있습니다. 대화로 돌아가 응답하세요.'
     : h?.connection === 'stopping' ? '중단을 요청했습니다. 8초 안에 응답이 없으면 이 CLI의 연결을 닫습니다.'
     : h?.connection === 'recovering' ? '같은 대화에 다시 연결하고 있습니다. 복원되면 전송 대기 중인 글만 이어 보냅니다.'
@@ -162,7 +171,7 @@ function HealthDialog({ view, cli, now, onClose, onDiagnostics }: Props & { now:
     {(failure || message) && <p className={failure ? 'notice' : 'health-hint'} role={failure ? 'alert' : 'status'}>{failure || message}</p>}
     <footer>
       <div className="health-actions">
-        <Copy label="진단 복사" text={() => healthReport(view, now, sample)} />
+        <Copy label="진단 복사" text={() => healthReport(view, now, sample, displayState)} />
         {onDiagnostics && <button className="quiet" onClick={() => { close(); onDiagnostics() }}>오류 기록</button>}
         <span className="spacer" />
         {(status.waiting || status.active) ? <button className="button button-primary" onClick={close}>대화로 돌아가기</button> :
@@ -186,14 +195,15 @@ export function ConnectionStatus(props: Props) {
     return () => clearInterval(timer)
   }, [ticking])
   const now = Date.now()
-  const status = sessionStatus(view, now)
+  const status = sessionStatus(view, now, props.displayState)
+  const { label, tone, delegated } = status
   return <>
-    <button type="button" className={'chat-state chat-state-' + status.tone + ' health-trigger'}
-      title={status.quiet ? '1분 이상 새 신호 없음 · 세션 진단 열기' : '세션 진단 열기 · 연결, 응답 속도, 프로세스 사용량'}
-      aria-label={'세션 진단 · ' + status.label} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
-      <span className={'dot dot-' + status.tone} />
-      {status.label}
-      {status.active && view.turnStartedAt != null && <span className="chat-elapsed">{elapsed(now - view.turnStartedAt)}</span>}
+    <button type="button" className={'chat-state chat-state-' + tone + ' health-trigger'}
+      title={!delegated && status.quiet ? '1분 이상 새 신호 없음 · 세션 진단 열기' : '세션 진단 열기 · 연결, 응답 속도, 프로세스 사용량'}
+      aria-label={'세션 진단 · ' + label} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
+      <span className={'dot dot-' + tone} />
+      {label}
+      {!delegated && status.active && view.turnStartedAt != null && <span className="chat-elapsed">{elapsed(now - view.turnStartedAt)}</span>}
       <Glyph name="activity" size={14} />
     </button>
     {open && <HealthDialog {...props} now={now} onClose={() => setOpen(false)} />}

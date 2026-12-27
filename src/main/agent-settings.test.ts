@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, expect, test, vi } from 'vitest'
 import { AGENT_PRESETS, createAgentStore, createSessionIndex, loadAgents } from './agents'
 import type { SessionView } from '../shared/types'
+import type { CliActivity } from '../shared/cli'
 import { registerIpc } from './ipc'
 import { registerLaterIpc } from './ipc-later'
 import { SessionManager, type Sdk } from './sessions'
@@ -181,6 +182,95 @@ test('IPC에서 두 로컬 ACP 하네스를 확인해도 활성화 상태와 대
   expect(await call('cliActivity')).toEqual(report)
   expect(await call('agents')).toEqual([])
   expect(await call('sessions', dir)).toEqual([])
+})
+
+test('초기화와 JSON-RPC 응답이 손상되면 뒤의 정상 모델 목록으로 연결 성공을 만들지 않는다', async () => {
+  const result = { protocolVersion:1, agentCapabilities:{} }
+  const broken = [
+    {}, { result:null }, { result:'bad' }, { result:[] }, { result:{} },
+    { result:{ ...result, protocolVersion:2 } }, { result:{ ...result, agentCapabilities:[] } },
+    { result, jsonrpc:'1.0' }, { result, error:'private-marker' }, { result, error:{ code:-32000, message:'secret' } },
+  ]
+  const defs = [...broken, { result }].map((reply, i) => ({
+    ...fake, id:'rpc-' + i, args:[...fake.args, '', 'init-reply', JSON.stringify(reply)],
+  }))
+  const { call } = setup(defs)
+  const report = await call('manageCli', 'checkSelected', defs.map(def => def.id)) as CliActivity
+  expect(report.results.map(r => r.state)).toEqual([...broken.map(() => 'failed'), 'connected'])
+  expect(JSON.stringify(report)).not.toMatch(/private-marker|secret/)
+})
+
+test('모델 연결 확인은 로그인 안내보다 ACP가 함께 보낸 HTTP 상태를 우선한다', async () => {
+  const cases = [
+    { error:{ code:503, message:'Not logged in (secret-test)' }, state:'failed', reason:'서비스' },
+    { error:{ code:-32603, data:{ status:429 }, message:'Please log in (secret-test)' }, state:'failed', reason:'한도' },
+    { error:{ code:-32603, data:{ statusCode:401 }, message:'remote response secret-test' }, state:'login', reason:'로그인' },
+    { error:{ code:401, message:'missing access (secret-test)' }, state:'login', reason:'로그인' },
+  ]
+  const defs = cases.map(({ error }, i) => ({ ...fake, id:'status-' + i, args:[...fake.args,'','init-reply',JSON.stringify({error})] }))
+  const { call } = setup(defs)
+  const report = await call('manageCli','checkSelected',defs.map(d => d.id)) as CliActivity
+  expect(report.results).toMatchObject(cases.map(c => ({ state:c.state, message:expect.stringContaining(c.reason) })))
+  expect(JSON.stringify(report)).not.toContain('secret-test')
+})
+
+test('세션 생성 응답보다 먼저 온 모델 선택지도 해당 세션의 것만 검증한다', async () => {
+  const defs = ['good', 'broken', 'absent', 'null'].map(kind => ({ ...fake, id:'early-' + kind, args:[...fake.args, '', 'early-updates', kind] }))
+  const { call } = setup(defs)
+  const report = await call('manageCli', 'checkSelected', defs.map(def => def.id)) as CliActivity
+  expect(report.results).toMatchObject([{ state:'connected', modelCount:2 }, { state:'failed' }, { state:'failed' }, { state:'failed' }])
+  expect(JSON.stringify(report)).not.toContain('unrelated-secret')
+})
+
+test('실제 ACP 연결에서 모델 미지원과 손상된 단일·그룹·기존 모델 응답을 구별한다', async () => {
+  const modern = (options: unknown) => ({ configOptions: [{ id:'model', category:'model', type:'select', options }] })
+  const valid = { value:'a', name:'A' }
+  const broken = [
+    { sessionId:'  ' }, { sessionId:'s\u001b[31m' }, { configOptions: {} }, { configOptions:[null] }, { configOptions:[{}] },
+    { configOptions: [{ id:'model', category:false, type:'select', options:[valid] }] },
+    { configOptions: [{ id:'model', name:{}, type:'select', options:[valid] }] },
+    { configOptions: [...modern([valid]).configOptions, { id:'second', category:'model', type:'select', options:[null] }] },
+    modern([{ value:'test\tprivate-marker' }]), modern([{ value:'v', description:[] }]),
+    modern([{ group:false, options:[valid] }]), modern([{ group:'g', name:3, options:[valid] }]),
+    modern([{ group:'g', value:'bad', options:[valid] }]),
+    { configOptions: [{ category:'model', type:'select', options:[valid] }] },
+    modern(null), modern([{ name:'값 없음' }]), modern([valid, null]),
+    modern([valid,{ ...valid, name:'같은 값' }]), modern([{ group:'a',options:[valid] },{ group:'b',options:[valid] }]),
+    { models:{ availableModels:[{ modelId:'a',name:'A' },{ modelId:'a',name:'B' }] } },
+    { ...modern([valid]), models:{ availableModels:[{modelId:'a'},{modelId:'a'}] } },
+    modern([{ value:'v', name:'name\u202emarker' }]), modern([{ value:'\u200b' }]),
+    modern([{ value:'v', name:{ secret:'private-marker' } }]), modern([{ value:'\n' }]),
+    modern([{ group:'opencode-go', options:[valid, { value:1 }] }]),
+    modern([{ group:'g', options:'잘못된 목록' }]),
+    { models: { availableModels:'오류' } }, { models:{ availableModels:[{ modelId:'ok' }, {}] } },
+    { models: { availableModels:[{ modelId:'a', name:false }] } },
+    { ...modern([valid]), models:{ availableModels:[null] } },
+  ]
+  const good = [{}, { configOptions: [] }, modern([]), { models:{ availableModels:[] } },
+    modern([{ group:'g', options:[valid] }]), { models: { availableModels:[{ modelId:'a' }] } },
+    { configOptions:[{ id:'unrelated', type:'toggle', category:'custom' }] },
+    { configOptions:[{ id:'model', type:'select', options:[{ ...valid, description:null }] }] }]
+  const defs = [...broken, ...good].map((body, i) => ({
+    ...fake, id:'check-' + i, args:[...fake.args, '', 'model-reply', JSON.stringify(body)],
+  }))
+  const { call, dir } = setup(defs)
+  const report = await call('manageCli', 'checkSelected', defs.map(def => def.id)) as CliActivity
+  expect(report.results.map(r => r.state)).toEqual([
+    ...broken.map(() => 'failed'), ...good.map(() => 'connected'),
+  ])
+  expect(report.results.slice(broken.length).map(r => r.modelCount)).toEqual([0,0,0,0,1,1,0,1])
+  expect(JSON.stringify(report)).not.toContain('private-marker')
+  expect(await call('sessions', dir)).toEqual([])
+})
+
+test('연결 확인 중 과도한 표준 출력은 모델이 있어도 실패하고 다른 CLI 확인은 이어 간다', async () => {
+  const defs = [
+    { ...fake, id:'too-large', args:[...fake.args, '', 'oversized-model'] },
+    { ...fake, id:'other' },
+  ]
+  const { call } = setup(defs)
+  const report = await call('manageCli','checkSelected',defs.map(def => def.id)) as CliActivity
+  expect(report.results).toMatchObject([{ state:'failed' }, { state:'connected', modelCount:2 }])
 })
 
 test('끄면 새 세션·예약·하위 도구에서 빠지고 지난 세션 이어 하기와 연결 확인은 된다', async () => {

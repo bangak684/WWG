@@ -93,6 +93,11 @@ test('승인은 이번 한 번만 고르고, 없으면 항상 허용으로 넓�
   expect(pickOption(options, false)).toBe('no')
   expect(pickOption([{ optionId: 'always', kind: 'allow_always' }], true)).toBeUndefined()
   expect(pickOption('틀린 모양', true)).toBeUndefined()
+  for (const optionId of [null, 1, { key:'ok' }, '', '  ', 'id\n']) {
+    expect(pickOption([{ optionId, kind:'allow_once' }], true)).toBeUndefined()
+  }
+  expect(pickOption([...options, { optionId:'once', kind:'allow_always' }], true)).toBeUndefined()
+  expect(pickOption([...options, { optionId:'no', kind:'allow_once' }], false)).toBeUndefined()
 })
 
 test('라이브러리 요약은 첫 글 앞에 붙고, 지난 기록을 다시 받을 때는 떼고 보여 준다', () => {
@@ -329,6 +334,34 @@ test('최종 수치가 빠지면 마지막 요청 보고만 사용하고 컨텍�
   tr.update({sessionUpdate:'usage_update',used:6000,size:9000})
   tr.result({ stopReason:'end_turn' },'a')
   for (const msg of out) expect(msg).toMatchObject({modelUsage:{a:{inputTokens:4,outputTokens:8}}})
+})
+
+test.each([{ inputTokens:0, outputTokens:0 }, { totalTokens:0 }])('같은 요청의 빈 보고가 앞선 토큰 수치를 지우거나 다음 요청에 넘어가지 않는다 · %j', counts => {
+  const out: SDKMessage[] = [], readings:unknown[] = []
+  const tr = createTranslator(msg => out.push(msg), () => true, undefined, (usage, interim) => readings.push([usage, !!interim]))
+  tr.update({ sessionUpdate:'usage_update', turnUsage:{ inputTokens:4, cachedReadTokens:3, outputTokens:8 } })
+  tr.update({ sessionUpdate:'usage_update', turnUsage:counts, used:100, size:200, cost:{ currency:'USD', amount:0 } })
+  tr.result({ stopReason:'end_turn', usage:counts },'a')
+  expect(readings).toEqual([[{ inputTokens:7, cachedTokens:3, outputTokens:8, totalTokens:15 }, true]])
+  expect(tr.currentContext()?.totalTokens).toBe(100)
+  expect(out[0]).toMatchObject({ total_cost_usd:0, modelUsage:{ a:{ inputTokens:4, cacheReadInputTokens:3, outputTokens:8 } } })
+  tr.result({ stopReason:'end_turn', usage:{ inputTokens:0, outputTokens:0 } },'a')
+  expect(readings.at(-1)).toEqual([{ inputTokens:0, outputTokens:0, totalTokens:0 }, false])
+  expect(out[1]).toMatchObject({ modelUsage:{ a:{ inputTokens:4, cacheReadInputTokens:3, outputTokens:8 } } })
+})
+
+test('최종 토큰 합계만 받으면 같은 요청의 총량이 맞을 때에만 입력과 출력 세부값을 유지한다', () => {
+  const out: SDKMessage[] = [], readings:unknown[] = []
+  const tr = createTranslator(msg => out.push(msg), () => true, undefined, (usage, interim) => readings.push([usage, !!interim]))
+  const usage = { inputTokens:4, cachedReadTokens:3, outputTokens:8, thoughtTokens:5 }
+  tr.update({ sessionUpdate:'usage_update', turnUsage:usage })
+  tr.result({ stopReason:'end_turn', usage:{ totalTokens:15 } }, 'a')
+  expect(out[0]).toMatchObject({ modelUsage:{ a:{ inputTokens:4, cacheReadInputTokens:3, outputTokens:8 } } })
+  expect(readings.at(-1)).toEqual([{ inputTokens:7, cachedTokens:3, outputTokens:8, totalTokens:15, thoughtTokens:5 }, false])
+  tr.update({ sessionUpdate:'usage_update', turnUsage:usage })
+  tr.result({ stopReason:'end_turn', usage:{ totalTokens:20 } }, 'a')
+  expect(readings.at(-1)).toEqual([{ inputTokens:null, outputTokens:null, totalTokens:20 }, false])
+  expect(out[1]).toMatchObject({ modelUsage:{ a:{ inputTokens:4, outputTokens:8 } } })
 })
 
 test('모델 옵션에서 category를 생략한 경우와 이전 모델 목록이 함께 온 경우를 구별한다',()=>{

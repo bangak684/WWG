@@ -8,6 +8,7 @@ import { AGENT_PRESETS, createSessionIndex, type AgentDef } from './agents'
 import type { Reviewer } from './approval'
 import type { AskResult } from './permissions'
 import { SessionManager, type Sdk } from './sessions'
+import { createQueue } from './queue'
 import { createLimiter, runSubagent, subagentOptions, subagentTool, type Ask } from './subagent'
 
 const FAKE_AGY = fileURLToPath(new URL('./fixtures/fake-agy.mjs', import.meta.url))
@@ -133,6 +134,135 @@ test('세션 관리: Claude 세션에만 하위 에이전트 도구를 붙이고
   expect(optionsSeen[1].mcpServers).toBeUndefined()
   expect(optionsSeen[1].systemPrompt).not.toHaveProperty('append')
   await manager.closeAll()
+})
+
+test.each(['shutdown','interrupt'])('부모 실행을 끝내면 SDK 신호 없이도 위임 중인 CLI와 대기 작업을 취소한다 · %s', async how => {
+  const dir = mkdtempSync(join(tmpdir(), 'wwg-delegate-'))
+  dirs.push(dir)
+  const messages = createQueue<unknown>()
+  const sdk = { query:() => ({
+    ...messages.iterable, interrupt:vi.fn(), close:messages.end, getContextUsage:async () => ({}),
+  }) }
+  const finish = vi.fn(), beginDelegate = vi.fn(() => finish)
+  const def = { id:'fake', name:'테스트', command:process.execPath,
+    args:[fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url)), '', 'lifecycle'] }
+  let tool!: ReturnType<typeof subagentTool>
+  const manager = new SessionManager({
+    sdk:sdk as unknown as Sdk, env:{}, emit:vi.fn(),
+    readGit:async () => ({ isRepo:false, branch:null, changes:[] }),
+    subagents:ctx => {
+      tool = subagentTool({ ...ctx, def, cwd:dir, env:{}, index:createSessionIndex(join(dir,'index.json')),
+        beginDelegate, review:vi.fn(), limit:createLimiter(1) })
+      return {}
+    },
+  })
+  const view = await manager.open(dir,null)
+  await manager.send(view.key,'위임')
+  const cleanup = new AbortController()
+  const call = (task:string) => tool.handler({ task }, { signal:cleanup.signal })
+  const results = Promise.allSettled([call('생각 중'),call('대기')])
+  try {
+    await vi.waitFor(() => expect(view.subagents?.[0]?.state).toBe('running'))
+    if (how === 'interrupt') await manager.interrupt(view.key)
+    else await manager.closeAll()
+    await vi.waitFor(() => expect(finish).toHaveBeenCalledOnce())
+    expect(beginDelegate).toHaveBeenCalledOnce()
+    const canceled = await results
+    expect(canceled[0]).toMatchObject({ status:'fulfilled', value:{ isError:true } })
+    expect(canceled[1]).toMatchObject({ status:'fulfilled', value:{ isError:true } })
+    if (how === 'interrupt') {
+      messages.push({ type:'result', subtype:'success', is_error:false })
+      messages.push({ type:'system', subtype:'session_state_changed', state:'idle' })
+      await vi.waitFor(() => expect(view.state).toBe('idle'))
+      await manager.send(view.key,'재개')
+      expect(JSON.stringify(await call('새 작업'))).toContain('새 작업')
+      expect(beginDelegate).toHaveBeenCalledTimes(2)
+    } else {
+      expect(await call('늦은 호출')).toMatchObject({ isError:true })
+      expect(beginDelegate).toHaveBeenCalledOnce()
+    }
+  } finally {
+    cleanup.abort()
+    await results
+    await manager.closeAll()
+  }
+})
+
+test('위임 초기화나 결과가 중복되어도 한 번만 요청하고 첫 결과에서 닫는다', async () => {
+  const onSession = vi.fn(), close = vi.fn()
+  let sent!: AsyncIterable<{ message:{ content:string } }>
+  const sdk = { query: ({ prompt }: { prompt: typeof sent }) => {
+    sent = prompt
+    return { close, async *[Symbol.asyncIterator]() {
+      for (let i=0; i<2; i++) yield { type:'system', subtype:'init', session_id:'one' }
+      yield { type:'assistant', message:{ content:[{ type:'text',text:'처리함' }] } }
+      yield { type:'result', subtype:'success', is_error:false }
+      yield { type:'result', subtype:'error_during_execution', is_error:true, errors:['늦은 오류'] }
+    } }
+  } }
+  const result = await runSubagent({ sdk:sdk as unknown as Sdk, task:'위임 작업', cwd:'/', env:{}, ask:vi.fn(), name:'하위', onSession })
+  expect(onSession).toHaveBeenCalledOnce()
+  const messages = []
+  for await (const message of sent) messages.push(message.message.content)
+  expect(messages).toEqual(['위임 작업'])
+  expect(result).toMatchObject({ error:null, text:'처리함' })
+  expect(close).toHaveBeenCalledOnce()
+})
+
+test('위임 전과 다른 세션의 결과는 버리고 현재 위임의 정상 답만 돌려준다', async () => {
+  const sdk = { query: () => ({ close:vi.fn(), async *[Symbol.asyncIterator]() {
+    yield { type:'assistant', message:{ content:[{ type:'text', text:'이전 대화' }] } }
+    yield { type:'result', subtype:'success', result:'위임 전 결과' }
+    yield { type:'system', subtype:'init', session_id:'child' }
+    yield { type:'assistant', session_id:'other', message:{ content:[{ type:'text', text:'다른 대화' }] } }
+    yield { type:'result', session_id:'other', subtype:'error_during_execution', is_error:true }
+    yield { type:'assistant', session_id:'child', message:{ content:[null,{ type:'text', text:'확인 완료' }] } }
+    yield { type:'result', session_id:'child', subtype:'success', is_error:false, result:'확인 완료' }
+  } }) }
+  const result = await runSubagent({ sdk:sdk as unknown as Sdk, task:'검토', cwd:'/', env:{}, ask:vi.fn(), name:'하위' })
+  expect(result).toMatchObject({ sessionId:'child', text:'확인 완료', error:null })
+})
+
+test('위임이 결과 없이 끊기면 부분 답변을 남기고 오류로 알린다', async () => {
+  const close = vi.fn()
+  const sdk = { query: () => ({ close, async *[Symbol.asyncIterator]() {
+    yield { type:'system', subtype:'init', session_id:'partial' }
+    yield { type:'assistant', message:{ content:[{ type:'text', text:'작성 중' }] } }
+  } }) }
+  const result = await runSubagent({ sdk:sdk as unknown as Sdk, task:'검토', cwd:'/', env:{}, ask:vi.fn(), name:'하위' })
+  expect(result.text).toBe('작성 중')
+  expect(result.error).toContain('종료')
+  expect(close).toHaveBeenCalledOnce()
+})
+
+test('모델을 선택하는 중 취소된 위임은 요청을 전송하지 않고, 사전 취소 시 CLI도 띄우지 않는다', async () => {
+  const ctl = new AbortController(), close = vi.fn()
+  let sent!: AsyncIterable<unknown>
+  const query = vi.fn(({ prompt }: { prompt:typeof sent }) => {
+    sent = prompt
+    return { close, setModel:async () => ctl.abort(), async *[Symbol.asyncIterator]() {
+      yield { type:'system', subtype:'init', session_id:'test' }
+      yield { type:'result' }
+    } }
+  })
+  const options = { sdk:{ query } as unknown as Sdk, task:'검토', cwd:'/', env:{}, ask:vi.fn(), name:'하위', model:'m', signal:ctl.signal }
+  expect((await runSubagent(options)).error).toContain('취소')
+  expect(close).toHaveBeenCalledOnce()
+  expect((await sent[Symbol.asyncIterator]().next()).done).toBe(true)
+  expect((await runSubagent(options)).error).toContain('취소')
+  expect(query).toHaveBeenCalledOnce()
+})
+
+test('위임의 오류와 모델 변경 경고에서는 인증값을 지운다', async () => {
+  const sdk = { query: () => ({ close:vi.fn(), setModel:async () => { throw new Error('Bearer private-value-1') },
+    async *[Symbol.asyncIterator]() {
+      yield { type:'system', subtype:'init', session_id:'error' }
+      yield { type:'result', subtype:'success', is_error:true, result:'토큰 만료 API_KEY=private-value-2' }
+    } }) }
+  const result = await runSubagent({ sdk:sdk as unknown as Sdk, task:'검토', cwd:'/', env:{}, ask:vi.fn(), name:'하위', model:'m' })
+  expect(result.error).toContain('토큰 만료')
+  expect(result.modelWarning).toContain('기본 모델')
+  expect(JSON.stringify(result)).not.toContain('private-value')
 })
 
 test('하위 에이전트: 답을 받으면 그 세션의 프로세스를 닫는다', async () => {

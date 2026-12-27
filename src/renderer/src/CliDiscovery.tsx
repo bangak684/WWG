@@ -83,7 +83,10 @@ export function CliDiscovery({ rows, candidates, providers, pending, query, onQu
       <Glyph name="search" size={15} />
       <input type="text" autoFocus aria-label={catalog ? '지원 목록 검색' : '설치된 CLI 찾기'} placeholder="이름 또는 명령어로 검색" autoComplete="off" maxLength={80} spellCheck={false}
         value={query} onChange={e => onQuery(e.target.value)} />
-      {query && <button type="button" className="icon-button" aria-label="검색어 지우기" onClick={()=>onQuery('')}><Glyph name="close" size={13}/></button>}
+      {query && <button type="button" className="icon-button" aria-label="검색어 지우기" onClick={e=>{
+        e.currentTarget.parentElement?.querySelector('input')?.focus()
+        onQuery('')
+      }}><Glyph name="close" size={13}/></button>}
     </div>
     {catalog ? <Catalog providers={providers} rows={rows} query={query} pending={pending} onPick={onPick} /> : <>
     <p>실행 경로에서 ACP 호환 후보를 찾습니다. 검색하는 동안 프로그램은 실행하지 않습니다.</p>

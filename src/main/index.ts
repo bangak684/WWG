@@ -16,9 +16,10 @@ import { codexImages } from './codex-images'
 import { Desk } from './desk'
 import { DesktopLink } from './desktop-link'
 import { registerDesk } from './desk-ipc'
-import { createWakeGuard } from './awake'
+import { affectsWakeGuard, createWakeGuard } from './awake'
 import { rendererEvents } from './renderer-events'
 import { areaOf, diagnostics } from './diagnostics'
+import { redactDiagnostic } from './redact'
 import { readDiff } from './diff'
 import { readGit } from './git'
 import { ImageUploads } from './image-uploads'
@@ -187,7 +188,7 @@ async function startApp() {
   }
   const send = (e: WwgEvent) => {
     try { desk?.observe(e) } catch (err) { log.record('app', err) }
-    if (e.type === 'gone' || e.type === 'opened' || (e.type === 'patch' && (e.patch.state || e.patch.tasks))) updateAwake()
+    if (affectsWakeGuard(e)) updateAwake()
     if (e.type === 'ops') {
       for (const op of e.ops) if (op.op === 'add' && op.entry.kind === 'error') log.record('session', op.entry.text)
     }
@@ -221,16 +222,20 @@ async function startApp() {
   const coral = coralBridge(app.getPath('userData'), vault, dshHome)
   await coral.restore()
   let checkingImage = 0
+  let limits: ReturnType<typeof createLimits>
   const agents = createAgentStore(join(app.getPath('userData'), 'agents.json'), shellEnv.PATH ?? '', agentSessions, {
     env: shellEnv,
     launch: coral.launch,
     trash: file => shell.trashItem(file), reveal: file => shell.showItemInFolder(file),
-    externalBusy: id => id === 'codex' && (!!desk?.imageCount || checkingImage > 0),
+    externalBusy: id => !!limits?.busy(id) || (id === 'codex' && (!!desk?.imageCount || checkingImage > 0)),
     deactivate: id => scheduler.pauseAgent(id),
   })
   const query = localClaudeQuery(sdkQuery, agents.claudePath)
   // 각 CLI가 자기 로그인으로 조회한 구독 한도. 설정의 사용량에서 본다
-  const limits = createLimits({ sources: cliSources({ query, env: shellEnv, cwd: app.getPath('userData') }).concat(accounts.sources) })
+  limits = createLimits({
+    sources: cliSources({ query, env: shellEnv, cwd: app.getPath('userData') }).concat(accounts.sources),
+    locked: id => agents.maintenance.holds(id),
+  })
   const storage = personalStorage(app.getPath('userData'), vault, ask)
   const { drafts, turns } = storage
   const expire = setInterval(() => void drafts.expire().catch(e => log.record('app', e)), 3_600_000)
@@ -276,10 +281,10 @@ async function startApp() {
       },
     },
     rules: createRuleStore(join(app.getPath('userData'), 'allow-rules.json')),
-    subagents: ({ dir, ask, env, sessionId, sessionDone, onMeter }) => {
+    subagents: ({ dir, ask, env, sessionId, sessionDone, onMeter, parentSignal }) => {
       const review = createClaudeReviewer(query, { env })
       return subagentOptions(agents.enabled, subagents, {
-        index: agentSessions, beginDelegate: agents.beginDelegate, cwd: dir, env: shellEnv, review, ask, sessionId, sessionDone, onMeter, launch: coral.launch,
+        index: agentSessions, beginDelegate: agents.beginDelegate, cwd: dir, env: shellEnv, review, ask, sessionId, sessionDone, onMeter, parentSignal, launch: coral.launch,
         activity: (id, working) => {
           if (working) activeDelegates.add(id)
           else activeDelegates.delete(id)
@@ -312,12 +317,14 @@ async function startApp() {
     fire: async (s) => {
       if (!agents.choices.some((a) => a.id === s.agent)) throw new Error('사용 CLI가 꺼져 있거나 삭제되었습니다.')
       const view = await manager.open(s.workspace, null, s.agent, { worktree: s.worktree })
+      if (quitting === 'yes') throw new Error('종료 중에는 예약을 실행할 수 없습니다.')
       send({ type: 'opened', view })
       await manager.send(view.key, s.prompt, [], true) // 일이 끝나면 프로세스를 닫는다
       return view.key
     },
     isActive: (key) => manager.isActive(key),
     emit: (schedules) => send({ type: 'schedules', schedules }),
+    reportFailure: message => log.record('session', message),
   })
   scheduler.load()
   scheduler.start()
@@ -336,7 +343,9 @@ async function startApp() {
         return result
       } catch (err) {
         if (err instanceof Error && err.message !== '잘못된 요청') log.record(areaOf(channel), err)
-        throw err
+        // Electron은 거절한 IPC의 오류 문구를 콘솔과 화면 양쪽에 전달한다.
+        const detail = err instanceof Error ? err.message : typeof err === 'string' ? err : '요청을 처리하지 못했습니다.'
+        throw new Error(redactDiagnostic(detail))
       }
     })
   const canUpdate = app.isPackaged && process.platform === 'darwin' && process.arch === 'arm64'
@@ -386,7 +395,10 @@ async function startApp() {
     if (!await ask('키체인으로 이전 키를 열어 Claude Code의 개인 프로필에 평문으로 옮깁니다. 저장을 확인한 뒤 WWG의 이전 키를 지웁니다.', '키 옮기기')) return providers.state()
     return providers.migrateKey(id)
   })
-  handle('wwg:quotaEnabled', (id, enabled) => accounts.set(id,enabled))
+  handle('wwg:quotaEnabled', (id, enabled) => {
+    accounts.set(id, enabled)
+    limits.invalidate()
+  })
   handle('wwg:coralState', () => coral.state())
   let connecting = false
   handle('wwg:coralConnect', async input => {
@@ -398,7 +410,8 @@ async function startApp() {
         if (!await ask(move ? '이전 키를 키체인으로 열고 구독을 확인한 뒤 DeepSeek Harness에 평문으로 옮깁니다. 저장 후 WWG의 이전 키를 지웁니다.' : 'WWG에 암호화해 보관했던 이전 구독 키가 삭제됩니다.', move ? '키 옮기기' : '계속')) return coral.state()
       }
       const result = await coral.connect(input, () => ask('DeepSeek Harness에 저장된 CoralBricks 구독 키를 새 키로 교체합니다. 다른 계정 키는 그대로 둡니다.', '키 교체'))
-      for (const id of ['opencode','deepseek']) manager.invalidateModels(id)
+      for (const id of ['opencode','deepseek']) agents.maintenance.invalidate(id, manager)
+      limits.invalidate()
       return result
     } finally { connecting = false }
   })
@@ -476,6 +489,7 @@ async function startApp() {
       quitting = 'yes'
       scheduler.stop()
       notifier.stop()
+      agents.maintenance.cancelChecks()
       void manager.closeAll() // 대기 중인 요청을 풀고 SDK 프로세스를 닫는다
       return
     }
@@ -493,7 +507,9 @@ async function startApp() {
     void ask(message, unsaved ? '저장하지 않고 종료' : '종료').then(async (yes) => {
       quitting = yes ? 'yes' : 'no'
       if (!yes) return
+      scheduler.stop()
       notifier.stop()
+      agents.maintenance.cancelChecks()
       await manager.closeAll()
       app.quit()
     })

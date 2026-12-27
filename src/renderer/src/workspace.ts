@@ -1,7 +1,7 @@
 import type { AgentChoice } from '../../shared/types'
 import { chatAgent } from '../../shared/desk'
 import { remoteName } from './remoteSessions'
-import type { Found, Row } from './store'
+import { pinnedRows, type Found, type Row } from './store'
 
 export const folderName = (dir: string) => dir.split('/').filter(Boolean).at(-1) ?? dir
 export const agentName = (id: string, agents: AgentChoice[]) =>
@@ -23,7 +23,7 @@ export const filters = [
 ] as const
 export type Filter = typeof filters[number][0]
 export function boardRows(all: Found[], pins: string[], query: string, agents: AgentChoice[]) {
-  const pinned = new Set(pins)
+  const pinned = new Set(pinnedRows(all, pins))
   const terms = searchTerms(query)
   const rows = terms.length ? all.filter((item) => matchesSession(item, terms, agents)) : [...all]
   const priority = (row: Row) => row.needsAnswer ? 0 : row.state === 'running' ? 1 : row.unread ? 2 : 3
@@ -34,7 +34,7 @@ export function boardRows(all: Found[], pins: string[], query: string, agents: A
     waiting: rows.filter(({ row }) => row.needsAnswer || row.unread),
     running: rows.filter(({ row }) => row.state === 'running'),
     error: rows.filter(({ row }) => row.state === 'error' || typeof row.opening === 'string'),
-    pinned: rows.filter(({ row }) => row.sessionId && pinned.has(row.sessionId)),
+    pinned: rows.filter(item => pinned.has(item)),
   }
 }
 

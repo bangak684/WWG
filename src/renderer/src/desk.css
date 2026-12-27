@@ -152,19 +152,7 @@
 .desk-connect section .desk-line { margin: 12px 0 6px; }
 
 
-/* 메인 세션만 보기 체크박스 */
-.list .main-only {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  padding: 2px 8px;
-  font-size: var(--text-xs);
-  color: var(--muted);
-  cursor: pointer;
-}
-.list .main-only:has(:checked) { color: var(--ink); font-weight: 500; }
-.list .main-only input, .role-toggle input { margin: 0; accent-color: var(--accent); }
-.role-toggle small { display: block; margin-top: 6px; }
+.role-toggle input { margin: 0; accent-color: var(--accent); }
 
 /* 역할과 원격 대화 */
 .role-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 14px 0; }
@@ -180,6 +168,20 @@
 
 /* 작업함(Inbox) */
 .task-desk.inbox { width: min(720px, 93vw); }
+.child-history { list-style: none; margin: 0; padding: 0; }
+.child-history li, .child-history li > button:first-child { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.child-history li { flex-wrap: wrap; }
+.child-history .desk-error { flex: 0 0 100%; min-width: 0; margin-bottom: 8px; }
+.child-history button[aria-disabled=true] { cursor: progress; }
+.child-history li + li { border-top: 1px solid var(--line-soft); }
+.child-history li > button:first-child { flex: 1; text-align: left; padding: 9px 6px; border-radius: var(--radius-m); }
+.child-history li > button:hover { background: var(--hover); }
+.child-history li > button > span:nth-child(2) { flex: 1; min-width: 0; }
+.child-history .dot { display: block; }
+.child-history span small { display: flex; gap: 4px; white-space: nowrap; }
+.child-history time { font-variant-numeric: tabular-nums; }
+.child-history strong, .child-history small span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.child-history strong { font-weight: 550; font-size: 13px; }
 .inbox article { background: var(--surface); border-radius: var(--radius-l); padding: 14px 16px; border: 1px solid var(--line); }
 .inbox article h3 { margin: 4px 0 10px; overflow-wrap: anywhere; }
 .inbox article .card { margin: 10px 0 0; }

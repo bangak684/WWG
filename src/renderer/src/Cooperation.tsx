@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { MAX_ASSIGNMENTS, MAX_WORKERS, MAX_JOBS, outcomeLabel, stageLabel, STATUSES, TEAM_LEVELS, TEAM_LEVEL_ORDER, ended, teamLimit, teamRequestCount, type DeskAction, type DeskSnapshot, type Job, type Role, type TeamLevel, type TeamPlan, type TeamSlot } from '../../shared/desk'
 import { type AgentChoice, type ModelChoice, type SessionView } from '../../shared/types'
 import { errorText } from './chatLogic'
+import { modelOptions } from './models'
 import { useStored } from './stored'
 import { leadRequest, mayDelegate, routeLabels, routeRole, validRoute, type RouteSlot } from '../../shared/team-settings'
 import { inspectionOnly } from '../../shared/team-intent'
@@ -26,7 +27,7 @@ function PlanRoleEditor({ label, role, agents, disabled, onChange, modelOnly }: 
     let live = true
     setModels('loading')
     window.wwg.cliModels(role.agent, false).then(
-      (list) => { if (live) setModels(list) },
+      (list) => { if (live) setModels(modelOptions(list)) },
       () => { if (live) setModels('error') },
     )
     return () => { live = false }

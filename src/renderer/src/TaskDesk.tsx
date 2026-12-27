@@ -24,7 +24,7 @@ import { batchDraft, batchSummary, jobFilter, readBatch, teamDrafts, type JobFil
 
 type Props = {
   openImage?: () => void
-  mainOnly: boolean; page: 'compose' | 'jobs' | 'team' | null; setPage: (page: 'compose' | 'jobs' | 'team' | null) => void
+  page: 'compose' | 'jobs' | 'team' | null; setPage: (page: 'compose' | 'jobs' | 'team' | null) => void
   data?: DeskSnapshot; onData: (d: DeskSnapshot) => void; connect: (section: 'desktop' | 'subagents') => void
   sessionKey: string
   dir?: string; folders: string[]; agents: AgentChoice[]; first: string; worktree: boolean
@@ -49,7 +49,7 @@ function Composer({ row, patch, agents, roles, desktop, connect, problem }: {
     setLoading(true)
     try {
       const models = await window.wwg.cliModels(row.agent === CLAUDE ? 'claude:' + LOGIN_PROVIDER : row.agent, false)
-      setOptions(models.map((m) => m.value))
+      setOptions([...new Set(models.map((m) => m.value))])
       if (!models.length) problem('이 CLI가 모델 목록을 제공하지 않습니다. 모델 ID를 직접 입력할 수 있습니다.')
     } catch (e) { problem(errorText(e)) }
     finally { setLoading(false) }
@@ -133,7 +133,7 @@ export function ConnectionSettings({ data, onData }: {
   </div>
 }
 
-function Detail({ job, view, go, act, reuse, mainOnly, timeline }: { timeline?: React.ReactNode; mainOnly: boolean; job: Job; view?: SessionView; go: () => void; act: Action; reuse: () => void }) {
+function Detail({ job, view, go, act, reuse, timeline }: { timeline?: React.ReactNode; job: Job; view?: SessionView; go: () => void; act: Action; reuse: () => void }) {
   const [text, setText] = useState('')
   const waiting = job.status === 'waiting'
   const done = ended(job.status)
@@ -147,7 +147,7 @@ function Detail({ job, view, go, act, reuse, mainOnly, timeline }: { timeline?: 
   return <>
     <div className="desk-line"><span className={'desk-status is-' + job.status}>{STATUSES[job.status]}</span>
       <small>{new Date(job.created).toLocaleString('ko-KR')}</small>
-      {(remote || view || job.sessionId) && <button className="button" onClick={go}>{mainOnly && (job.role || job.source === 'desktop') ? '필터 해제하고 열기' : '세션 열기'}<Glyph name="arrowUpRight" size={13} /></button>}</div>
+      {(remote || view || job.sessionId) && <button className="button" onClick={go}>세션 열기<Glyph name="arrowUpRight" size={13} /></button>}</div>
     {timeline}
     {job.roleInstructions && <details className="desk-events"><summary>역할 · {job.roleName}</summary><p>{job.roleInstructions}</p></details>}
     <p className="desk-prompt">{job.prompt}</p>
@@ -177,7 +177,7 @@ function Detail({ job, view, go, act, reuse, mainOnly, timeline }: { timeline?: 
   </>
 }
 
-export function ChatTasks({ openImage, data, onData, mainOnly, page, setPage, connect, sessionKey, dir, folders, agents, first, worktree, views, go }: Props) {
+export function ChatTasks({ openImage, data, onData, page, setPage, connect, sessionKey, dir, folders, agents, first, worktree, views, go }: Props) {
   const close = () => setPage(null)
   const leader = views[sessionKey]
   const canLead = leader && !leader.subagent && agents.some(a => a.id === leader.agent)
@@ -343,7 +343,7 @@ export function ChatTasks({ openImage, data, onData, mainOnly, page, setPage, co
           </button>
         </div>)}
       </aside>
-      <section className="desk-pane">{current ? <Detail mainOnly={mainOnly} key={current.id} job={current} view={views[current.key ?? '']} act={act}
+      <section className="desk-pane">{current ? <Detail key={current.id} job={current} view={views[current.key ?? '']} act={act}
         timeline={current.team ? <TeamTimeline root={current} agents={agents} jobs={data?.jobs ?? []} views={views} open={step => openRecord(step.id)} />
           : current.step && <button className="quiet" onClick={() => openRecord(current.group)}>전체 협업 보기</button>}
         go={() => { close(); go(current) }} reuse={() => {

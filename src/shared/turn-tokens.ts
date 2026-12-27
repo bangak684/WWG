@@ -34,15 +34,16 @@ export function promptTokens(value: unknown): TurnTokens | null {
   if (!value || typeof value !== 'object') return null
   const v = value as Record<string, unknown>
   const cachedTokens = [v.cachedReadTokens, v.cachedWriteTokens].filter(count).reduce((sum, n) => sum + n, 0)
-  const input = count(v.inputTokens) ? v.inputTokens + cachedTokens : null
-  const inputTokens = count(input) ? input : null
+  const inputTokens = count(v.inputTokens) ? v.inputTokens + cachedTokens : null
   const outputTokens = count(v.outputTokens) ? v.outputTokens : null
+  const minimum = (inputTokens ?? cachedTokens) + (outputTokens ?? 0)
+  if (!count(minimum)) return null
   const sum = inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null
-  const totalTokens = count(v.totalTokens) ? v.totalTokens : count(sum) ? sum : null
+  const totalTokens = count(v.totalTokens) && v.totalTokens >= minimum ? v.totalTokens : sum
   if (inputTokens === null && outputTokens === null && totalTokens === null) return null
   return { inputTokens, outputTokens, totalTokens,
     ...(count(cachedTokens) && cachedTokens > 0 && { cachedTokens }),
-    ...(count(v.thoughtTokens) && v.thoughtTokens > 0 && { thoughtTokens: v.thoughtTokens }) }
+    ...(count(v.thoughtTokens) && v.thoughtTokens > 0 && (outputTokens === null || v.thoughtTokens <= outputTokens) && { thoughtTokens: v.thoughtTokens }) }
 }
 
 const fmt = new Intl.NumberFormat('ko-KR')

@@ -1,6 +1,6 @@
 import { canPatch, compareVersions, testFor } from '../../src/shared/update-version.ts'
+import { existsSync, realpathSync } from 'node:fs'
 import { parseArgs } from 'node:util'
-import { fileURLToPath } from 'node:url'
 import signing from '../sign-local.cjs'
 import { buildZip } from './bundles.mjs'
 import { current, deltaName, parsedVersion, temporary } from './files.mjs'
@@ -9,22 +9,25 @@ import { prepare } from './prepare.mjs'
 
 const usage = `출시 전 정규 0.N.0 · 테스트 0.N.1, 0.N.2, … · 정식 출시 1.0.0
 npm run release:zip
-npm run release:delta -- --from X.Y.Z [--to X.Y.Z] [--sparkle Sparkle-2.9.5.tar.xz]
-npm run release:verify -- [--to X.Y.Z] [--from X.Y.Z] [--sparkle Sparkle-2.9.5.tar.xz]
-npm run release:publish -- --from X.Y.Z --confirm v새버전 [--full-only | --patch-from X.Y.Z] [--sparkle 파일]
-npm run release:cleanup -- --from X.Y.Z --confirm v이전버전 [--full-only | --sparkle 파일]`
+npm run release:delta -- --from X.Y.Z [--patch-from X.Y.Z] [--to X.Y.Z] [--sparkle 파일]
+npm run release:verify -- [--to X.Y.Z] [--from X.Y.Z] [--patch-from X.Y.Z] [--sparkle 파일] [--published]
+npm run release:publish -- --from X.Y.Z --confirm v새버전 [--full-only | --patch-from X.Y.Z] [--sparkle 파일] [--notes-from-tag]
+npm run release:cleanup -- --from X.Y.Z --confirm v이전버전 [--full-only | --patch-from X.Y.Z] [--sparkle 파일]`
 
 export function options([action, ...args], appVersion = current) {
   const local = action === 'delta' || action === 'verify'
   const github = action === 'publish' || action === 'cleanup'
   if (!local && !github && action !== 'zip') throw Error(usage)
   const string = { type: 'string' }
-  const { values } = parseArgs({ args, options: {
+  const { values, tokens } = parseArgs({ args, tokens: true, options: {
     ...(local && { to: string }),
-    ...(action !== 'zip' && { from: string, sparkle: string }),
-    ...(github && { 'patch-from': string }),
+    ...(action === 'verify' && { published: { type: 'boolean' } }),
+    ...(action === 'publish' && { 'notes-from-tag': { type: 'boolean' } }),
+    ...(action !== 'zip' && { from: string, sparkle: string, 'patch-from': string }),
     ...(github && { confirm: string, 'full-only': { type: 'boolean' } }),
   } })
+  const flags = tokens.filter(token => token.kind === 'option').map(token => token.name)
+  if (flags.length !== new Set(flags).size) throw Error('배포 옵션을 중복 지정할 수 없습니다.')
   const { from, confirm, sparkle, 'full-only': fullOnly, 'patch-from': patchFrom } = values
   const target = parsedVersion(values.to ?? appVersion)
   const to = target.value
@@ -57,7 +60,7 @@ export function options([action, ...args], appVersion = current) {
     if (confirm !== tag) throw Error('원격 변경에는 --confirm ' + tag + ' 입력이 필요합니다.')
     if (/^0\.0\.[0-4]$/.test(from) && !fullOnly) throw Error('0.0.4 이전 공개판과 0.0.4는 전체 ZIP만 사용합니다. --full-only를 지정하세요.')
   }
-  return { action, to, from, confirm, sparkle, fullOnly, patchFrom }
+  return { action, to, from, confirm, sparkle, fullOnly, patchFrom, published: values.published, tagNotes: values['notes-from-tag'] }
 }
 
 function report(files) {
@@ -80,6 +83,10 @@ function main(args) {
     if (config.action === 'zip') return report([buildZip(work, config.to, pin)])
     const artifacts = prepare(work, config, pin)
     report(artifacts.files)
+    if (config.published) {
+      remote(config, artifacts)
+      console.log('최신 공개 릴리스와 로컬 파일 대조 완료 · v' + config.to)
+    }
     if (config.action === 'publish' || config.action === 'cleanup') {
       remote(config, artifacts)
       const kind = parsedVersion(config.to).test ? '테스트' : '정규'
@@ -88,7 +95,9 @@ function main(args) {
   })
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// macOS의 /var와 /private/var처럼 실행 경로와 실제 모듈 경로가 다를 수 있다.
+const entry = process.argv[1]
+if (import.meta.main ?? (entry && existsSync(entry) && realpathSync(entry) === import.meta.filename)) {
   try {
     main(process.argv.slice(2))
   } catch (error) {

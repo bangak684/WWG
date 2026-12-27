@@ -109,3 +109,23 @@ test('키체인 오류 후 대기 글 재저장과 저장 중 취소를 처리�
   await shelf.drain()
   expect((await shelf.read()).items.map(i=>i.text)).toEqual(['다시 저장'])
 })
+
+test('모델 변경 전후 대기열의 자동 강도만 갱신하고 먼저 시작한 백업 응답은 덮어쓰지 않는다', async () => {
+  const { Followups } = await import('./followups')
+  const shelf = new DraftStore(temp(),fake)
+  const q = new Followups(row => shelf.write(row))
+  const view = {sessionId:'old',title:'질문',dir:'/tmp',agent:'codex',model:'old',effort:'high',effortChoices:[{value:'high',displayName:'높음'}]} as import('../shared/types').SessionView
+  const a = q.add(view,'자동 강도',[])
+  const b = q.add(view,'자동 이어받기',[])
+  const c = q.add(view,'지정한 강도',[],'high')
+  const d = q.add(view,'지정한 강도 이어받기',[])
+  const backups = q.items.map(item => q.backup(item))
+  const changed = q.applySettings({ ...view, model:'new', effort:null, effortChoices:[] })
+  expect(changed).toEqual([a,b])
+  expect([a,b,c,d].map(i => [i.model,i.effort])).toEqual([['new',null],['new',null],['new','high'],['new','high']])
+  await Promise.all([...backups, ...changed.map(item => q.backup(item))])
+  await shelf.drain()
+  const records = (await shelf.read()).items
+  expect(records).toHaveLength(4)
+  for (const item of [a,b,c,d]) expect(records.find(r => r.text === item.text)?.effort).toBe(item.effort)
+})

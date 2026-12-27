@@ -30,6 +30,10 @@ test('모델 목록만으로 인증을 추정하지 않으며 정상적인 빈 �
     expect(result).toMatchObject({ state: 'connected', auth: 'unknown', modelCount: models.length })
   }
   for (const response of [null, undefined, {}, 'unknown', { length: 2 }, [null], [{}], [{ error: 'unauthorized' }],
+    [{ ...small, value:'small\rtest' }], [{ ...small, displayName:'\u200b' }], [{ ...small, resolvedModel:12 }],
+    [{ ...small, effortChoices:[{ value:'x',displayName:'\n' }] }], [{ ...small, supportsFastMode:'yes' }],
+    [small, { ...small, displayName:'Conflicting label' }], [{ ...small, effortChoices:[small,small] }],
+    [{ ...small, value:'\u200e' }], [{ ...small, displayName:'\u00ad\u2060' }],
     [{ value: 27, displayName: null }], [{ value: 'small' }], [{ ...small, value: ' ' }], [small, { ...small, displayName: '' }], Array(1)]) {
     const result = await checkConnection(cli, vi.fn().mockResolvedValue(response))
     expect(result).toMatchObject({ state: 'failed', auth: 'unknown' })
@@ -83,6 +87,35 @@ test('ACP 종료 메시지에 포함된 명시적인 로그인 오류를 알아�
   for (const line of ['Authentication required: false', 'Not logged in\nHTTP 429', 'Access token expired\nETIMEDOUT',
     'example: Not logged in', 'authentication service timed out']) {
     expect(await exited(line)).toMatchObject({ state: 'failed', auth: 'unknown' })
+  }
+})
+
+test('오류의 시간·개수·종료 코드는 HTTP 상태가 아니며 일시 장애와 명시된 인증 실패를 구별한다', async () => {
+  const check = (detail: unknown) => checkConnection(cli, vi.fn().mockRejectedValue(detail))
+  for (const reason of ['HTTP 401 Unauthorized (429 ms)', 'Not logged in after 504 ms', 'Invalid API key (request 503)',
+    'Not logged in: no credentials found', 'Authentication required: no valid login token',
+    'HTTP/1.1 200 Connection established\r\nHTTP/2 401', 'Authentication required (403 tokens)', 'Access token has expired', 'Expired access token', 'Sign in required']) {
+    expect(await check(new Error(reason)), reason).toMatchObject({ state:'login', auth:'login' })
+  }
+  for (const [detail, expected] of [
+    [{ status:503, message:'로그인이 필요합니다 (temporary)' }, '서비스'],
+    [{ code:'ECONNRESET', message:'로그인이 필요합니다' }, '서비스'],
+    [{ status:429, message:'Please log in (timeout)' }, '한도'],
+    [new Error('Please log in\nHTTP/1.1 200 Connection established\nHTTP/2 503'), '서비스'],
+    [new Error('HTTP 100 Continue\nHTTP 429'), '한도'],
+    [new Error('Authentication required? false'), '오류'],
+    [new Error('Not logged in: false'), '오류'],
+    [new Error('Please log in if needed'), '오류'],
+    [new Error('authentication service timed out (401 ms)'), '시간 초과'],
+    [new Error('network error after 429 ms'), '서비스'],
+    [new Error('unexpected response after 504 ms'), '오류'],
+    [new Error('403 items, 429 tokens, 500 ms'), '오류'],
+    [new Error('HTTP 503 while refreshing credentials'), '서비스'],
+    [new Error('CLI 프로세스가 끝났습니다 (code 401)\nwarning: login required'), '종료'],
+  ] as const) {
+    const result = await check(detail)
+    expect(result, detail.message).toMatchObject({ state:'failed', auth:'unknown', message:expect.stringContaining(expected) })
+    expect(result.login).toBeUndefined()
   }
 })
 

@@ -41,6 +41,7 @@ test('찾기는 연결 이름과 읽어 둔 모델 이름·값을 함께 거른�
   expect(search('claude code')).toEqual([['claude:login', ['기본 모델', '긴 문맥', '다른 모델']], ['claude:p-1', ['기본 모델']]])
   expect(search('문맥')).toEqual([['claude:login', ['긴 문맥']], ['opencode', ['긴 문맥']]])
   expect(search('OPUS[1M]')).toEqual(search('문맥'))
+  expect(search('문맥'.normalize('NFD'))).toEqual(search('문맥'))
   expect(search('없음')).toEqual([])
 })
 
@@ -87,6 +88,7 @@ test('선택 창 글쇠는 목록 안에서 순환하고 두 목록 사이를 �
   expect(pickerKey('ArrowUp', 'cli', 0, 3)).toBe(2)
   expect(pickerKey('ArrowDown', 'model', 2, 3)).toBe(0)
   expect(pickerKey('ArrowDown', 'cli', 0, 0)).toBeNull()
+  expect(pickerKey('Tab', 'cli', 0, 0)).toBeNull()
   expect(pickerKey('Tab', 'cli', 0, 1)).toBe('model')
   expect(pickerKey('Tab', 'model', 0, 1)).toBe('cli')
   expect(pickerKey('ArrowRight', 'cli', 0, 1)).toBe('model')

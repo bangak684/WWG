@@ -5,6 +5,7 @@ import type { ModelSettings } from '../../shared/models'
 import type { ModelChoice, SessionView } from '../../shared/types'
 import { errorText, modelStatus } from './chatLogic'
 import { EffortSelect } from './EffortSelect'
+import { modelOptions } from './models'
 import { Glyph } from './Mark'
 import { cliValue, needsNewSession, pickerChoices, pickerKey, scheduleModelRead, type CliChoice } from './cli'
 import { useBackdropClose } from './useBackdropClose'
@@ -20,7 +21,14 @@ export type PickerProps = {
 
 type Result = ModelChoice[] | 'error' | null
 
-export function CliPicker({ view, onManage, onRemote, clis, settings, models, onPick, onClose }: PickerProps & { view: SessionView; onClose: () => void }) {
+// 앞부분이 같은 경로·모델 ID도 구별할 수 있도록 좁은 열에서는 중간만 줄인다.
+function ChoiceLabel({ name }: { name: string }) {
+  const parts = /^(.{8,})(.{10})$/u.exec(name)
+  return parts ? <span className="row-title cli-choice-label"><span>{parts[1]}</span><span>{parts[2]}</span></span>
+    : <span className="row-title">{name}</span>
+}
+
+export function CliPicker({ view, busy, onManage, onRemote, clis, settings, models, onPick, onClose }: PickerProps & { view: SessionView; busy: boolean; onClose: () => void }) {
   const box = useRef<HTMLDialogElement>(null)
   const backdrop = useBackdropClose()
   const current = cliValue(view)
@@ -28,7 +36,7 @@ export function CliPicker({ view, onManage, onRemote, clis, settings, models, on
   const [column, setColumn] = useState<'cli' | 'model'>('cli')
   const [selected, setSelected] = useState(current)
   const [model, setModel] = useState<string | null>()
-  const [lists, setLists] = useState(() => new Map<string, Result>(models.length ? [[current, models]] : []))
+  const [lists, setLists] = useState(() => new Map<string, Result>(models.length ? [[current, modelOptions(models)]] : []))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -40,17 +48,16 @@ export function CliPicker({ view, onManage, onRemote, clis, settings, models, on
   const options = result === 'error' ? [...row.models, { value: null, displayName: '다시 읽기' }] : row?.models ?? []
   const right = Math.max(0, options.findIndex((m) => m.value === (model === undefined ? row.current : model)))
   const active = row && `pick-${column}-${column === 'cli' ? left : right}`
-  const busy = view.state === 'running' || view.state === 'requires_action'
   const showEffort = value === current && view.effortChoices.length > 0
 
   const read = (cli: string, force: boolean) => {
     const save = (list: Result) => setLists((old) => new Map(old).set(cli, list))
     save(null)
     const work = cli === current ? window.wwg.models(view.key) : window.wwg.cliModels(cli, force)
-    work.then(save, () => save('error'))
+    work.then(list => save(modelOptions(list)), () => save('error'))
   }
   useEffect(() => {
-    if (models.length) setLists((old) => new Map(old).set(current, models))
+    if (models.length) setLists((old) => new Map(old).set(current, modelOptions(models)))
   }, [current, models])
   useEffect(() => {
     if (!saving) return scheduleModelRead(value, column, result, read)
@@ -103,10 +110,12 @@ export function CliPicker({ view, onManage, onRemote, clis, settings, models, on
             setModel(undefined)
           }}
           onKeyDown={(e) => {
+            if (e.defaultPrevented || e.nativeEvent.keyCode === 229) return
             if (e.key === 'Tab' && (e.shiftKey || column === 'model')) return
             const action = pickerKey(e.key, column, column === 'cli' ? left : right, column === 'cli' ? rows.length : options.length, e.nativeEvent.isComposing)
             if (action === null) return
             e.preventDefault()
+            if (action === 'pick' && e.repeat) return
             if (action === 'close') box.current?.close()
             else if (action === 'pick') void pick(options[right].value)
             else if (typeof action === 'number') {
@@ -149,7 +158,7 @@ export function CliPicker({ view, onManage, onRemote, clis, settings, models, on
                 onMouseMove={() => point(i)}
                 onClick={() => { point(i); setColumn('model') }}
               >
-                <span className="row-title">{cli.label}</span>
+                <ChoiceLabel name={cli.label} />
                 {cli.value === current && <span className="cli-check" aria-hidden="true"><Glyph name="check" size={13} /></span>}
                 {needsNewSession(view, cli) && <small>새 세션으로 열림</small>}
               </li>
@@ -165,13 +174,14 @@ export function CliPicker({ view, onManage, onRemote, clis, settings, models, on
                 id={`pick-model-${i}`}
                 role="option"
                 title={m.displayName}
+                aria-label={m.displayName}
                 aria-selected={i === right}
                 aria-current={value === current && m.value === row.current}
                 data-focus={column === 'model' && i === right}
                 onMouseMove={() => { setColumn('model'); setModel(m.value) }}
                 onClick={() => void pick(m.value)}
               >
-                <span className="row-title">{m.displayName}</span>
+                <ChoiceLabel name={m.displayName} />
                 {value === current && m.value === row.current && <span className="cli-check" aria-hidden="true"><Glyph name="check" size={13} /></span>}
               </li>
             ))}
@@ -191,7 +201,7 @@ export function CliPicker({ view, onManage, onRemote, clis, settings, models, on
         <button type="button" className="button button-small" onClick={() => box.current?.close()}>닫기</button>
       </div>
       {(saving || busy) && <p className="cli-status" role="status">{busy ? '실행이 끝난 뒤에 바꿀 수 있습니다' : '적용 중…'}</p>}
-      {error && <p className="cli-status cli-status-error" role="alert">{error}</p>}
+      {error && <p className="cli-status cli-status-error" role="alert" tabIndex={0}>{error}</p>}
     </dialog>
   )
 }

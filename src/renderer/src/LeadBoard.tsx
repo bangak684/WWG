@@ -115,8 +115,8 @@ const LiveJobs = createContext<Live | null>(null)
 const Earlier = createContext<ReadonlyMap<string,TeamReceipt>>(new Map())
 
 // 협업용 세션은 역할 지시만 전달하고 부모 대화 전문은 추가로 보내지 않는다.
-// 사이드바에서는 같은 대화에 연결하되 재수정에 재사용한 세션은 한 줄로 갱신한다.
-export function sidebarTeam(leader: SessionView | null, jobs: Job[] = [], views: Live['views']): SubagentRun[] {
+// 오른쪽 요약에서는 같은 대화에 연결하되 재수정에 재사용한 세션은 한 줄로 갱신한다.
+export function teamMembers(leader: SessionView | null, jobs: Job[] = [], views: Live['views']): SubagentRun[] {
   const prior = leader?.subagents ?? []
   if (!leader || leader.subagent) return prior
   const root = currentTeam(leader,jobs)

@@ -11,6 +11,30 @@ test('진단에서 인증·한도·연결·재개·시간 초과를 구별한다
   expect(areaOf('wwg:setEffort')).toBe('models')
 })
 
+test('진단이 숫자와 로그인 안내 문구를 인증 거절로 오인하지 않는다', () => {
+  for (const [message, expected] of [
+    ['HTTP/1.1 200 Connection established\r\nHTTP/2 401 Unauthorized', 'auth'],
+    ['Please log in\nHTTP/1.1 200 Connection established\nHTTP/2 503', 'network'],
+    ['HTTP 100 Continue\nHTTP 429', 'quota'],
+    ['200\n403 Forbidden', 'access'],
+    ['Login required: no', 'other'], ['Authentication required = 0', 'other'],
+    ['Not logged in: no credentials', 'auth'], ['Authentication required: no API key provided', 'auth'],
+    ['HTTP 503 while refreshing credentials (429 ms)', 'network'],
+    ['Error: authentication service timed out (401 ms)', 'timeout'],
+    ['login required: false', 'other'], ['unknown command: authentication', 'other'],
+    ['--credentials: not supported', 'other'], ['401 models found', 'other'],
+    ['프로세스가 끝났습니다 (code 401)', 'stopped'],
+    ['CLI 프로세스가 끝났습니다 (code 1)\nAccess token expired', 'auth'],
+    ['HTTP/2 401 Unauthorized (429 ms)', 'auth'], ['API Error: 429 limit', 'quota'],
+    ['429 Too Many Requests', 'quota'], ['403 Forbidden', 'access'],
+    ['Login status: 401 ms, connection reset by peer', 'network'],
+    ['Checking status: 401.5 seconds', 'other'], ['HTTP status: 403 tokens left', 'other'],
+    ['Authentication required false', 'other'], ['Please sign in if you need access', 'other'],
+    ['HTTP 502, login status: 401 ms', 'network'], ['status code: 401 (503 ms)', 'auth'],
+    ['HTTP 429, retry after 401 seconds', 'quota'], ['Login status: 401 ms, HTTP 503', 'network'],
+  ]) expect(causeOf(message), message).toBe(expected)
+})
+
 test('진단은 최근 100건의 분류와 시각만 저장하고 재시작·삭제를 지원한다', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wwg-diag-'))
   try {

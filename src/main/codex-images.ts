@@ -1,18 +1,22 @@
 import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, resolve, sep } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { WWG_VERSION } from '../shared/version'
 import { IMAGE_LIMIT, MAX_IMAGE_BASE64, MAX_IMAGE_BYTES, validImageBase64 } from '../shared/attachments'
 import { contextReading } from '../shared/context-window'
+import { cliErrorCause } from '../shared/diagnostics'
 import { promptTokens } from '../shared/turn-tokens'
 import type { ImageStatus, ImageUsage, Ratio } from '../shared/image-generation'
-import { readPicture, signature } from './pictures'
+import { pictureBytes, pictureReply, signature } from './pictures'
+import { isPicturePath } from '../shared/pictures'
 import { codexHome } from './codex-home'
+import { codexExecutable } from './paths'
 
 type Json = Record<string, unknown>
 const object = (v: unknown): Json => typeof v === 'object' && v && !Array.isArray(v) ? v as Json : {}
-const offline = 'Codex 연결을 확인할 수 없습니다. 터미널에서 codex login으로 ChatGPT에 로그인한 뒤 다시 확인하세요.'
+const offline = 'Codex 연결을 확인할 수 없습니다. 실행 경로와 네트워크 상태를 확인한 뒤 다시 시도하세요.'
 const login = 'ChatGPT 로그인이 필요합니다. 터미널에서 codex login으로 로그인하세요. API 키는 사용하지 않습니다.'
 const unsupported = '이 Codex에서 이미지 생성을 사용할 수 없습니다. CLI 버전과 계정의 이미지 생성 권한을 확인하세요.'
 const noOutput = '생성된 이미지가 도착하지 않았습니다. 설명을 바꾸거나 Codex의 이미지 생성 권한을 확인하세요.'
@@ -46,8 +50,18 @@ export async function imageBytes(item: Json, home: string, thread: string): Prom
   if (!result && typeof item.savedPath === 'string' && isAbsolute(item.savedPath) && /^[\da-f-]{36}$/i.test(thread)) {
     // 임의의 메시지 경로나 다른 대화의 출력은 읽지 않는다.
     const root = resolve(home, 'generated_images', thread)
-    if (!resolve(item.savedPath).startsWith(root + sep)) throw new Error(noOutput)
-    const read = await readPicture(root, item.savedPath)
+    const saved = resolve(item.savedPath)
+    const actual = await realpath(home).catch(() => '')
+    if (!actual || !isPicturePath(saved)) throw new Error(noOutput)
+    const expected = join(actual, 'generated_images', thread)
+    const base = saved.startsWith(root + sep) ? root : expected
+    if (!saved.startsWith(base + sep)) throw new Error(noOutput)
+    // 홈의 별칭만 허용한다. 결과 폴더와 이미지가 다른 스레드로 연결되면 읽지 않는다.
+    const file = join(expected, relative(base, saved))
+    if (await realpath(file).catch(() => '') !== file) throw new Error(noOutput)
+    const bytes = await pictureBytes(file, { singleLink:true }).catch(() => null)
+    if (!bytes) throw new Error(noOutput)
+    const read = Buffer.isBuffer(bytes) ? await pictureReply(bytes, false) : bytes
     if ('data' in read) result = read.data
     else if (read.problem === 'large') throw new Error('생성된 파일이 ' + IMAGE_LIMIT + '를 초과했습니다.')
   }
@@ -68,17 +82,21 @@ const flags = ['model_provider="openai"', 'web_search="disabled"', 'features.she
 const args = ['app-server', '--stdio', ...flags.flatMap((v) => ['-c', v])]
 
 // 한 요청에 하나의 임시 app-server를 사용한다. 프로젝트나 기존 코딩 세션에 연결하지 않는다.
-export function codexImages(shell: NodeJS.ProcessEnv, dataDir: string, executable = 'codex') {
+export function codexImages(shell: NodeJS.ProcessEnv, dataDir: string, executable?: string) {
   function run(request?: ImageRequest, signal?: AbortSignal, started?: () => void, report?: (usage: ImageUsage) => void): Promise<Buffer> {
     return new Promise((resolveImage, reject) => {
       if (signal?.aborted) return reject(new Error('이미지 생성을 취소했습니다.'))
+      const referenceType = request?.reference && imageType(request.reference)
+      const command = executable ?? codexExecutable(shell)
       const { env, home } = codexHome(dataDir, imageEnv(shell))
       const cwd = mkdtempSync(join(tmpdir(), 'wwg-image-'))
-      const child = spawn(executable, args, { cwd, env, stdio: 'pipe' })
+      const child = spawn(command, args, { cwd, env, stdio: 'pipe' })
       let finished = false
       let thread = ''
       let turn = ''
       const chunks: string[] = []
+      const early: Json[] = []
+      let earlySize = 0
       let lineSize = 0
       let phase = 1
       let receiving = false
@@ -138,7 +156,9 @@ export function codexImages(shell: NodeJS.ProcessEnv, dataDir: string, executabl
           send({ method: 'initialized' })
           call(2, 'account/read', { refreshToken: false })
         } else if (id === 2) {
-          if (object(value.account).type !== 'chatgpt') return finish(login)
+          const type = object(value.account).type
+          if (value.account === null || type === 'apiKey') return finish(login)
+          if (type !== 'chatgpt') return finish(offline)
           call(3, 'modelProvider/capabilities/read', {})
         } else if (id === 3) {
           if (value.imageGeneration !== true) return finish(unsupported)
@@ -159,29 +179,48 @@ export function codexImages(shell: NodeJS.ProcessEnv, dataDir: string, executabl
           const ref = request.reference
           const text = ['Generate one image with the built-in image tool.', formats[request.ratio], request.prompt].filter(Boolean).join('\n\n')
           const input: Json[] = [{ type: 'text', text, text_elements: [] }]
-          if (ref) input.push({ type: 'image', url: 'data:' + imageType(ref) + ';base64,' + ref.toString('base64') })
+          if (ref) input.push({ type: 'image', url: 'data:' + referenceType + ';base64,' + ref.toString('base64') })
           clearTimeout(timer)
           timer = setTimeout(() => finish('이미지 생성이 10분을 넘겨 중단했습니다. 자동으로 재시도하지 않습니다.'), 600000)
           call(6, 'turn/start', { threadId: thread, input })
         } else if (id === 6) {
           const id = object(value.turn).id
-          if (typeof id !== 'string' || !id) return finish(noOutput)
+          if (typeof id !== 'string' || !id.trim()) return finish(noOutput)
           turn = id
+          phase = 0
+          for (const event of early) if (!finished) message(event)
+          early.length = 0
         }
       }
-      function message(msg: Json) {
+      function message(msg: Json, size = 0) {
         if (msg.method && msg.id != null) {
           send({ id: msg.id, error: { code: -32601, message: 'Not supported by WWG image generation' } })
           return
         }
-        if (msg.id === phase) {
-          if (msg.error) return finish(phase === 2 ? login : phase < 3 ? offline : phase <= 5 ? unsupported : noOutput)
+        if (phase && msg.id === phase) {
+          if (msg.error != null) {
+            const cause = cliErrorCause(msg.error)
+            if (cause === 'auth') return finish(login)
+            if (cause === 'network' || cause === 'timeout' || phase <= 2) return finish(offline)
+            return finish(phase <= 5 ? unsupported : noOutput)
+          }
+          if (!msg.result || typeof msg.result !== 'object' || Array.isArray(msg.result)) return finish(offline)
           return onResponse(phase, object(msg.result))
         }
         const p = object(msg.params)
         if (!thread || p.threadId !== thread) return
-        if (msg.method === 'turn/started' && !turn && typeof object(p.turn).id === 'string') turn = object(p.turn).id as string
-        if (turn && p.turnId && p.turnId !== turn) return
+        if (!turn) {
+          // 알림이 먼저 도착해도 turn/start 응답에서 확인한 차례에만 적용한다.
+          if (msg.method === 'item/started' || msg.method === 'item/completed' ||
+              msg.method === 'turn/completed' || msg.method === 'thread/tokenUsage/updated') {
+            earlySize += size
+            if (early.length >= 64 || earlySize > MAX_IMAGE_BASE64 + 2 * 1024 * 1024) return finish(noOutput)
+            early.push(msg)
+          }
+          return
+        }
+        if (p.turnId != null && p.turnId !== turn) return
+        if ((msg.method === 'item/started' || msg.method === 'item/completed') && p.turnId !== turn) return
         if (msg.method === 'thread/tokenUsage/updated' && turn && p.turnId === turn && report) {
           const usage = object(p.tokenUsage)
           const total = object(usage.total)
@@ -239,7 +278,7 @@ export function codexImages(shell: NodeJS.ProcessEnv, dataDir: string, executabl
           lineSize = 0
           offset = end + 1
           if (!line.trim()) continue
-          try { message(JSON.parse(line)) } catch { finish(offline) }
+          try { message(JSON.parse(line), line.length) } catch { finish(offline) }
         }
       })
       call(1, 'initialize', { clientInfo: { name: 'wwg_image', title: 'WWG', version: WWG_VERSION },

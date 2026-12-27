@@ -1,5 +1,38 @@
 import type { AgentInput } from './agents'
 
+// 연결 결과와 그때 읽은 모델 목록에 같은 유효 시간을 적용한다.
+export const CLI_CHECK_LIFETIME = 5 * 60_000
+export function freshCliCheck(checkedAt: number, now: number) {
+  const age = now - checkedAt
+  return age >= 0 && age < CLI_CHECK_LIFETIME
+}
+
+// 상태 확인과 세션의 모델 메뉴에서 같은 식별자와 표시 이름을 사용한다.
+export const validCliLabel = (value: unknown): value is string =>
+  typeof value === 'string' && !!value.replace(/[\s\p{Cf}]/gu, '') &&
+  !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(value)
+
+export function validModelList(models: unknown) {
+  if (!Array.isArray(models)) return false
+  const values = new Set<string>()
+  for (const model of models) {
+    if (!model || typeof model !== 'object' || Array.isArray(model) ||
+        !validCliLabel(model.value) || values.has(model.value) || !validCliLabel(model.displayName) ||
+        (model.resolvedModel !== undefined && !validCliLabel(model.resolvedModel)) ||
+        [model.supportsFastMode, model.supportsAutoMode].some(v => v !== undefined && typeof v !== 'boolean')) return false
+    values.add(model.value)
+    if (model.effortChoices !== undefined) {
+      if (!Array.isArray(model.effortChoices)) return false
+      const levels = new Set<string>()
+      for (const choice of model.effortChoices) {
+        if (!validCliLabel(choice?.value) || levels.has(choice.value) || !validCliLabel(choice.displayName)) return false
+        levels.add(choice.value)
+      }
+    }
+  }
+  return true
+}
+
 export type CliInstaller = 'npm' | 'Homebrew' | '자체 업데이트' | '직접 관리'
 export type CliInstallation = {
   id: string

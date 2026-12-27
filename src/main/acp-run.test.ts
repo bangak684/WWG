@@ -127,12 +127,30 @@ test('에이전트가 알려 준 모델 목록을 보이고, 고르면 에이전
   await vi.waitFor(() => expect(view.state).toBe('idle'))
 })
 
-function setupEffort() {
+function setupEffort(reply = '') {
   const dir = mkdtempSync(join(tmpdir(), 'wwg-effort-'))
   dirs.push(dir)
   const log = join(dir, 'calls')
-  return { ...setup({ args: [FAKE, log, 'effort'] }), calls: () => readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) }
+  return { ...setup({ args: [FAKE, log, 'effort', reply] }), calls: () => readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) }
 }
+
+test.each([false, true])('세션 ID 확정 전에 받은 다른 대화의 내용은 추가하지 않는다 · 이어 열기 %s', async resume => {
+  const { dir, manager, index } = setup({ args:[FAKE, '', 'early-updates'] })
+  if (resume) {
+    index.touch({ agent:'fake', sessionId:'fake-1', dir, title:'제목', lastModified:1 })
+    await manager.list(dir)
+  }
+  const v = await manager.open(dir, resume ? 'fake-1' : null, 'fake')
+  await manager.models(v.key)
+  await manager.send(v.key, '토큰만')
+  await vi.waitFor(() => expect(v.state).toBe('idle'))
+  expect(JSON.stringify(v)).not.toContain('unrelated-secret')
+  expect(v.model).toBe('a/one')
+  if (resume) {
+    expect(v.effort).toBe('xhigh')
+    expect((await manager.models(v.key)).map(m => m.value)).toEqual(['a/one','b/two'])
+  }
+})
 
 test('ACP 초기화를 기다려 강도를 바꾸고 기본으로 복원하며 미지원 모델에서는 지운다', async () => {
   const { dir, manager, calls } = setupEffort()
@@ -147,6 +165,68 @@ test('ACP 초기화를 기다려 강도를 바꾸고 기본으로 복원하며 �
   await manager.setModel(view.key, 'b/two')
   expect(view).toMatchObject({ effort: null, effortChoices: [] })
   await expect(manager.setEffort(view.key, 'deep')).rejects.toThrow('잘못된 요청')
+})
+
+test.each(['null','empty','bad','missing','wrong','id','no-choice','duplicate'])('ACP가 바꾼 설정을 확인하지 않으면 모델이나 강도를 확정하지 않고 질문을 보존한다 · %s', async mode => {
+  const log = mkdtempSync(join(tmpdir(),'wwg-config-'))
+  dirs.push(log)
+  const file = join(log,'calls')
+  const { dir, manager } = setup({ args:[FAKE,file,'effort','set-' + mode] })
+  const view = await manager.open(dir,null,'fake')
+  await manager.models(view.key)
+  await expect(manager.setModel(view.key,'b/two')).rejects.toThrow()
+  expect(view).toMatchObject({ model:'a/one',effort:'xhigh' })
+  await expect(manager.send(view.key,'보류할 글',[],false,undefined,'deep')).rejects.toThrow()
+  expect(view).toMatchObject({ model:'a/one',effort:'xhigh', state:'idle' })
+  expect(view.entries).toEqual([])
+  expect(readFileSync(file,'utf8')).not.toContain('session/prompt')
+})
+
+test('모델 변경 중에 보낸 질문이 이전 모델 전용 강도를 이어받지 않고 설정 응답 후에만 도착한다', async () => {
+  const { dir, manager, calls } = setupEffort()
+  const view = await manager.open(dir,null,'fake')
+  await manager.models(view.key)
+  expect(view.effort).toBe('xhigh')
+  const change = manager.setModel(view.key,'b/two')
+  await manager.send(view.key,'토큰만')
+  await manager.send(view.key,'실시간')
+  await change
+  expect(view).toMatchObject({ model:'b/two',effort:null })
+  expect(view.outbox?.paused).toBeUndefined()
+  await vi.waitFor(() => expect(!view.outbox && view.state === 'idle').toBe(true))
+  expect(calls().slice(2).map(c => c.value ?? c.method)).toEqual(['b/two','session/prompt','session/prompt'])
+  expect(view.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['토큰만','실시간'])
+})
+
+test('일괄 입력 직전 선택한 강도 변경이 확인된 뒤 한 번만 전송한다', async () => {
+  const { dir, manager, calls } = setupEffort()
+  const view = await manager.open(dir,null,'fake')
+  await manager.models(view.key)
+  const change = manager.setEffort(view.key,'deep')
+  await manager.send(view.key,'실시간')
+  await change
+  await vi.waitFor(() => expect(!view.outbox && view.state === 'idle').toBe(true))
+  expect(calls().slice(2).map(c => c.value ?? c.method)).toEqual(['deep','session/prompt'])
+  expect(view.effort).toBe('deep')
+})
+
+test('강도 확인이 실패한 후속 질문은 재개를 연달아 눌러도 본문을 한 번만 전송한다', async () => {
+  const { manager, dir, calls } = setupEffort('retry-effort')
+  const view = await manager.open(dir, null, 'fake')
+  await manager.models(view.key)
+  await manager.send(view.key,'실시간')
+  await manager.send(view.key,'토큰만',[],false,undefined,'deep')
+  await vi.waitFor(() => expect(view.outbox?.paused).toContain('강도'))
+  expect(view.outbox?.items).toMatchObject([{ preview:'토큰만',effort:'deep' }])
+  expect(calls().filter(c => c.method === 'session/prompt')).toHaveLength(1)
+  const id = view.outbox!.items[0].id
+  const resume = () => manager.followup(view.key,id,'resume')
+  const attempts = await Promise.allSettled([resume(),resume()])
+  expect(attempts.map(r => r.status)).toEqual(['fulfilled','rejected'])
+  await vi.waitFor(() => expect(!view.outbox && view.state === 'idle').toBe(true))
+  expect(view.effort).toBe('deep')
+  expect(view.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['실시간','토큰만'])
+  expect(calls().slice(2).map(c => c.value ?? c.method)).toEqual(['session/prompt','deep','deep','session/prompt'])
 })
 
 test('ACP에서 기본 모델을 다시 골라도 처음 받은 기본 강도를 잊지 않는다', async () => {
@@ -260,6 +340,82 @@ test('ACP에서 모델을 고를 수 없는 경우와 로그인이 필요한 경
   await expect(login.manager.cliModels('fake', false)).rejects.toThrow('로그인이 필요합니다')
 })
 
+test.each(['load-reply','resume'])('복원 응답이 요청한 세션과 맞지 않으면 대기 메시지를 보내지 않는다 · %s', async mode => {
+  const dir = mkdtempSync(join(tmpdir(),'wwg-restore-'))
+  dirs.push(dir)
+  const replies = [{ sessionId:'foreign' }, { sessionId:null }, [], false, '', { sessionId:'original' }, null, {}]
+  for (const [i, reply] of replies.entries()) {
+    const log = join(dir, String(i) + '.log')
+    const sdk = acpSdk({ id:'fake', name:'Fake', command:process.execPath, args:[FAKE,log,mode,JSON.stringify(reply)] },
+      createSessionIndex(join(dir,'sessions.json')))
+    const queue = createQueue<never>()
+    const run = sdk.query({ prompt:queue.iterable, options:{ cwd:dir, env:{ PATH:process.env.PATH }, resume:'original' } })
+    queue.push({ type:'user', message:{ role:'user', content:'토큰만' } } as never)
+    queue.end()
+    let error = ''
+    try { for await (const _ of run) { /* 종료까지 소비 */ } }
+    catch (err) { error = String(err) }
+    finally { run.close() }
+    const calls = readFileSync(log,'utf8').trim().split('\n').map(s => JSON.parse(s))
+    const sent = calls.filter(c => c.method === 'session/prompt')
+    const valid = reply === null || (typeof reply === 'object' && !Array.isArray(reply) &&
+      (!('sessionId' in reply) || reply.sessionId === 'original'))
+    expect(sent.map(c => c.sessionId), JSON.stringify(reply)).toEqual(valid ? ['original'] : [])
+    if (valid) expect(error).toBe('')
+    else expect(error).toContain('세션 복원')
+  }
+})
+
+test('세션이 열리기 전의 도구 요청과 잘못된 세션 ID로 보낸 요청은 승인 대상에서 제외한다', async () => {
+  for (const mode of ['permission','permission-ids']) {
+    const { dir, manager } = setup({ args:[FAKE,'',mode], approval:'auto' })
+    const view = await manager.open(dir, null, 'fake')
+    await vi.waitFor(() => expect(view.health?.connection).toBe('connected'), { timeout:1200 })
+    expect(view.pending).toEqual([])
+    if (mode === 'permission-ids') {
+      await manager.send(view.key, '확인')
+      await vi.waitFor(() => expect(view.state).toBe('idle'))
+      expect(lines(view)).toContain('assistant: cancelled,cancelled,cancelled,cancelled,cancelled,selected')
+    }
+  }
+})
+
+test('대화가 없는 상태에서 모델 설정 요청에 끼어든 권한 요청은 거절한다', async () => {
+  const { dir, manager } = setup({ args:[FAKE,'','permission-idle'], approval:'auto' })
+  const view = await manager.open(dir, null, 'fake')
+  await vi.waitFor(() => expect(view.health?.connection).toBe('connected'))
+  await manager.setModel(view.key, 'b/two')
+  expect(view.pending).toEqual([])
+})
+
+test('같은 RPC 승인을 동시에 재전송해도 최초의 사용자 선택 하나만 전달한다', async () => {
+  const { dir, manager } = setup({ args:[FAKE,'','permission-repeat'] })
+  const view = await manager.open(dir, null, 'fake')
+  for (const answer of ['allow','deny'] as const) {
+    await manager.send(view.key, '동일')
+    await vi.waitFor(() => expect(view.pending).toHaveLength(1))
+    manager.answer(view.key, view.pending[0].id, { kind:answer })
+    await vi.waitFor(() => expect(view.state).toBe('idle'))
+    expect(lines(view).at(-1)).toBe(answer === 'allow' ? 'assistant: once' : 'assistant: no')
+  }
+  await manager.send(view.key, '충돌')
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(view.pending).toEqual([])
+  expect(lines(view).at(-1)).toBe('assistant: cancelled')
+})
+
+test.each([null, false, 0, '', 'other-session','fake-1'])('명시된 응답 세션이 다르면 해당 결과와 사용량을 반영하지 않는다 · %j', async id => {
+  const { dir, manager } = setup({ args:[FAKE,'','prompt-session',JSON.stringify(id)] })
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key,'확인')
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  if (id === 'fake-1') expect(view.usage).toMatchObject({ inputTokens:123, outputTokens:45 })
+  else {
+    expect(view.usage).toBeNull()
+    expect(lines(view).join(' ')).toContain('응답의 세션')
+  }
+})
+
 test('자동 허용 CLI도 모델 목록만 읽을 때는 도구 사용을 허용하지 않는다', async () => {
   const { manager } = setup({ args: [FAKE, '', 'permission'], approval: 'auto' })
   expect(await manager.cliModels('fake', false)).toHaveLength(2)
@@ -349,6 +505,22 @@ test('HTTP MCP 지원 CLI로 열어도 위임 서버를 넣지 않고 입력을 
   expect(view).not.toHaveProperty('dotDelegation')
 })
 
+test.each(['빈 토큰 보고', '합계 토큰 보고'])('최종 사용량이 불완전해도 텍스트 계측기가 앞서 받은 수치를 지우지 않는다 · %s', async prompt => {
+  const { dir, manager, usage, events } = setup()
+  const view = await manager.open(dir, null, 'fake')
+  await manager.send(view.key, prompt)
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  const estimated = prompt === '빈 토큰 보고'
+  expect(view.turnUsage).toEqual({ inputTokens:23, outputTokens:7, totalTokens:30, cachedTokens:3 })
+  expect(view.turnUsageInterim).toBe(estimated)
+  expect(view.turnLive).toMatchObject({ phase:'done', estimated })
+  expect(view.turnLive?.outputTokens).toBeGreaterThan(0)
+  if (!estimated) expect(view.turnLive?.outputTokens).toBe(7)
+  const reports = events.flatMap(e => e.type === 'patch' && e.key === view.key && e.patch.turnUsage ? [e.patch.turnUsage] : [])
+  expect(reports.every(r => r.outputTokens === 7)).toBe(true)
+  expect(usage.report(Date.now()).providers[0].today).toEqual({ inputTokens:23, outputTokens:7, costUsd:null })
+})
+
 test('응답 중 보고된 컨텍스트와 토큰을 즉시 표시하고 최종값만 저장하며 다음 전송 때 초기화한다', async () => {
   const { dir, manager, usage, events } = setup()
   const view = await manager.open(dir, null, 'fake')
@@ -418,6 +590,36 @@ test('잘못된 이미지로 파일 사본 생성이 실패해도 대화에 전�
   await expect(manager.send(view.key, '저장 전', [attachedPng, { ...attachedPng, data: 'aGk=' }])).rejects.toThrow('이미지 파일 형식')
   expect(view.entries).toHaveLength(0)
   expect(view.state).toBe('idle')
+})
+
+test('첫 질문의 추론 강도를 바꾸는 동안 연달아 보낸 질문이 앞서지 않는다', async () => {
+  const { dir, manager, calls } = setupEffort()
+  const v = await manager.open(dir, null, 'fake')
+  await manager.models(v.key)
+  const first = manager.send(v.key, '실시간', [], false, undefined, 'deep')
+  const second = manager.send(v.key, '토큰만', [], false, undefined, 'xhigh')
+  expect((await Promise.allSettled([first, second])).map(r => r.status)).toEqual(['fulfilled', 'fulfilled'])
+  await vi.waitFor(() => expect(v.state === 'idle' && !v.outbox).toBe(true))
+  expect(v.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['실시간', '토큰만'])
+  expect(calls().slice(2).map(c => c.value ?? c.method)).toEqual(['deep', 'session/prompt', 'xhigh', 'session/prompt'])
+})
+
+test('추론 강도 변경 중 전송을 중단하면 다음 글은 선택한 강도로 보관하고 재개 시 한 번만 보낸다', async () => {
+  const { dir, manager, calls } = setupEffort()
+  const v = await manager.open(dir, null, 'fake')
+  await manager.models(v.key)
+  const first = expect(manager.send(v.key, '준비 중', [], false, undefined, 'deep')).rejects.toThrow('중단')
+  const next = manager.send(v.key, '토큰만')
+  expect(manager.isActive(v.key)).toBe(true)
+  expect(v.outbox?.items.map(i => i.effort)).toEqual(['deep'])
+  await manager.interrupt(v.key)
+  await Promise.all([first, next])
+  expect(calls().some(c => c.method === 'session/prompt')).toBe(false)
+  expect(v.outbox?.paused).toContain('중단')
+  await manager.followup(v.key, v.outbox!.items[0].id, 'resume')
+  await vi.waitFor(() => expect(v.state === 'idle' && !v.outbox).toBe(true))
+  expect(calls().slice(2).map(c => c.value ?? c.method)).toEqual(['deep', 'session/prompt'])
+  expect(v.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['토큰만'])
 })
 
 test('응답 중 추가한 글마다 강도를 보관하고 앞선 결과 이후에만 CLI 설정과 전송을 순서대로 실행한다', async () => {
@@ -694,6 +896,41 @@ test('DeepSeek를 하위 에이전트로 부르면 본문보다 먼저 추론·�
   expect(child.turnUsage?.totalTokens).toBe(34)
 })
 
+test('단계별 토큰이 없어도 ACP가 확정한 출력량을 DeepSeek 속도 표시와 활동 요약에 함께 반영한다', async () => {
+  const { dir, manager } = setup({ id:'deepseek', args:[FAKE,'','dsh-stream','acp-only'] })
+  const parent = await manager.open(dir,null)
+  const view = await manager.openSubagent({ parent:parent.key, title:'출력', task:'토큰', agent:'deepseek' })
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(view.turnUsage).toEqual({ inputTokens:24, outputTokens:10, totalTokens:34 })
+  expect(view.turnUsageInterim).toBe(false)
+  expect(view.turnLive).toMatchObject({ phase:'done', outputTokens:10, estimated:false })
+  expect(parent.subagents?.[0]?.turnLive).toEqual(view.turnLive)
+})
+
+test.each([true, false])('DeepSeek 추정치는 해당 차례의 원본 기록으로만 확정한다 · 최신 기록 %s', async current => {
+  const { dir, index, usage } = setup()
+  const deepseek = acpSdk({ id:'deepseek', name:'dsh', command:process.execPath, args:[FAKE,'','dsh-stream','estimated'] }, index)
+  const total = { inputTokens:24, outputTokens:10, costUsd:null }
+  const exact = { inputTokens:24, outputTokens:10, totalTokens:34, cachedTokens:5, thoughtTokens:6 }
+  const dshMeter = vi.fn(async () => ({ total, last:total, time:current ? Date.now() : 1, turnUsage:exact }))
+  const manager = new SessionManager({
+    sdk:{} as Sdk, env:{}, usage, agents:{ deepseek }, dshMeter, emit:vi.fn(), readGit:async () => NO_GIT,
+  })
+  managers.push(manager)
+  const view = await manager.open(dir,null,'deepseek')
+  await manager.send(view.key, '원본 확인')
+  await vi.waitFor(() => expect(view.state).toBe('idle'))
+  expect(dshMeter).toHaveBeenCalledWith('fake-1',8)
+  if (current) {
+    expect(view.turnUsage).toEqual(exact)
+    expect(view.turnUsageInterim).toBe(false)
+    expect(view.turnLive).toMatchObject({ phase:'done', outputTokens:10, estimated:false })
+  } else {
+    expect(view.turnUsage).toBeNull()
+    expect(view.turnLive).toMatchObject({ phase:'done', estimated:true })
+  }
+})
+
 test('Codex는 실제 응답 조각으로 속도를 계산하고 컨텍스트와 최종 사용량을 중복 반영하지 않는다', async () => {
   const { dir, manager, events, usage } = setup({ id: 'codex' })
   const view = await manager.open(dir, null, 'fake')
@@ -780,6 +1017,36 @@ test.each([true,false])('인증 실패 시 남은 글을 지키고 직접 보류
   expect(v.outbox).toBeUndefined()
 })
 
+test('인증 서비스의 일시 장애는 다음 질문을 막지 않고 만료된 토큰은 한 번만 재개한다', async () => {
+  const { manager, dir, calls } = lifecycle()
+  const v = await manager.open(dir, null, 'fake')
+  const questions = ['인증 서비스 오류', '인증 서비스 시간 초과', '만료 오류', '보관한 글']
+  for (const text of questions) await manager.send(v.key, text)
+  const sent = () => calls().filter(c => c.method === 'session/prompt').map(c => c.prompt)
+  await vi.waitFor(() => expect(v.outbox?.paused).toContain('로그인'))
+  expect(sent()).toEqual(questions.slice(0,3))
+  expect(v.outbox?.items.map(item => item.preview)).toEqual(['보관한 글'])
+  await manager.followup(v.key, v.outbox!.items[0].id, 'resume')
+  await vi.waitFor(() => expect(lines(v).at(-1)).toBe('assistant: a/one 보관한 글'))
+  expect(sent()).toEqual(questions)
+  expect(v.outbox).toBeUndefined()
+})
+
+test.each(['상태 코드', '프록시 뒤'])('ACP가 보낸 HTTP 오류 코드를 대기열에도 적용해 503은 계속하고 401에서만 멈춘다 · %s', async phase => {
+  const { manager, dir, calls } = lifecycle()
+  const v = await manager.open(dir,null,'fake')
+  const questions = [phase + ' 장애', phase + ' 만료', '다음 질문']
+  for (const text of questions) await manager.send(v.key,text)
+  const sent = () => calls().filter(c => c.method === 'session/prompt').map(c => c.prompt)
+  await vi.waitFor(() => expect(v.outbox?.paused).toContain('로그인'))
+  expect(sent()).toEqual(questions.slice(0,2))
+  expect(v.outbox?.items.map(q => q.preview)).toEqual(['다음 질문'])
+  await manager.followup(v.key,v.outbox!.items[0].id,'resume')
+  await vi.waitFor(() => expect(lines(v).at(-1)).toBe('assistant: a/one 다음 질문'))
+  expect(sent()).toEqual(questions)
+  expect(v.outbox).toBeUndefined()
+})
+
 test('실행 중 종료 시 같은 세션과 모델을 복원하고 아직 보내지 않은 글만 자동 전송한다', async () => {
   const { manager, dir, calls } = lifecycle()
   const v = await manager.open(dir, null, 'fake')
@@ -798,6 +1065,18 @@ test('실행 중 종료 시 같은 세션과 모델을 복원하고 아직 보�
   expect(calls().filter(c => c.method === 'session/prompt').map(c => c.prompt)).toEqual(['실행 중 종료','두 번째','복원 중 추가'])
   expect(calls().filter(c => c.method === 'session/load')).toMatchObject([{ sessionId: 'fake-1' }])
   expect(v.usage?.outputTokens).toBe(6)
+})
+
+test('상태 조회 시간과 연결 시간 초과로 종료된 프로세스는 이미 넘긴 글을 반복하지 않고 후속 질문만 복원한다', async () => {
+  const { manager, dir, calls } = lifecycle()
+  const v = await manager.open(dir, null, 'fake')
+  const questions = ['상태 조회 지연','응답 시간 초과 뒤 종료','남은 질문']
+  for (const text of questions) await manager.send(v.key,text)
+  await vi.waitFor(() => expect(lines(v).at(-1)).toBe('assistant: a/one 남은 질문'), { timeout:4000 })
+  expect(calls().filter(c => c.method === 'session/prompt').map(c => c.prompt)).toEqual(questions)
+  expect(calls().filter(c => c.method === 'session/load')).toMatchObject([{ sessionId:'fake-1' }])
+  expect(v.entries.filter(e => e.kind === 'error')).toHaveLength(2)
+  expect(v.outbox).toBeUndefined()
 })
 
 test('연속 종료 시 복원을 한 번만 시도하고 남은 글은 수동 재개할 때까지 보존한다', async () => {
@@ -1031,4 +1310,35 @@ test.each(['old','refuse','permission','worker'])('내장 배정 서버 수명�
     } else expect(JSON.stringify(messages)).toContain('받은 글 일반 질문')
   }
   if (mode !== 'worker') await expect(fetch(opens[0].mcpServers[0].url)).rejects.toThrow()
+})
+
+test.each(['foreign','partial','login','service'])('기존 ACP 세션의 HTTP MCP 등록을 다시 시도할 수 있는 오류만 구분한다 · %s', async mode => {
+  const dir = mkdtempSync(join(tmpdir(),'wwg-resume-'))
+  dirs.push(dir)
+  const log = join(dir,'calls')
+  const sdk = acpSdk({ id:'fake', name:'Fake', command:process.execPath, args:[FAKE,log,'supportsHttp',mode] },
+    createSessionIndex(join(dir,'sessions.json')))
+  const queue = createQueue<never>()
+  const run = sdk.query({ prompt:queue.iterable, options:{ cwd:dir, env:{ PATH:process.env.PATH }, resume:'fake-1' },
+    teamBridge:{ propose:vi.fn(), accepts:() => false } })
+  queue.push({ type:'user', message:{ role:'user', content:'한 번만' } } as never)
+  queue.end()
+  const messages = []
+  let error = ''
+  try {
+    for await (const msg of run) messages.push(msg)
+  } catch (err) { error = String(err) }
+  finally { run.close() }
+  const calls = readFileSync(log,'utf8').trim().split('\n').map(s => JSON.parse(s))
+  const opens = calls.filter(c => c.method === 'session/load')
+  const sent = calls.filter(c => c.method === 'session/prompt')
+  expect(opens[0].mcpServers).toHaveLength(1)
+  expect(opens).toHaveLength(mode === 'foreign' ? 2 : 1)
+  expect(sent).toHaveLength(mode === 'foreign' ? 1 : 0)
+  if (mode === 'foreign') {
+    expect(error).toBe('')
+    expect(opens[1].mcpServers).toEqual([])
+    expect(JSON.stringify(messages)).not.toContain('unrelated-secret')
+  } else expect(error).toContain('MCP not supported')
+  await expect(fetch(opens[0].mcpServers[0].url)).rejects.toThrow()
 })

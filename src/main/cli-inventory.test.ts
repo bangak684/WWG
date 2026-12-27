@@ -403,6 +403,42 @@ test('Muse는 런처의 버전 파일만 신뢰하지 않고 같은 버전의 �
   expect(execFile).not.toHaveBeenCalled()
 })
 
+test('Muse 런처로 연결된 별칭은 실제 설치 폴더의 본체만 읽고 업데이트와 삭제를 제안하지 않는다', async () => {
+  const f = fixture()
+  const def = preset('muse')
+  const launcher = f.file(f.cli('muse'), 'MUSE_LAUNCHER_INSTALL:-0\nupdate_binary "$dir"\nmuse-stable')
+  const alias = f.link(launcher, join(f.prefix, 'bin/muse'))
+  const path = [dirname(alias), f.bin].join(delimiter)
+  const scanner = new CliScanner(path, f.roots)
+  f.file(join(dirname(alias), '.muse-version'), '9.9.9')
+  f.file(join(dirname(alias), 'muse-bin-9.9.9'))
+  f.file(f.cli('.muse-version'), '1.2.3')
+  const binary = f.cli('muse-bin-1.2.3')
+  const store = createAgentStore(join(f.home, 'agents.json'), path, createSessionIndex(join(f.home, 'sessions.json')), { roots:f.roots })
+  const location = () => store.settings().find(a => a.id === 'muse')
+  const manager = { busyAgent: () => false, agentChanged:vi.fn(), cliModels:vi.fn(async () => []) }
+  for (const target of [undefined, launcher, f.file(f.cli('npx'))]) {
+    if (target) f.link(target, binary)
+    expect((await scanner.inspect(def, true)).info).toMatchObject({ installation:'missing', path:alias, update:false })
+    expect(location()).toMatchObject({ installed:false, enabled:false })
+    expect((await scanner.providers([def], new Set())).find(c => c.catalogId === 'muse')?.path).toBeNull()
+    expect(await scanner.connectionKey(def)).toBeUndefined()
+    expect((await store.maintenance.manage('checkSelected', ['muse'], async () => true, manager)).results[0].state).toBe('skipped')
+  }
+  unlinkSync(binary)
+  f.file(binary)
+  const row = await scanner.inspect(def, true)
+  expect(row.info).toMatchObject({ installation:'installed', path:alias, version:'1.2.3', versionSource:'package', update:false, uninstall:false })
+  expect(row.installer).toBeUndefined()
+  expect(location()).toMatchObject({ installed:true, enabled:true })
+  const key = await scanner.connectionKey(def)
+  f.file(binary, 'replacement')
+  expect(await scanner.connectionKey(def)).not.toBe(key)
+  expect(manager.cliModels).not.toHaveBeenCalled()
+  expect(execFile).not.toHaveBeenCalled()
+  expect(existsSync(f.marker)).toBe(false)
+})
+
 test('이름을 흉내 낸 등록 항목, 변경한 인자, 스크립트, 외부 링크와 공용 실행기는 실행하지 않는다', async () => {
   const f = fixture()
   const path = f.file(f.cli('agy'), native)

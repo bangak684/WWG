@@ -49,6 +49,26 @@ test('cancelAll은 대기 중인 요청을 모두 푼다', async () => {
   expect(p.list()).toEqual([])
 })
 
+test('지금 차례의 승인 취소와 실행 종료를 구분하고 종료 뒤에는 자동 허용하지 않는다', async () => {
+  const autoAllow = vi.fn((name: string) => name === 'Read')
+  const changed = vi.fn()
+  const p = new PendingRequests(changed, { autoAllow })
+  const waiting = p.ask('Edit', {}, opts('edit'))
+  p.cancelAll()
+  expect((await waiting).behavior).toBe('deny')
+  expect((await p.ask('Read', {}, opts('next'))).behavior).toBe('allow')
+  const other = p.ask('Edit', {}, opts('again'))
+  p.close()
+  p.close()
+  expect((await other).behavior).toBe('deny')
+  autoAllow.mockClear()
+  changed.mockClear()
+  expect(await p.ask('Read', {}, opts('late'))).toEqual({ behavior:'deny', message:CANCEL_MESSAGE })
+  expect(autoAllow).not.toHaveBeenCalled()
+  expect(changed).not.toHaveBeenCalled()
+  expect(p.list()).toEqual([])
+})
+
 test('요청 종류와 맞지 않는 답은 거부로 처리한다', async () => {
   const p = new PendingRequests(() => {})
   const perm = p.ask('Bash', { command: 'rm' }, opts('r1'))

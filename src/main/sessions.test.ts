@@ -42,7 +42,9 @@ function fakeQuery(params: { prompt: AsyncIterable<{ message: { content: unknown
   }
 }
 
-function setup(over: { teamMembers?: ConstructorParameters<typeof SessionManager>[0]['teamMembers']; delegate?: ConstructorParameters<typeof SessionManager>[0]['delegate']; confirmAccess?: (message:string, button:string) => Promise<boolean>; agents?: Record<string, unknown>; sessions?: unknown[]; messages?: unknown[]; providers?: unknown; library?: (agent: string) => Record<string, unknown>; usage?: unknown; compact?: unknown; context?: Record<string, unknown> } = {}) {
+type SubagentHooks = NonNullable<ConstructorParameters<typeof SessionManager>[0]['subagents']>
+
+function setup(over: { turns?: { available(): Promise<boolean> }; subagents?: SubagentHooks; teamMembers?: ConstructorParameters<typeof SessionManager>[0]['teamMembers']; delegate?: ConstructorParameters<typeof SessionManager>[0]['delegate']; confirmAccess?: (message:string, button:string) => Promise<boolean>; agents?: Record<string, unknown>; sessions?: unknown[]; messages?: unknown[]; providers?: unknown; library?: (agent: string) => Record<string, unknown>; usage?: unknown; compact?: unknown; context?: Record<string, unknown> } = {}) {
   const clock = { now: NOW }
   const runs: ReturnType<typeof fakeQuery>[] = []
   const sdk = {
@@ -53,6 +55,8 @@ function setup(over: { teamMembers?: ConstructorParameters<typeof SessionManager
   }
   const events: WwgEvent[] = []
   const manager = new SessionManager({
+    turns: over.turns as never,
+    subagents: over.subagents,
     confirmAccess: over.confirmAccess,
     delegate: over.delegate,
     teamMembers: over.teamMembers,
@@ -155,6 +159,55 @@ test('같은 세션을 두 번 열면 같은 화면 상태를 돌려준다', asy
   expect(sdk.getSessionMessages).toHaveBeenCalledWith('s1', { dir: DIR })
 })
 
+test('목록, 불러오는 중, 열어 둔 상태 모두 다른 작업공간에서 같은 ID로 대화를 열지 않는다', async () => {
+  const { manager, sdk } = setup({ sessions:[{ sessionId:'s1',summary:'보관할 대화',lastModified:NOW }] })
+  await manager.list(DIR)
+  await expect(manager.open('/other','s1')).rejects.toThrow('작업공간')
+  expect(sdk.getSessionMessages).not.toHaveBeenCalled()
+  const loading = manager.open(DIR,'s1')
+  await expect(manager.open('/other','s1')).rejects.toThrow('작업공간')
+  const view = await loading
+  await expect(manager.open('/other','s1')).rejects.toThrow('작업공간')
+  expect(await manager.open(DIR,'s1')).toBe(view)
+  expect(sdk.getSessionMessages).toHaveBeenCalledOnce()
+})
+
+test.each(['new','history','child'])('닫기 전에 요청한 비동기 열기는 폴더를 늦게 읽어도 실행기를 다시 만들지 않는다 · %s', async kind => {
+  const { sdk } = setup()
+  const other = setup({ sessions:[{ sessionId:'s1', summary:'test', lastModified:NOW }] }).sdk
+  let release!: () => void
+  const reading = new Promise<GitInfo>(resolve => { release = () => resolve(NO_GIT) })
+  const readGit = vi.fn(async () => NO_GIT)
+  const m = new SessionManager({ sdk:sdk as unknown as Sdk, agents:{ fake:other as unknown as Sdk }, env:{}, emit:vi.fn(), readGit })
+  const parent = await m.open(DIR,null)
+  await m.list(DIR)
+  readGit.mockReturnValueOnce(reading)
+  const pending = kind === 'child' ? m.openSubagent({ parent:parent.key, agent:'fake', task:'할 일', title:'제목' })
+    : m.open(DIR,kind === 'new' ? null : 's1','fake')
+  const result = pending.then(() => 'opened', e => e.message)
+  await m.closeAll()
+  release()
+  await flush()
+  expect(other.query).not.toHaveBeenCalled()
+  expect(await result).toContain('취소')
+  expect(m.activeCount()).toBe(0)
+  const next = await m.open(DIR,null,'fake')
+  expect(next.agent).toBe('fake')
+  await m.closeAll()
+})
+
+test('이미 완료된 폴더 조회를 인계하는 사이에 종료해도 새 프로세스를 만들지 않는다', async () => {
+  const { sdk } = setup()
+  const m = new SessionManager({ sdk:sdk as unknown as Sdk, agents:{ fake:sdk as unknown as Sdk },
+    env:{}, emit:vi.fn(), readGit:() => Promise.resolve(NO_GIT) })
+  const result = m.open(DIR,null,'fake').then(() => '열림', err => err.message)
+  await Promise.resolve()
+  await m.closeAll()
+  const message = await result
+  if (sdk.query.mock.calls.length) expect(sdk.query.mock.results[0].value.close).toHaveBeenCalled()
+  else expect(message).toContain('취소')
+})
+
 test('지난 세션에서 보내면 resume으로 시작한다', async () => {
   const { manager, runs } = setup({ messages: history })
   const { key } = await manager.open(DIR, 's1')
@@ -211,6 +264,36 @@ test('closeAll이 대기 요청을 풀고 실행을 닫는다', async () => {
   expect(manager.activeCount()).toBe(0)
 })
 
+test('종료한 CLI가 보낸 늦은 권한 요청은 같은 번호의 다음 세션에 영향을 주지 않는다', async () => {
+  const { manager, runs } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '처음')
+  const ask = (i: number) => runs[i].params.options.canUseTool('Read', { i }, { signal:new AbortController().signal, toolUseID:'same' })
+  await manager.closeAll()
+  const late = ask(0)
+  expect(view.pending).toEqual([])
+  await expect(late).resolves.toEqual({ behavior:'deny', message:CANCEL_MESSAGE })
+  await manager.send(view.key, '다음')
+  const current = ask(1)
+  await expect(ask(0)).resolves.toEqual({ behavior:'deny', message:CANCEL_MESSAGE })
+  expect(view.pending).toMatchObject([{ id:'same', input:{ i:1 } }])
+  await manager.closeAll()
+  await expect(current).resolves.toEqual({ behavior:'deny', message:CANCEL_MESSAGE })
+})
+
+test('실행기 하나가 종료 오류를 내도 나머지 실행과 승인 대기는 모두 정리한다', async () => {
+  const { manager, runs } = setup()
+  const views = await Promise.all([manager.open(DIR, null), manager.open(DIR + '-other', null)])
+  for (const v of views) await manager.send(v.key, '시작')
+  const waiting = runs.map(run => run.params.options.canUseTool('Read', {}, { signal:new AbortController().signal, toolUseID:'r' }))
+  runs[0].close.mockImplementationOnce(() => { throw new Error('private') })
+  await expect(manager.closeAll()).resolves.toBeUndefined()
+  expect(await Promise.all(waiting)).toEqual(views.map(() => ({ behavior:'deny', message:CANCEL_MESSAGE })))
+  expect(manager.activeCount()).toBe(0)
+  await manager.closeAll()
+  for (const run of runs) expect(run.close).toHaveBeenCalledOnce()
+})
+
 test('실행 전에 고른 모드는 시작 옵션으로 넘긴다', async () => {
   const { manager, runs } = setup()
   const view = await manager.open(DIR, null)
@@ -253,6 +336,28 @@ test('모양이 틀린 메시지가 와도 세션이 죽지 않는다', async ()
   quiet.mockRestore()
   expect(added(view.key).at(-1)).toMatchObject({ kind: 'assistant', text: '네' })
   expect(view.state).toBe('running')
+})
+
+test('중단 처리 도중 늦은 도구 승인 요청은 거절하고 다음 차례의 승인만 다시 받는다', async () => {
+  const { manager, runs } = setup()
+  const v = await manager.open(DIR,null)
+  await manager.send(v.key,'실행')
+  const run = runs[0]
+  run.emit(init)
+  const ask = () => run.params.options.canUseTool('Read', {}, { signal:new AbortController().signal, toolUseID:'read' })
+  await manager.interrupt(v.key)
+  const late = ask()
+  expect(v.pending).toEqual([])
+  await expect(late).resolves.toEqual({ behavior:'deny', message:CANCEL_MESSAGE })
+  run.emit({ type:'result', subtype:'error_during_execution', is_error:true, errors:['작업을 중단했습니다.'] })
+  run.emit(turnEnd[1])
+  await flush()
+  await manager.send(v.key,'다시')
+  const current = ask()
+  expect(v.pending.map(item => item.id)).toEqual(['read'])
+  manager.answer(v.key,'read',{ kind:'allow' })
+  await expect(current).resolves.toMatchObject({ behavior:'allow' })
+  await manager.closeAll()
 })
 
 test('중단하면 SDK에 알리고 대기 요청을 푼다', async () => {
@@ -303,6 +408,9 @@ test('쉬는 세션의 프로바이더를 바꾸면 다음 전송에서 새 환�
   await flush()
   expect(() => manager.setProvider(view.key, 'login')).toThrow('실행 중에는')
   runs[0].emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+  await flush()
+  expect(() => manager.setProvider(view.key, 'login')).toThrow('실행 중에는')
+  runs[0].emit(turnEnd[0])
   await flush()
   expect(() => manager.setProvider(view.key, 'nope')).toThrow('모르는 사용 CLI')
   manager.setProvider(view.key, 'login')
@@ -401,6 +509,16 @@ test('지난 세션을 열면 저장해 둔 사용량이 보이고, 이어 한 �
   runs[0].emit({ type: 'result', subtype: 'success', is_error: false, result: '', total_cost_usd: 2.5, modelUsage: {} })
   await flush()
   expect(record).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', fresh: false }))
+  expect(view.usage).toEqual({ costUsd:2.5, inputTokens:5, outputTokens:1 })
+  expect(view.turnUsage).toBeNull()
+  runs[0].emit(turnEnd[1])
+  await flush()
+  await manager.send(view.key, '토큰만 보고')
+  runs[0].emit({ ...turnEnd[0], modelUsage:{ m:{ inputTokens:7, outputTokens:2 } } })
+  await flush()
+  expect(view.usage).toEqual({ costUsd:2.5, inputTokens:7, outputTokens:2 })
+  expect(view.turnUsage).toEqual({ inputTokens:2, outputTokens:1, totalTokens:3 })
+  await manager.closeAll()
 })
 
 test('이미지를 붙여 보내면 이미지 블록과 글이 함께 간다', async () => {
@@ -453,12 +571,48 @@ test('파일 되돌리기를 취소하면 미리 보기만 하고 끝낸다', as
   expect(runs[0].rewindFiles).toHaveBeenCalledTimes(1)
 })
 
+test('Claude 파일 복원 확인 중 같은 폴더의 전송과 중복 복원을 막고 확인 뒤 시작된 작업을 다시 검사한다', async () => {
+  const { manager, runs } = setup({ messages:history })
+  const view = await manager.open(DIR, 's1')
+  const other = await manager.open(DIR + '/nested', null)
+  await expect(manager.rewind(view.key, 'u1', async () => {
+    await expect(manager.send(other.key, '겹치는 요청')).rejects.toThrow('파일 복원')
+    await expect(manager.rewind(view.key, 'u1', async () => true)).rejects.toThrow(REWIND_BUSY)
+    runs[0].emit({ type:'system', subtype:'task_started', task_id:'build' })
+    await flush()
+    return true
+  })).rejects.toThrow(REWIND_BUSY)
+  expect(runs[0].rewindFiles).toHaveBeenCalledOnce()
+  runs[0].emit({ type:'system', subtype:'background_tasks_changed', tasks:[] })
+  await flush()
+  await manager.send(other.key, '다음 요청')
+  expect(runs).toHaveLength(2)
+  await manager.closeAll()
+})
+
+test('작업만 남은 세션에서는 파일을 되돌리거나 프로바이더를 바꿔 실행을 끊지 않는다', async () => {
+  const { manager, runs } = setup({ messages:history, providers:fakeProviders() })
+  const v = await manager.open(DIR, 's1')
+  await manager.send(v.key,'실행')
+  runs[0].emit({ type:'system', subtype:'task_started', task_id:'ongoing' })
+  turnEnd.forEach(runs[0].emit)
+  await flush()
+  expect(v.state).toBe('idle')
+  await expect(manager.rewind(v.key,'u1',async () => true)).rejects.toThrow(REWIND_BUSY)
+  expect(() => manager.setProvider(v.key,'login')).toThrow('실행 중에는')
+  expect(runs[0].close).not.toHaveBeenCalled()
+  await manager.closeAll()
+})
+
 test('체크포인트가 없거나 바뀐 파일이 없으면 묻지 않고 알린다', async () => {
   const { manager, runs } = setup({ messages: history })
   await manager.open(DIR, 's1')
   const ask = vi.fn(async () => true)
   await manager.send('s1', '이어서') // 실행을 띄운다
   runs[0].emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+  await flush()
+  await expect(manager.rewind('s1', 'u1', ask)).rejects.toThrow(REWIND_BUSY)
+  runs[0].emit(turnEnd[0])
   await flush()
   runs[0].rewindFiles.mockResolvedValueOnce({ canRewind: false })
   await expect(manager.rewind('s1', 'u1', ask)).rejects.toThrow(NO_CHECKPOINT)
@@ -517,6 +671,30 @@ const sent = async (run: { params: { prompt: AsyncIterable<{ message: { content:
 }
 const LIMIT = { maxTokens: 100_000, idleMinutes: null }
 const IDLE = { maxTokens: null, idleMinutes: 60 }
+
+test('압축 여부 확인 중 프로세스를 닫으면 늦게 도착한 결과가 실행 상태를 남기지 않는다', async () => {
+  const { manager, runs, sdk } = setup({ messages:history, compact:LIMIT })
+  let release!: () => void
+  sdk.query.mockImplementationOnce(params => {
+    const run = fakeQuery(params)
+    run.getContextUsage.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ totalTokens:120_000 })
+    }))
+    runs.push(run)
+    return run
+  })
+  const view = await manager.open(DIR, 's1')
+  const sending = manager.send(view.key, '다음 글')
+  await flush()
+  expect(manager.isActive(view.key)).toBe(true)
+  await manager.closeAll()
+  release()
+  await expect(sending).rejects.toThrow('종료')
+  expect(view.state).toBe('idle')
+  expect(manager.activeCount()).toBe(0)
+  expect(runs[0].close).toHaveBeenCalledOnce()
+  expect(await runs[0].params.prompt[Symbol.asyncIterator]().next()).toMatchObject({ done:true })
+})
 
 test('최대 길이를 넘은 대화는 다음 글 앞에 /compact를 먼저 보낸다', async () => {
   const { manager, runs } = setup({ messages: history, compact: LIMIT, context: { percentage: 60, totalTokens: 120_000 } })
@@ -599,9 +777,15 @@ test('압축에 실패하면 까닭을 남기고 다음 글에서 다시 따진�
   expect(await sent(runs[0], 4)).toEqual(['/compact', '하나', '/compact', '둘'])
 })
 
-test('사용량을 묻지 못하면 압축 없이 글을 보낸다', async () => {
+test.each([true,false])('사용량을 묻지 못하면 압축 없이 글을 보낸다 · 즉시 실패 %s', async immediate => {
   const { manager, runs, sdk } = setup({ messages: history, compact: LIMIT })
-  sdk.query.mockImplementationOnce((params: Parameters<typeof fakeQuery>[0]) => { const q = fakeQuery(params); q.getContextUsage.mockRejectedValue(new Error('x')); runs.push(q); return q })
+  sdk.query.mockImplementationOnce((params: Parameters<typeof fakeQuery>[0]) => {
+    const q = fakeQuery(params)
+    if (immediate) q.getContextUsage.mockImplementation(() => { throw new Error('사용량을 읽지 못했습니다.') })
+    else q.getContextUsage.mockRejectedValue(new Error('x'))
+    runs.push(q)
+    return q
+  })
   await manager.open(DIR, 's1')
   await manager.send('s1', '이어서')
   expect(await sent(runs[0], 1)).toEqual(['이어서'])
@@ -637,6 +821,201 @@ test('압축하는 동안에는 화면 상태에 압축 중이라고 알린다',
 })
 
 const turnEnd = [{ type: 'result', subtype: 'success', is_error: false, result: '끝' }, { type: 'system', subtype: 'session_state_changed', state: 'idle' }]
+
+test.each([undefined, '연결 지연', [null, '잠시 뒤 다시 시도하세요']].map(errors => ({ errors })))('오류 목록이 손상된 결과도 차례를 마치고 대기 질문을 한 번만 보낸다 · %j', async ({ errors }) => {
+  const { manager, runs } = setup()
+  const v = await manager.open(DIR, null)
+  await manager.send(v.key, '첫 글')
+  const run = runs[0]
+  run.emit(init)
+  await manager.send(v.key, '두 번째 글', [], false, undefined, undefined, DEFAULT_TEAM)
+  run.emit(turnEnd[1])
+  await flush()
+  expect(v.state).toBe('running')
+  expect(v.outbox?.items).toHaveLength(1)
+  run.emit({ type:'result', subtype:'error_during_execution', is_error:true, errors })
+  run.emit(turnEnd[1])
+  await flush()
+  expect(v.entries.filter(e => e.kind === 'error')).toHaveLength(1)
+  expect(v.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['첫 글','두 번째 글'])
+  expect(v.outbox).toBeUndefined()
+  turnEnd.forEach(run.emit)
+  await flush()
+  expect(manager.activeCount()).toBe(0)
+  await manager.closeAll()
+})
+
+test('사용량 조회와 저장이 모두 실패해도 다음 질문을 보내고 원본 오류를 기록하지 않는다', async () => {
+  const secret = 'access_token=should-not-appear-in-logs'
+  const record = vi.fn(() => { throw new Error(secret) })
+  const { manager, runs } = setup({ usage:{ record, of:() => null } })
+  const v = await manager.open(DIR, null)
+  const output = vi.spyOn(console,'error').mockImplementation(() => {})
+  try {
+    await manager.send(v.key,'하나')
+    const run = runs[0]
+    run.emit(init)
+    await manager.send(v.key,'둘',[],false,undefined,undefined,DEFAULT_TEAM)
+    run.getContextUsage.mockImplementationOnce(() => { throw new Error(secret) })
+    run.emit({ ...turnEnd[0], total_cost_usd:1 })
+    run.emit(turnEnd[1])
+    await flush()
+    expect(v.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['하나','둘'])
+    expect(record).toHaveBeenCalledOnce()
+    expect(v.usage?.costUsd).toBe(1)
+    expect(v.outbox).toBeUndefined()
+    expect(output.mock.calls.flat().map(String).join(' ')).not.toContain(secret)
+    run.emit({ ...turnEnd[0], total_cost_usd:2 })
+    run.emit(turnEnd[1])
+    await flush()
+    expect(v.state).toBe('idle')
+    expect(output.mock.calls.flat().map(String).join(' ')).not.toContain(secret)
+  } finally {
+    output.mockRestore()
+    await manager.closeAll()
+  }
+})
+
+test('두 질문을 한 응답으로 처리하면 남은 질문을 즉시 한 번만 전송한다', async () => {
+  const { manager, runs } = setup()
+  const v = await manager.open(DIR,null)
+  await manager.send(v.key,'주제')
+  await manager.send(v.key,'조건')
+  const ids = v.entries.filter(e => e.kind === 'user').map(e => e.id)
+  await manager.send(v.key,'다음',[],false,undefined,undefined,DEFAULT_TEAM)
+  const run = runs[0]
+  run.emit(init)
+  run.emit({ ...turnEnd[0], user_message_uuids:ids, user_message_uuid:ids.at(-1) })
+  run.emit(turnEnd[1])
+  await flush()
+  expect(v.outbox).toBeUndefined()
+  expect(await sent(run,3)).toEqual(['주제','조건','다음'])
+  await manager.closeAll()
+})
+
+test.each([false,true])('하나의 결과로 함께 처리한 글만 완료하고 후속 질문을 한 번 보낸다 · 오류 %s', async failed => {
+  const { manager, runs } = setup()
+  const v = await manager.open(DIR, null)
+  for (const text of ['첫 글','두 번째','세 번째']) await manager.send(v.key,text)
+  await manager.send(v.key,'후속',[],false,undefined,undefined,DEFAULT_TEAM)
+  const [a,b,c] = v.entries.filter(e => e.kind === 'user').map(e => e.id)
+  const run = runs[0]
+  run.emit(init)
+  const merged = { ...turnEnd[0], uuid:'첫 결과', user_message_uuid:c, user_message_uuids:[a,c,c,'다른 글'],
+    ...(failed && { subtype:'error_during_execution', is_error:true, errors:['일시 오류'] }) }
+  run.emit(merged)
+  run.emit(turnEnd[1])
+  await flush()
+  expect(v.outbox?.items).toHaveLength(1)
+  // 결과의 uuid가 바뀌었더라도 이미 처리한 입력을 다시 세지 않는다.
+  run.emit({ ...merged, uuid:'재수신' })
+  run.emit(turnEnd[1])
+  await flush()
+  expect(v.outbox?.items).toHaveLength(1)
+  run.emit({ ...turnEnd[0], user_message_uuid:b })
+  run.emit(turnEnd[1])
+  await flush()
+  expect(v.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['첫 글','두 번째','세 번째','후속'])
+  expect(v.outbox).toBeUndefined()
+  expect(v.entries.filter(e => e.kind === 'error')).toHaveLength(failed ? 1 : 0)
+  run.emit({ ...merged, uuid:'다시' })
+  run.emit(turnEnd[1])
+  await flush()
+  expect(v.state).toBe('running')
+  run.emit({ ...turnEnd[0], user_message_uuid:v.turnId })
+  run.emit(turnEnd[1])
+  await flush()
+  expect(manager.activeCount()).toBe(0)
+  await manager.closeAll()
+})
+
+test('압축 명령과 본문은 서로 다른 식별자를 사용하고 각각의 결과가 있어야 전송을 재개한다', async () => {
+  const { manager, runs } = setup({ messages:history, compact:LIMIT, context:{ percentage:60, totalTokens:120_000 } })
+  const v = await manager.open(DIR, 's1')
+  await manager.send(v.key, '이어서')
+  const run = runs[0]
+  const iterator = run.params.prompt[Symbol.asyncIterator]()
+  const compact = (await iterator.next()).value
+  const prompt = (await iterator.next()).value
+  expect(compact.uuid).toMatch(UUID)
+  expect(prompt.uuid).toBe(v.turnId)
+  expect(prompt.uuid).not.toBe(compact.uuid)
+  run.emit(init)
+  await manager.send(v.key,'후속',[],false,undefined,undefined,DEFAULT_TEAM)
+  run.emit({ ...turnEnd[0], user_message_uuid:compact.uuid })
+  run.emit({ ...turnEnd[0], user_message_uuid:compact.uuid })
+  run.emit(turnEnd[1])
+  await flush()
+  expect(v.outbox?.items).toHaveLength(1)
+  run.emit({ ...turnEnd[0], user_message_uuid:prompt.uuid })
+  run.emit(turnEnd[1])
+  await flush()
+  expect(v.outbox).toBeUndefined()
+  expect(v.entries.filter(e => e.kind === 'user' && e.text === '후속')).toHaveLength(1)
+  await manager.closeAll()
+})
+
+test('이전 결과의 UUID를 다시 받으면 진행 중인 다음 응답을 완료 처리하지 않는다', async () => {
+  const { manager, runs } = setup()
+  const v = await manager.open(DIR, null)
+  for (const text of ['첫 글','둘째','마지막']) await manager.send(v.key,text,[],false,undefined,undefined,DEFAULT_TEAM)
+  const run = runs[0]
+  run.emit(init)
+  const finish = (uuid:string) => {
+    run.emit({ ...turnEnd[0], uuid })
+    run.emit(turnEnd[1])
+    return flush()
+  }
+  await finish('first')
+  await finish('first')
+  expect(v.entries.filter(e => e.kind === 'user').map(e=>e.text)).toEqual(['첫 글','둘째'])
+  expect(v.outbox?.items).toHaveLength(1)
+  await finish('second')
+  expect(v.entries.filter(e => e.kind === 'user').map(e=>e.text)).toEqual(['첫 글','둘째','마지막'])
+  expect(v.outbox).toBeUndefined()
+  await finish('third')
+  expect(manager.activeCount()).toBe(0)
+  await manager.closeAll()
+})
+
+test.each([true,false])('압축 확인 중 중단한 대기 질문은 전송하거나 대화에 복제하지 않는다 · 중단 뒤 idle %s', async earlyIdle => {
+  const { manager, runs } = setup({ compact:LIMIT })
+  const view = await manager.open(DIR,null)
+  await manager.send(view.key,'첫 글')
+  const original = view.turnId
+  const run = runs[0]
+  run.emit(init)
+  run.emit({ ...assistant('one',[{ type:'text',text:'답변' }]), context_usage:{ percentage:10 } })
+  await flush()
+  await manager.send(view.key,'한 번만',[],false,undefined,undefined,DEFAULT_TEAM)
+  const id = view.outbox!.items[0].id
+  let release!: () => void
+  run.getContextUsage.mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve({ percentage:10, totalTokens:1000 })
+  }))
+  turnEnd.forEach(run.emit)
+  await flush()
+  expect(release).toBeTypeOf('function')
+  await manager.interrupt(view.key)
+  if (earlyIdle) {
+    run.emit(turnEnd[1])
+    await flush()
+  }
+  release()
+  await flush()
+  expect(view.outbox?.paused).toBeTruthy()
+  expect(view.outbox?.items.map(q => q.id)).toEqual([id])
+  expect(view.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['첫 글'])
+  expect(view.turnId).toBe(original)
+  await manager.followup(view.key,id,'resume')
+  await flush()
+  expect(view.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['첫 글','한 번만'])
+  expect(view.outbox).toBeUndefined()
+  turnEnd.forEach(run.emit)
+  await flush()
+  await manager.closeAll()
+  expect(await sent(run,2)).toEqual(['첫 글','한 번만'])
+})
 
 test.each([true, false])('중단 후 전송은 현재 응답이 끝난 뒤 선택한 질문과 나머지를 한 번씩 보낸다 · idle 먼저 %s', async idleFirst => {
   const { manager, runs, added } = setup()
@@ -746,6 +1125,31 @@ function setupEffort() {
   return test
 }
 
+test('대기 질문 강도 적용 오류는 자격 증명을 가리고 재시도는 원문을 한 번만 보낸다', async () => {
+  const { manager, runs, events } = setupEffort()
+  const view = await manager.open(DIR, null)
+  await manager.models(view.key)
+  await manager.send(view.key, '첫 글')
+  const run = runs.at(-1)!
+  run.emit(init)
+  await flush()
+  const text = '요청 원문 refresh_token=original-message-kept'
+  await manager.send(view.key, text, [], false, undefined, 'high', DEFAULT_TEAM)
+  const id = view.outbox!.items[0].id
+  run.applyFlagSettings.mockRejectedValueOnce(new Error('설정 실패 refresh_token=cli-private-value'))
+  turnEnd.forEach(run.emit)
+  await flush()
+  expect(view.outbox?.paused).toContain('설정 실패')
+  expect(JSON.stringify(events)).not.toContain('cli-private-value')
+  await manager.followup(view.key, id, 'resume')
+  await flush()
+  expect(view.outbox).toBeUndefined()
+  expect(await sent(run,2)).toEqual(['첫 글',text])
+  turnEnd.forEach(run.emit)
+  await flush()
+  await manager.closeAll()
+})
+
 test('Claude는 세션별로 고른 강도로 시작하고 실행 중 변경·거절·기본 복원을 반영한다', async () => {
   const { manager, runs } = setupEffort()
   const view = await manager.open(DIR, null)
@@ -811,6 +1215,30 @@ test('Claude가 다시 알린 실제 강도와 모델에 맞춰 다음 실행의
   runs[2].emit({ ...init, effort: null })
   await flush()
   expect(view.effort).toBeNull()
+})
+
+test.each(['provider','acp','invalidate','closed'])('모델 조회가 늦게 끝나도 이전 연결의 목록을 돌려주거나 적용하지 않는다 · %s', async mode => {
+  const other = setup()
+  const { manager, sdk, patches } = setup({ agents:{ fake:other.sdk }, providers:fakeProviders() })
+  const acp = mode === 'acp'
+  const view = await manager.open(DIR, null, acp ? 'fake' : 'claude')
+  const q = acp ? other.runs[0] : fakeQuery({ prompt:{ async *[Symbol.asyncIterator]() {} }, options:{} })
+  if (acp) { q.emit(init); await flush() }
+  else sdk.query.mockReturnValueOnce(q)
+  let complete!: () => void
+  const original = await q.supportedModels()
+  q.supportedModels.mockClear().mockImplementation(() => new Promise(resolve => { complete = () => resolve(original) }))
+  const result = manager.models(view.key)
+  await vi.waitFor(() => expect(q.supportedModels).toHaveBeenCalledOnce())
+  if (mode === 'provider') manager.setProvider(view.key,'login')
+  if (mode === 'acp') manager.setAgent(view.key,'claude')
+  if (mode === 'invalidate') manager.invalidateModels('claude:bedrock')
+  if (mode === 'closed') manager.agentChanged('claude',true)
+  const count = patches(view.key).length
+  complete()
+  expect(await result).toEqual([])
+  expect(patches(view.key)).toHaveLength(count)
+  await manager.closeAll()
 })
 
 test('프로세스가 없는 Claude 세션도 모델 목록을 읽고, 고른 모델로 시작한다', async () => {
@@ -883,6 +1311,63 @@ test('ACP 초기화가 늦어지거나 중간에 실패해도 도착한 기록�
   await manager.closeAll()
 })
 
+test('모델 변경 응답을 기다리는 동안 겹친 변경을 막고 입력은 새 모델에서 한 번씩 보낸다', async () => {
+  const other = setup()
+  const { manager, added } = setup({ agents:{fake:other.sdk} })
+  const view = await manager.open(DIR,null,'fake')
+  const run = other.runs[0]
+  run.emit({ ...init,model:'old' })
+  await flush()
+  let ready!: () => void
+  run.setModel.mockImplementationOnce(() => new Promise(resolve => { ready = resolve }))
+  const changing = manager.setModel(view.key,'picked')
+  await flush()
+  expect(run.setModel).toHaveBeenCalledOnce()
+  expect(manager.isActive(view.key)).toBe(true)
+  await expect(manager.setModel(view.key,'other')).rejects.toThrow()
+  await manager.send(view.key,'변경 중 첫 질문')
+  await manager.send(view.key,'이어서')
+  expect(view.outbox?.items).toHaveLength(2)
+  expect(added(view.key)).toEqual([])
+  ready()
+  await changing
+  await flush()
+  expect(view.model).toBe('picked')
+  expect(view.outbox?.items).toHaveLength(1)
+  turnEnd.forEach(run.emit)
+  await flush()
+  expect(await sent(run,2)).toEqual(['변경 중 첫 질문','이어서'])
+  expect(view.outbox).toBeUndefined()
+  expect(added(view.key).filter(e => e.kind === 'user')).toHaveLength(2)
+  await manager.closeAll()
+})
+
+test('모델 변경이 거절되면 대기 질문을 보관하고 명시적으로 재개한 뒤 한 번만 전달한다', async () => {
+  const other = setup()
+  const { manager, added } = setup({ agents:{fake:other.sdk} })
+  const view = await manager.open(DIR,null,'fake')
+  const run = other.runs[0]
+  run.emit({ ...init,model:'old' })
+  await flush()
+  let fail!: (e:Error) => void
+  run.setModel.mockImplementationOnce(() => new Promise((_resolve,reject) => { fail = reject }))
+  const changing = manager.setModel(view.key,'unknown')
+  await flush()
+  await manager.send(view.key,'모델 확인 뒤')
+  fail(new Error('거절 token=private-model'))
+  await expect(changing).rejects.toThrow('거절')
+  expect(view.outbox?.paused).toBeTruthy()
+  expect(JSON.stringify(view.outbox)).not.toContain('private-model')
+  expect(added(view.key)).toEqual([])
+  const id = view.outbox!.items[0].id
+  await manager.followup(view.key,id,'resume')
+  await flush()
+  expect(await sent(run,1)).toEqual(['모델 확인 뒤'])
+  expect(added(view.key).filter(e => e.kind === 'user')).toHaveLength(1)
+  expect(view.model).toBe('old')
+  await manager.closeAll()
+})
+
 test('새 ACP 세션은 초기화 뒤에 고른 모델을 적용하고 기본 모델로 돌아갈 수 있다', async () => {
   const other = setup()
   const { manager } = setup({ agents: { fake: other.sdk } })
@@ -943,6 +1428,66 @@ test('세션 없이 Claude 연결별로 목록을 기억하고 다시 읽을 때
   }
 })
 
+test('손상된 SDK 모델 목록은 세션과 연결 확인의 캐시에 남기지 않는다', async () => {
+  const { manager, sdk } = setup()
+  const bad = fakeQuery({ prompt:{ async *[Symbol.asyncIterator]() {} }, options:{} })
+  bad.supportedModels.mockResolvedValueOnce([{ value:'bad\nprivate-marker', displayName:'Bad', description:'', supportsAutoMode:true }])
+  sdk.query.mockReturnValueOnce(bad)
+  const view = await manager.open(DIR, null)
+  await expect(manager.models(view.key)).rejects.toThrow('모델 목록 응답')
+  expect(bad.close).toHaveBeenCalledOnce()
+  expect(await manager.models(view.key)).toMatchObject([{ value:'claude-opus-5-5' }])
+  expect(sdk.query).toHaveBeenCalledTimes(2)
+})
+
+test.each([
+  { supportsAutoMode:'false' }, { supportsFastMode:1 }, { supportsEffort:'true' }, { resolvedModel:'' },
+  { supportsEffort:true, supportedEffortLevels:['high','high'] }, { supportedEffortLevels:[null] },
+])('모델 선택지로 변환하기 전 SDK 원본의 잘못된 지원 정보는 거절한다 · %j', async fields => {
+  const { manager, sdk } = setup()
+  const bad = fakeQuery({ prompt:{ async *[Symbol.asyncIterator]() {} }, options:{} })
+  bad.supportedModels.mockResolvedValueOnce([{ value:'a', displayName:'A', description:'', ...fields }] as never)
+  sdk.query.mockReturnValueOnce(bad)
+  await expect(manager.cliModels('claude', true)).rejects.toThrow('모델 목록 응답')
+  expect(bad.close).toHaveBeenCalledOnce()
+  expect(await manager.cliModels('claude', false)).toMatchObject([{ value:'claude-opus-5-5' }])
+  expect(sdk.query).toHaveBeenCalledTimes(2)
+})
+
+test('모델 목록은 진행 중인 조회를 공유하고 완료 5분 뒤와 시계 역행 시 갱신한다', async () => {
+  const { manager, clock, runs } = setup()
+  const load = () => manager.cliModels('claude:login', false)
+  const pending = load()
+  clock.now += 60_000
+  expect(load()).toBe(pending)
+  await pending
+  clock.now += 299_999
+  await load()
+  expect(runs).toHaveLength(1)
+  clock.now++
+  await load()
+  expect(runs).toHaveLength(2)
+  clock.now--
+  await load()
+  expect(runs).toHaveLength(3)
+})
+
+test('이전에 시작한 모델 조회가 뒤늦게 실패해도 강제 갱신 결과를 보존한다', async () => {
+  const { sdk, manager, runs } = setup()
+  const q = fakeQuery({ prompt: { async *[Symbol.asyncIterator]() {} }, options: {} })
+  let fail!: (error: Error) => void
+  q.supportedModels.mockImplementation(() => new Promise((_, reject) => { fail = reject }))
+  sdk.query.mockReturnValueOnce(q)
+  const old = expect(manager.cliModels('claude', false)).rejects.toThrow('이전 계정')
+  const fresh = manager.cliModels('claude', true)
+  await fresh
+  fail(new Error('이전 계정'))
+  await old
+  expect(manager.cliModels('claude', false)).toBe(fresh)
+  expect(runs).toHaveLength(1)
+  expect(manager.busyAgent('claude')).toBe(false)
+})
+
 test('Claude 연결마다 하네스 작업 상태를 함께 보호하고 설치본 변경 시 모든 연결의 모델을 다시 읽는다', async () => {
   const { manager, runs } = setup()
   const ids = ['claude:login','claude:p-1']
@@ -955,6 +1500,26 @@ test('Claude 연결마다 하네스 작업 상태를 함께 보호하고 설치�
   manager.agentChanged('claude',false,true)
   await Promise.all(ids.map(cli => manager.cliModels(cli,false)))
   expect(runs).toHaveLength(4)
+})
+
+test('종료 시 강제 새로고침 전후의 임시 모델 조회를 모두 닫고 늦은 목록을 캐시하지 않는다', async () => {
+  const { sdk, manager } = setup()
+  const queries = [1,2].map(() => {
+    const q = fakeQuery({ prompt:{ async *[Symbol.asyncIterator]() {} }, options:{} })
+    q.supportedModels.mockImplementation(() => new Promise(() => {}))
+    sdk.query.mockReturnValueOnce(q)
+    return q
+  })
+  const settled = Promise.allSettled([manager.cliModels('claude', false), manager.cliModels('claude', true)])
+  expect(manager.busyAgent('claude')).toBe(true)
+  await manager.closeAll()
+  for (const q of queries) expect(q.close).toHaveBeenCalledOnce()
+  expect((await settled).map(r => r.status)).toEqual(['rejected','rejected'])
+  expect(manager.busyAgent('claude')).toBe(false)
+  await expect(manager.cliModels('claude',false)).resolves.toHaveLength(1)
+  expect(sdk.query).toHaveBeenCalledTimes(3)
+  await manager.closeAll()
+  for (const q of queries) expect(q.close).toHaveBeenCalledOnce()
 })
 
 test('모델 목록을 20초 안에 받지 못하면 닫고 다음에 다시 묻는다', async () => {
@@ -972,6 +1537,206 @@ test('모델 목록을 20초 안에 받지 못하면 닫고 다음에 다시 묻
   } finally {
     vi.useRealTimers()
   }
+})
+
+test('백그라운드 작업은 현재 차례가 쉬어도 활성으로 세고 빈 목록이 오면 대기 질문을 한 번만 보낸다', async () => {
+  const { manager, runs } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '검사')
+  const run = runs[0]
+  run.emit(init)
+  const snapshot = (tasks: unknown[]) => run.emit({ type:'system', subtype:'background_tasks_changed', tasks })
+  snapshot([{ task_id:'검사', run_id:'01' }, { task_id:'감시', run_id:'02', ambient:true }])
+  run.emit({ type:'system', subtype:'task_started', task_id:'검사', run_id:'01', is_backgrounded:false })
+  turnEnd.forEach(run.emit)
+  await flush()
+  expect(view.state).toBe('idle')
+  expect(manager.isActive(view.key)).toBe(true)
+  expect(manager.busyAgent('claude')).toBe(true)
+  expect(manager.activeCount()).toBe(1)
+  await manager.send(view.key, '후속 질문', [], false, undefined, undefined, DEFAULT_TEAM)
+  expect(view.outbox?.items).toHaveLength(1)
+  run.emit({ type:'system', subtype:'background_tasks_changed', session_id:'다른 세션', tasks:[] })
+  snapshot([{ task_id:'감시', run_id:'01', ambient:true }])
+  await flush()
+  expect(view.tasks).toMatchObject([{ id:'검사', status:'running' }])
+  expect(view.outbox?.items).toHaveLength(1)
+  snapshot([])
+  snapshot([])
+  run.emit({ type:'system', subtype:'task_started', task_id:'검사', run_id:'01' })
+  await flush()
+  expect(view.tasks).toEqual([])
+  run.emit({ type:'system', subtype:'task_notification', task_id:'검사', run_id:'01', status:'completed' })
+  await flush()
+  expect(view.tasks).toEqual([])
+  expect(view.outbox).toBeUndefined()
+  expect(view.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['검사','후속 질문'])
+  turnEnd.forEach(run.emit)
+  await flush()
+  expect(manager.activeCount()).toBe(0)
+  await manager.closeAll()
+})
+
+test.each([null, undefined, false, '', ' ', 'other', 'wrong\nsecret-marker'])('이전 대화의 초기화 ID가 일치하지 않으면 원래 ID와 대기 질문을 유지한다 · %#', async id => {
+  const { manager, runs } = setup({ messages:history })
+  const v = await manager.open(DIR,'s1')
+  await manager.send(v.key,'계속')
+  await manager.send(v.key,'보관할 질문',[],false,undefined,undefined,DEFAULT_TEAM)
+  const run = runs[0]
+  run.emit({ ...assistant('before', [{ type:'text', text:'외부 대화' }]), session_id:'other' })
+  run.emit({ ...init, session_id:id })
+  run.emit({ ...assistant('after', [{ type:'text', text:'외부 대화' }]), session_id:'other' })
+  await flush()
+  expect(v.sessionId).toBe('s1')
+  expect(v.state).toBe('error')
+  expect(v.outbox?.items.map(item => item.preview)).toEqual(['보관할 질문'])
+  expect(v.outbox?.paused).toBeTruthy()
+  expect(run.close).toHaveBeenCalledOnce()
+  expect(JSON.stringify(v.entries)).not.toMatch(/외부 대화|secret-marker/)
+  await manager.followup(v.key,v.outbox!.items[0].id,'resume')
+  await flush()
+  expect(runs[1].params.options.resume).toBe('s1')
+  runs[1].emit(init)
+  turnEnd.forEach(runs[1].emit)
+  await flush()
+  expect(v.entries.filter(e => e.kind === 'user' && e.text === '보관할 질문')).toHaveLength(1)
+  expect(v.outbox).toBeUndefined()
+  await manager.closeAll()
+})
+
+test('다른 세션의 완료와 상태 알림으로 현재 질문이나 대기열을 끝내지 않는다', async () => {
+  const { manager, runs } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '시작')
+  const run = runs[0]
+  run.emit(init)
+  await manager.send(view.key, '대기', [], false, undefined, undefined, DEFAULT_TEAM)
+  const result = { ...turnEnd[0], uuid:'result' }
+  run.emit({ ...assistant('external', [{ type:'text', text:'외부 대화' }]), session_id:'other' })
+  run.emit({ type:'stream_event', session_id:'other', parent_tool_use_id:null,
+    event:{ type:'content_block_delta', index:0, delta:{ type:'text_delta', text:'외부 스트림' } } })
+  run.emit({ ...result, session_id:'other' })
+  run.emit({ ...turnEnd[1], session_id:'other' })
+  await flush()
+  expect(view.outbox?.items).toHaveLength(1)
+  expect(view.streamingText).toBe('')
+  expect(view.entries.some(e => e.kind === 'assistant' && e.text === '외부 대화')).toBe(false)
+  run.emit({ ...result, session_id:'s1' })
+  await flush()
+  expect(view.outbox?.items).toHaveLength(1)
+  run.emit({ ...turnEnd[1], session_id:'s1' })
+  await flush()
+  expect(view.outbox).toBeUndefined()
+  expect(view.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['시작','대기'])
+  await manager.closeAll()
+})
+
+test('파일 복원 지점 준비 중 협업을 취소해도 리드가 실행 중으로 남지 않는다', async () => {
+  let release!: () => void
+  const { manager, runs } = setup({ turns:{ available:() => new Promise(resolve => {
+    release = () => resolve(false)
+  }) } })
+  const view = await manager.open(DIR, null)
+  manager.holdForTeam(view.key, 'team')
+  const sending = manager.send(view.key, '계획', [], false, { id:'team', stage:'plan', instructions:'계획' })
+  await flush()
+  expect(manager.isActive(view.key)).toBe(true)
+  await manager.releaseTeam('team', undefined, { status:'canceled', text:'중단' })
+  release()
+  await expect(sending).rejects.toThrow('중단')
+  expect(view.teamId).toBeUndefined()
+  expect(view.state).toBe('idle')
+  expect(manager.activeCount()).toBe(0)
+  expect(runs[0].close).toHaveBeenCalledOnce()
+  expect(await runs[0].params.prompt[Symbol.asyncIterator]().next()).toMatchObject({ done:true })
+})
+
+test('협업을 취소하면 결과 뒤에 남은 리드의 백그라운드 작업을 닫고 질문을 보관한다', async () => {
+  const { manager, runs } = setup()
+  const view = await manager.open(DIR, null)
+  manager.holdForTeam(view.key, 'team')
+  await manager.send(view.key, '계획', [], false, { id:'team', stage:'plan', instructions:'계획' })
+  runs[0].emit(init)
+  runs[0].emit({ type:'system', subtype:'task_started', task_id:'계속' })
+  turnEnd.forEach(runs[0].emit)
+  await flush()
+  await manager.send(view.key, '대기')
+  await manager.releaseTeam('team', undefined, { status:'canceled', text:'중단' })
+  await flush()
+  expect(runs[0].close).toHaveBeenCalledOnce()
+  expect(view.tasks).toEqual([])
+  expect(view.outbox?.items).toHaveLength(1)
+  expect(view.outbox?.paused).toBeTruthy()
+  expect(view.teamId).toBeUndefined()
+  await manager.followup(view.key, view.outbox!.items[0].id, 'resume')
+  await flush()
+  expect(runs).toHaveLength(2)
+  expect(view.entries.filter(e => e.kind === 'user').map(e => e.text)).toEqual(['계획','대기'])
+  await manager.closeAll()
+})
+
+test('도구 위임 도중 연결이 끊기면 하위 작업 실패와 아직 보내지 않은 질문을 함께 남긴다', async () => {
+  const hooks: Parameters<SubagentHooks>[0][] = []
+  const { manager, runs } = setup({ subagents: ctx => { hooks.push(ctx); return {} } })
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '위임')
+  runs[0].emit({ ...init, supportsResume:true })
+  hooks[0].sessionId?.({ id:'codex' }, 'worker')
+  turnEnd.forEach(runs[0].emit)
+  await flush()
+  expect(manager.hasRunningWork()).toBe(true)
+  await manager.send(view.key, '대기', [], false, undefined, undefined, DEFAULT_TEAM)
+  runs[0].close()
+  await flush()
+  expect(view.subagents?.[0].state).toBe('error')
+  expect(manager.hasRunningWork()).toBe(false)
+  expect(view.outbox?.paused).toBeTruthy()
+  expect(view.outbox?.items).toHaveLength(1)
+  expect(view.health?.connection).toBe('lost')
+  expect(view.state).toBe('error')
+  await manager.closeAll()
+})
+
+test('재개한 작업에는 이전 실행의 늦은 종료 알림을 적용하지 않으며 일시중지되면 자동 세션을 닫는다', async () => {
+  const { manager, runs } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '검사', [], true)
+  const run = runs[0]
+  run.emit(init)
+  const task = { type:'system', task_id:'one' }
+  run.emit({ ...task, subtype:'task_started', run_id:'002', description:'재개' })
+  run.emit({ ...task, subtype:'task_notification', run_id:'001', status:'failed' })
+  run.emit({ ...task, subtype:'task_notification', reason:'unfinished_at_resume', status:'stopped' })
+  run.emit({ ...task, subtype:'task_started', run_id:'001', description:'이전' })
+  turnEnd.forEach(run.emit)
+  await flush()
+  expect(view.tasks).toEqual([{ id:'one', description:'재개', kind:'task', status:'running' }])
+  expect(run.close).not.toHaveBeenCalled()
+  run.emit({ ...task, subtype:'task_updated', run_id:'002', patch:{ status:'paused' } })
+  await flush()
+  expect(run.close).toHaveBeenCalledOnce()
+  expect(view.tasks).toEqual([])
+  await manager.closeAll()
+})
+
+test('화면에 표시되지 않는 21번째 실행이 남아 있으면 자동 세션을 일찍 닫지 않는다', async () => {
+  const { manager, runs } = setup()
+  const view = await manager.open(DIR, null)
+  await manager.send(view.key, '검사', [], true)
+  const run = runs[0]
+  run.emit(init)
+  for (let i=0; i<21; i++) run.emit({ type:'system', subtype:'task_started', task_id:String(i) })
+  turnEnd.forEach(run.emit)
+  await flush()
+  expect(view.tasks).toHaveLength(20)
+  for (let i=1; i<21; i++) run.emit({ type:'system', subtype:'task_notification', task_id:String(i), status:'completed' })
+  await flush()
+  expect(view.tasks.map(t => t.id)).toEqual(['0'])
+  expect(run.close).not.toHaveBeenCalled()
+  run.emit({ type:'system', subtype:'task_notification', task_id:'0', status:'completed' })
+  await flush()
+  expect(run.close).toHaveBeenCalledOnce()
+  await manager.closeAll()
 })
 
 test('실행 중인 하위 작업이 있으면 깨어 있고 프로세스 종료 후 재시작해도 이전 작업은 세지 않는다', async () => {
@@ -1036,6 +1801,26 @@ test('같은 목표를 각 도구와 답변마다 다시 보내지 않고 할 �
   expect(patches(key).flatMap(p => p.summary ? [p.summary.todos[0]?.status] : [])).toEqual([undefined, 'pending', 'completed'])
 })
 
+test('이전 연결에서 늦게 끝난 패스트 모드 설정을 새 계정에 적용하지 않는다', async () => {
+  const { manager, runs } = setup({ providers:fakeProviders() })
+  const view = await manager.open(DIR,null)
+  await manager.send(view.key, '질문')
+  const q = runs[0]
+  q.emit(init)
+  turnEnd.forEach(msg => q.emit(msg))
+  await flush()
+  let finish!: () => void
+  q.applyFlagSettings.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const pending = manager.setFastMode(view.key, true)
+  await vi.waitFor(() => expect(q.applyFlagSettings).toHaveBeenCalledOnce())
+  manager.setProvider(view.key, 'login')
+  finish()
+  await pending
+  expect(view.fastMode).toBe(false)
+  await manager.send(view.key,'다음')
+  expect(runs[1].params.options.settings?.fastMode).toBeUndefined()
+})
+
 test('패스트 모드는 Claude 세션에서만 켜고, 다음 실행 옵션에도 넘긴다', async () => {
   const { manager, runs } = setup()
   const view = await manager.open(DIR, null)
@@ -1061,6 +1846,184 @@ test('멘션한 스킬은 CLI에 맞는 안내를 글에 덧붙이고 화면의 
   expect(sent.value.message.content).toContain('mcp__wwg__load_skill with skill "pdf"')
   const added = events.flatMap((e) => (e.type === 'ops' && e.key === v.key ? e.ops.flatMap((o) => (o.op === 'add' ? [o.entry] : [])) : []))
   expect(added.find((e) => e.kind === 'user')?.text).toBe('$pdf 파일을 요약해줘')
+})
+
+test('멈춘 하위 질문은 상위 답변을 막지 않으면서 상위 세션을 닫아 함께 잃지 않게 한다', async () => {
+  const other = setup()
+  const { manager, runs } = setup({ agents:{ codex:other.sdk }, sessions:[{ sessionId:'s1',summary:'상위',lastModified:1 }] })
+  await manager.list(DIR)
+  const parent = await manager.open(DIR,'s1')
+  const child = await manager.openSubagent({ parent:parent.key, title:'검사', agent:'codex', task:'1차' })
+  const run = other.runs[0]
+  run.emit({ ...init,session_id:'child' })
+  await flush()
+  await manager.send(child.key,'다음 질문')
+  const id = child.outbox!.items[0].id
+  await manager.followup(child.key,id,'pause')
+  turnEnd.forEach(run.emit)
+  await flush()
+  expect(parent.subagents?.[0].state).toBe('idle')
+  expect(manager.busyAgent('claude')).toBe(true)
+  const confirm = vi.fn(async () => false)
+  await expect(manager.remove('s1',confirm)).rejects.toThrow('실행 중')
+  expect(confirm).not.toHaveBeenCalled()
+  await manager.send(parent.key,'이어서')
+  expect(await sent(runs[0],1)).toEqual(['이어서'])
+  turnEnd.forEach(runs[0].emit)
+  await flush()
+  expect(child.outbox?.items).toMatchObject([{ id, preview:'다음 질문' }])
+  await manager.followup(child.key,id,'remove')
+  expect(manager.activeCount()).toBe(0)
+  expect(manager.busyAgent('claude')).toBe(false)
+  await manager.closeAll()
+})
+
+test('수동 하위 세션의 승인과 백그라운드 작업이 모두 끝나기까지 부모 한 건만 활성으로 센다', async () => {
+  const children: ReturnType<typeof fakeQuery>[] = []
+  const agents = { codex:{ query(params: Parameters<typeof fakeQuery>[0]) {
+    const run = fakeQuery(params)
+    children.push(run)
+    return run
+  } } }
+  const { manager, runs, clock } = setup({ agents })
+  const parent = await manager.open(DIR, null)
+  const launch = (title:string) => manager.openSubagent({ parent:parent.key, title, agent:'codex', task:title })
+  const [first, second] = await Promise.all([launch('검사'), launch('검토')])
+  children.forEach((run,i) => run.emit({ ...init, session_id:'child-' + i }))
+  const answer = children[0].params.options.canUseTool('Bash', {}, { signal:new AbortController().signal, toolUseID:'a' })
+  children[1].emit({ type:'system', subtype:'task_started', task_id:'build' })
+  turnEnd.forEach(children[1].emit)
+  await flush()
+  expect(manager.isActive(parent.key)).toBe(true)
+  expect(manager.busyAgent('claude')).toBe(true)
+  expect(manager.activeCount()).toBe(1)
+  expect(parent.subagents?.map(r => [r.key,r.state,r.endedAt])).toEqual([
+    [first.key,'requires_action',undefined], [second.key,'running',undefined],
+  ])
+  await manager.send(parent.key, '결과를 모아 줘', [], false, undefined, undefined, DEFAULT_TEAM)
+  expect(parent.outbox?.items).toHaveLength(1)
+  manager.answer(first.key, first.pending[0].id, { kind:'deny' })
+  await answer
+  turnEnd.forEach(children[0].emit)
+  await flush()
+  expect(runs).toHaveLength(0)
+  expect(manager.isActive(parent.key)).toBe(true)
+  clock.now += 3000
+  children[1].emit({ type:'system', subtype:'background_tasks_changed', tasks:[] })
+  await flush()
+  expect(parent.subagents?.[1]).toMatchObject({ state:'idle', endedAt:clock.now })
+  expect(runs).toHaveLength(1)
+  expect(parent.entries.filter(e => e.kind === 'user')).toHaveLength(1)
+  turnEnd.forEach(runs[0].emit)
+  await flush()
+  expect(manager.activeCount()).toBe(0)
+  await manager.closeAll()
+})
+
+test.each(['idle','result','background'])('하위 세션의 두 질문 사이에 상위 대기열을 먼저 진행하지 않는다 · %s', async order => {
+  const children: ReturnType<typeof fakeQuery>[] = []
+  const agents = { codex:{ query(params: Parameters<typeof fakeQuery>[0]) {
+    const run = fakeQuery(params)
+    children.push(run)
+    return run
+  } } }
+  const { manager, runs, patches } = setup({ agents })
+  const parent = await manager.open(DIR,null)
+  const child = await manager.openSubagent({ parent:parent.key, title:'검사', agent:'codex', task:'1차' })
+  const run = children[0]
+  run.emit({ ...init, session_id:'child' })
+  await flush()
+  await manager.send(child.key,'2차')
+  await manager.send(parent.key,'종합', [], false, undefined, undefined, DEFAULT_TEAM)
+  expect(child.outbox?.items).toHaveLength(1)
+  expect(parent.outbox?.items).toHaveLength(1)
+  const start = patches(parent.key).length
+  if (order === 'background') run.emit({ type:'system', subtype:'task_started', task_id:'one' })
+  if (order === 'idle') [turnEnd[1],turnEnd[0]].forEach(run.emit)
+  else turnEnd.forEach(run.emit)
+  if (order === 'background') run.emit({ type:'system', subtype:'background_tasks_changed', tasks:[] })
+  await flush()
+  expect(runs).toHaveLength(0)
+  expect(parent.outbox?.items).toHaveLength(1)
+  expect(child.outbox).toBeUndefined()
+  expect(patches(parent.key).slice(start).flatMap(p => p.subagents ?? []).every(r => r.state === 'running')).toBe(true)
+  expect(manager.activeCount()).toBe(1)
+  turnEnd.forEach(run.emit)
+  await flush()
+  expect(runs).toHaveLength(1)
+  expect(parent.outbox).toBeUndefined()
+  expect(parent.subagents?.[0].state).toBe('idle')
+  expect(await sent(runs[0],1)).toEqual(['종합'])
+  turnEnd.forEach(runs[0].emit)
+  await flush()
+  expect(manager.activeCount()).toBe(0)
+  await manager.closeAll()
+})
+
+test('여러 팀과 독립 세션은 따로 세고 같은 팀의 리드와 담당자 세션은 한 번만 센다', async () => {
+  const { manager } = setup()
+  for (const team of ['first','second']) {
+    const leader = await manager.open(DIR, null)
+    manager.holdForTeam(leader.key, team)
+    for (let i=0; i<2; i++) {
+      const member = await manager.open(DIR, null, 'claude', { delegated:true })
+      manager.holdForTeam(member.key, team)
+      expect(manager.isActive(member.key)).toBe(true)
+    }
+  }
+  const solo = await manager.open(DIR, null)
+  await manager.send(solo.key,'독립 작업')
+  expect(manager.activeCount()).toBe(3)
+  await manager.releaseTeam('second')
+  expect(manager.activeCount()).toBe(2)
+  await manager.releaseTeam('first')
+  expect(manager.activeCount()).toBe(1)
+  await manager.closeAll()
+})
+
+test('위임 도구의 늦은 알림은 종료되거나 재연결한 부모를 다시 활성화하지 않는다', async () => {
+  const hooks: Parameters<SubagentHooks>[0][] = []
+  const { manager, runs, clock } = setup({ subagents: ctx => { hooks.push(ctx); return {} } })
+  const parent = await manager.open(DIR, null)
+  await manager.send(parent.key, '위임해 줘')
+  const child = { id:'codex' }
+  const first = hooks[0]
+  first.sessionId?.(child, 'id')
+  turnEnd.forEach(runs[0].emit)
+  await flush()
+  expect(manager.isActive(parent.key)).toBe(true)
+  expect(manager.activeCount()).toBe(1)
+  first.sessionDone?.(child, 'id')
+  expect(manager.activeCount()).toBe(0)
+  clock.now += 10
+  first.sessionId?.(child, 'id')
+  expect(parent.subagents).toHaveLength(1)
+  expect(parent.subagents?.[0]).toMatchObject({ state:'running', startedAt:clock.now })
+  runs[0].close()
+  await flush()
+  expect(parent.subagents?.[0]).toMatchObject({ state:'error', endedAt:clock.now })
+  expect(manager.activeCount()).toBe(0)
+  await manager.send(parent.key, '다시 위임')
+  hooks[1].sessionId?.(child, 'id')
+  first.sessionDone?.(child, 'id')
+  first.sessionId?.(child, '이전 실행')
+  expect(parent.subagents).toHaveLength(1)
+  expect(parent.subagents?.[0].state).toBe('running')
+  await manager.closeAll()
+  expect(parent.subagents?.[0].state).toBe('error')
+  expect(manager.activeCount()).toBe(0)
+})
+
+test('부모가 사라지면 폴더 상태를 읽던 하위 세션이 뒤늦게 시작하지 않는다', async () => {
+  const query = vi.fn(fakeQuery)
+  const { manager, events } = setup({ agents:{ codex:{ query } } })
+  const parent = await manager.open(DIR, null)
+  const opening = manager.openSubagent({ parent:parent.key, agent:'codex', title:'확인', task:'검사' })
+  manager.agentChanged('claude', true)
+  await expect(opening).rejects.toThrow()
+  expect(query).not.toHaveBeenCalled()
+  expect(events.some(e => e.type === 'opened')).toBe(false)
+  expect(manager.activeCount()).toBe(0)
 })
 
 test('하위 에이전트 세션을 새로 열어 작업을 맡기고, 끝나면 부모 목록에 결과를 남긴다', async () => {
@@ -1152,6 +2115,56 @@ test('임시 세션이 오류로 끝나거나 답이 없으면 오류를 돌려�
   runs[1].emit({ type: 'result', subtype: 'success', is_error: false, result: '' })
   runs[1].emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
   await expect(empty).rejects.toThrow('AI가 답하지 않았습니다')
+})
+
+test.each([true,false])('임시 질의는 SDK가 확정한 답을 우선한다 · 중간 답변 %s', async intermediate => {
+  const { manager, runs } = setup()
+  const pending = manager.ask('팀 구성', { dir:DIR, agent:'claude' })
+  await flush()
+  const run = runs[0]
+  run.emit(init)
+  if (intermediate) run.emit(assistant('early', [{ type:'text', text:'{"summary":"검토 중"}' }]))
+  run.emit({ type:'result', subtype:'success', is_error:false, result:'{"summary":"확정"}' })
+  run.emit(turnEnd[1])
+  await expect(pending).resolves.toBe('{"summary":"확정"}')
+  expect(run.close).toHaveBeenCalledOnce()
+})
+
+test('임시 질의 도중 받은 배정안은 최종 결과가 실패했을 때 사용하지 않는다', async () => {
+  const { manager, runs } = setup()
+  const pending = manager.ask('팀 구성', { dir:DIR, agent:'claude' })
+  await flush()
+  const run = runs[0]
+  run.emit(init)
+  run.emit(assistant('early', [{ type:'text', text:'{"tasks":[{"task":"미완성"}]}' }]))
+  run.emit({ type:'result', subtype:'error_during_execution', is_error:true, errors:['접속이 끊어졌습니다'] })
+  run.emit(turnEnd[1])
+  await expect(pending).rejects.toThrow('접속이 끊어졌습니다')
+  expect(run.close).toHaveBeenCalledOnce()
+  expect(manager.activeCount()).toBe(0)
+})
+
+test.each(['model','interrupt','closeAll'])('임시 질의의 초기 설정·중단이 대기해도 세션과 타이머를 정리한다 · %s', async mode => {
+  vi.useFakeTimers()
+  try {
+    const { manager, sdk } = setup()
+    const q = fakeQuery({ prompt:{ async *[Symbol.asyncIterator]() {} }, options:{} })
+    if (mode === 'model') q.setModel.mockImplementationOnce(() => new Promise(() => {}))
+    if (mode === 'interrupt') q.interrupt.mockImplementationOnce(() => new Promise(() => {}))
+    sdk.query.mockReturnValueOnce(q)
+    const status = vi.fn()
+    const pending = manager.ask('질문', { dir:DIR, agent:'claude', model:mode === 'model' ? 'opus' : null, timeoutMs:500 })
+    const done = pending.then(() => status('성공'), err => status(err.message))
+    await vi.advanceTimersByTimeAsync(1)
+    if (mode === 'model') expect(q.setModel).toHaveBeenCalledOnce()
+    if (mode === 'closeAll') await manager.closeAll()
+    await vi.advanceTimersByTimeAsync(mode === 'closeAll' ? 10 : 500)
+    expect(status).toHaveBeenCalledWith(expect.stringContaining(mode === 'closeAll' ? '중단' : '시간이 초과'))
+    await done
+    expect(q.close).toHaveBeenCalledOnce()
+    expect(manager.activeCount()).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { vi.useRealTimers() }
 })
 
 test('협업 검토 세션은 Claude 읽기 도구만 제공하고 권한 변경과 재위임을 막는다', async () => {

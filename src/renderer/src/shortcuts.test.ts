@@ -168,3 +168,16 @@ test('같은 작업 번호를 가진 두 하위 세션의 승인을 분리하고
   expect(groupPermissionTarget(views.a, views)).toEqual({ key:'a', id:'1', focus:false })
   expect(groupPermissionTarget(views.a, views, { key:'b', id:'1' })).toBeNull()
 })
+
+
+test('직접 위임 패널에서는 초점을 둔 요청만 승인하고 부모나 다른 담당자에게 전달하지 않는다', () => {
+  const permission = { id:'1', kind:'permission' as const, toolName:'Read', input:{} }
+  const leader = { key:'lead', pending:[permission] } as SessionView
+  const child = { key:'child', parentKey:'lead', pending:[permission] } as SessionView
+  const views = { lead:leader, child }
+  expect(groupPermissionTarget(leader, views, {key:'child', id:'1'}, 'child')).toEqual({key:'child', id:'1', focus:false})
+  expect(groupPermissionTarget(leader, views, {key:'lead', id:'1'}, 'child')).toBeNull()
+  expect(groupPermissionTarget(leader, views, undefined, 'child')).toBeNull()
+  expect(groupPermissionTarget(leader, views, {key:'child', id:'1'}, 'gone')).toBeNull()
+  expect(groupPermissionTarget(leader, views)).toEqual({key:'lead', id:'1', focus:false})
+})

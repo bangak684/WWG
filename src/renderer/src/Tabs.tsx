@@ -1,11 +1,12 @@
 import { useLayoutEffect, useRef } from 'react'
+import type { SessionActivity } from './sessionActivity'
 import { Glyph } from './Mark'
 import { StateDot } from './SessionList'
 import { titleOf, workspaceOf, type AppState } from './store'
 import { folderName } from './workspace'
 
-export function Tabs({ state, keys, onSelect, onHome, onHide }: {
-  state: AppState; keys: string[]; onSelect: (key: string) => void; onHome: () => void; onHide: (key: string) => void
+export function Tabs({ state, activity, keys, onSelect, onHome, onHide }: {
+  state: AppState; activity?: SessionActivity; keys: string[]; onSelect: (key: string) => void; onHome: () => void; onHide: (key: string) => void
 }) {
   const strip = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -31,7 +32,7 @@ export function Tabs({ state, keys, onSelect, onHome, onHide }: {
           return (
             <div className="session-tab" key={key}>
               <button aria-current={key === state.selected ? 'page' : undefined} title={folder + ' · ' + title} onClick={() => onSelect(key)}>
-                <StateDot state={view.state} />
+                <StateDot state={activity?.state(view) ?? view.state} />
                 <span className="row-title">{title === '새 세션' ? folder + ' · ' + view.agent : title}</span>
                 {state.unread[key] && <span className="unread" aria-label="새 결과" />}
               </button>

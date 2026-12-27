@@ -24,6 +24,7 @@ test('질문 입력칸의 Enter는 제출하고 조합·⌘·반복은 막으며
   expect(questionEnter(enter, false)).toBeNull()
   expect(questionEnter({ ...enter, key: 'Tab' }, true)).toBeNull()
   expect(questionEnter({ ...enter, isComposing: true }, true)).toBe('block')
+  expect(questionEnter({ ...enter, keyCode: 229 }, true)).toBe('block')
   expect(questionEnter({ ...enter, metaKey: true }, true)).toBe('block')
   expect(questionEnter({ ...enter, metaKey: true }, false)).toBe('block')
   expect(questionEnter({ ...enter, repeat: true }, true)).toBe('block')
@@ -35,6 +36,13 @@ test('모든 질문에 답했고 전송 중이 아닐 때만 답변을 제출한
   expect(readyAnswers(questions, picks, { 둘: '  ' }, false)).toBeNull()
   expect(readyAnswers(questions, picks, { 둘: '나' }, true)).toBeNull()
   expect(readyAnswers(questions, picks, { 둘: ' 나 ' }, false)).toEqual({ 하나: '가', 둘: '나' })
+})
+
+test('객체 내장 속성과 같은 질문 문구도 일반 문자열로 처리한다', () => {
+  const questions = ['constructor', '__proto__'].map(question => ({ question, header:'', options:[], multiSelect:false }))
+  expect(readyAnswers(questions, {}, {}, false)).toBeNull()
+  const typed = Object.fromEntries(questions.map(q => [q.question, '응답']))
+  expect(readyAnswers(questions, {}, typed, false)).toEqual(typed)
 })
 
 test('새 세션 안내는 기록·응답·요청이 없는 대기 상태에서만 보인다', () => {

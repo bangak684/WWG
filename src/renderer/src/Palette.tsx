@@ -23,7 +23,7 @@ export function Palette({ state, agents = [], onPick, onClose, runAction }: { st
   const [actionIndex, setActionIndex] = useState(0)
   const run = (action: QuickAction) => { box.current?.close(); runAction?.(action) }
   const search = useMemo(() => createSessionSearch(state, agents),
-    [state.remoteRows, state.rowVersion, state.lists, state.workspaces, state.opening, state.unread, agents])
+    [state.remoteRows, state.rowVersion, state.lists, state.roleOverrides, state.workspaces, state.opening, state.unread, agents])
   const results = useMemo(() => commands ? [] : search(query), [commands, search, query])
   const { found, current } = palettePage(results, limit, selected)
   const id = found[current] && foundId(found[current])

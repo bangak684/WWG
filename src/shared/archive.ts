@@ -7,7 +7,10 @@ export type Archived = { sessionId: string; agent: string; dir: string; title: s
 
 export function isArchived(v: unknown): v is Archived {
   const a = v as Record<string, unknown> | null
-  return typeof a === 'object' && a !== null && typeof a.sessionId === 'string' && typeof a.agent === 'string' && typeof a.dir === 'string' && typeof a.title === 'string' && typeof a.archivedAt === 'number'
+  return typeof a === 'object' && a !== null && !Array.isArray(a) &&
+    [a.sessionId, a.agent, a.dir].every(field => typeof field === 'string' && !!field.trim() && !field.includes('\0')) &&
+    typeof a.title === 'string' && typeof a.archivedAt === 'number' && Number.isSafeInteger(a.archivedAt) &&
+    a.archivedAt >= 0 && a.archivedAt <= 8.64e15
 }
 
 export const isExpired = (archivedAt: number, now: number): boolean => now - archivedAt >= ARCHIVE_DAYS * DAY

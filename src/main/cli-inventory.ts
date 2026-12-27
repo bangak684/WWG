@@ -2,22 +2,19 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access, lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, delimiter, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { agentCatalog, catalogMatch } from '../shared/agent-catalog'
 import type { CliCandidate, CliInstallation, ProviderCandidate } from '../shared/cli'
 import type { AgentDef } from './agents'
 import { updateCommandText } from './cli-installer'
 import { directVersion } from './cli-version'
+import { cleanVersion, codexAdapter, codexBridge, fingerprint, launcherName, misplacedLauncher, museBody, pathDirs, runnerOf, safePath, usesCodexAdapter, type CliFile } from './cli-paths'
 
 export type ScanRoots = { home: string; prefixes: string[] }
 export const defaultRoots = (): ScanRoots => ({ home: homedir(), prefixes: ['/opt/homebrew', '/usr/local'] })
 export type Installer = { kind: 'npm' | 'brew' | 'cask' | 'claude' | 'codex' | 'agy' | 'hermes' | 'muse' | 'opencode'; file: string; target: string; prefix: string; fingerprint: string }
 export type Examined = { info: CliInstallation; installer?: Installer; actual?: string }
-type Executable = {
-  path: string; actual: string; fingerprint: string
-  // null은 Muse 런처를 확인했지만 런처가 선택한 본체가 없는 경우다.
-  muse?: { version: string; binary: Executable } | null
-}
+type Executable = CliFile & { muse?: ReturnType<typeof museBody> }
 const catalog: [string, string, ...string[]][] = [
   ...agentCatalog.filter(p => !p.preset).map((p): [string,string,...string[]] => [p.command, p.name, ...p.args]),
   ['codex-acp', 'Codex ACP'], ['hermes-acp', 'Hermes ACP'],
@@ -36,7 +33,6 @@ const formulas: Record<string,string[]> = {
 const casks: Record<string,string[]> = { claude: ['claude-code', 'claude-code@latest'], codex: ['codex'], copilot: ['copilot-cli'] }
 const taps: Record<string,string> = { 'opencode-v2': 'anomalyco/tap', opencode: 'anomalyco/tap', omp: 'can1357/tap' }
 const safeName = (s: string) => /^[a-zA-Z0-9][a-zA-Z0-9+_.-]{0,79}$/.test(s)
-const safePath = (s: string) => isAbsolute(s) && !/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(s)
 
 async function executable(path: string): Promise<Executable | undefined> {
   if (!safePath(path)) return
@@ -46,7 +42,7 @@ async function executable(path: string): Promise<Executable | undefined> {
     const st = await stat(actual)
     if (!st.isFile()) return
     await access(path, constants.X_OK)
-    return { path, actual, fingerprint: [actual, st.dev, st.ino, st.mtimeMs, st.ctimeMs, st.size].join(':') }
+    return { path, actual, fingerprint:fingerprint(actual, st), muse:museBody(path, actual) }
   } catch { return }
 }
 
@@ -60,26 +56,12 @@ async function smallFile(path: string) {
 async function metadata(path: string) {
   try { return JSON.parse(await smallFile(path)) } catch { return null }
 }
-const cleanVersion = (s: unknown): s is string => typeof s === 'string' && s.length <= 71 &&
-  /^\d+(?:\.\d+)+(?:-[\w.-]+)?(?:\+[\w.-]+)?(?:_\d+)?$/.test(s)
 const beneath = (file: string, root: string) => file.startsWith(root + sep)
 const unique = <T>(list: T[]) => [...new Set(list)]
 const bin = (prefix: string) => join(prefix, 'bin')
 
-function runnerOf(file: Executable): CliInstallation['runner'] {
-  for (const path of [file.path, file.actual]) {
-    const name = basename(path)
-    if (name === 'npx' || name === 'npx-cli.js') return 'npx'
-    if (name === 'uvx') return 'uvx'
-  }
-}
-
-// codex 링크와 CODEX_PATH가 어댑터의 실행 파일 또는 패키지 내부를 가리킬 수 있다.
-function codexAdapter(file: Executable) {
-  return [file.path, file.actual].some(path => /\/codex-acp(?:\.[cm]?js)?(?:\/|$)/.test(path))
-}
 function missingBody(id: string, file: Executable) {
-  return file.muse === null || (id === 'codex' && codexAdapter(file))
+  return file.muse === null || misplacedLauncher(file) || (id === 'codex' && (file.muse !== undefined || codexAdapter(file)))
 }
 
 // 버전의 근거와 업데이트 권한을 분리한다. 다른 prefix에서 연결한 링크도 실제 진입점만 확인한다.
@@ -104,7 +86,7 @@ async function npmPackage(name: string, actual: string) {
 }
 
 export function cliDirectories(path: string, roots: ScanRoots = defaultRoots()) {
-  const dirs = unique(path.split(delimiter).filter(safePath).map(normalize))
+  const dirs = pathDirs(path)
   const searchDirs = unique([...dirs, ...roots.prefixes.map(bin),
     ...['.local','.npm-global','.bun','.opencode'].map(dir => bin(join(roots.home, dir)))])
   return { dirs, searchDirs }
@@ -130,22 +112,11 @@ export class CliScanner {
     this.pending.set(key, lookup)
     return lookup
   }
-  private async resolveFile(path: string) {
-    const file = await executable(path)
-    if (!file || path !== file.actual || path !== join(this.roots.home, '.local/bin/muse')) return file
-    const body = await smallFile(path)
-    if (body.includes('MUSE_LAUNCHER_INSTALL:-0') && body.includes('update_binary "$dir"') && body.includes('muse-stable')) {
-      const version = (await smallFile(join(dirname(path), '.muse-version'))).trim()
-      const binary = cleanVersion(version) && await executable(join(dirname(path), 'muse-bin-' + version))
-      file.muse = binary ? { version, binary } : null
-    }
-    return file
-  }
   private async lookup(command: string, extra: boolean) {
-    if (isAbsolute(command)) return this.resolveFile(command)
+    if (isAbsolute(command)) return executable(command)
     if (!command || command.includes('/')) return
     for (const dir of (extra || command === 'claude' ? this.searchDirs : this.dirs)) {
-      const found = await this.resolveFile(join(dir, command))
+      const found = await executable(join(dir, command))
       if (found) return found
     }
   }
@@ -153,22 +124,19 @@ export class CliScanner {
   async alternative(def: AgentDef) {
     if (isAbsolute(def.command) || await this.find(def.command)) return
     const file = await this.find(def.command,true)
-    return file && !missingBody(def.id, file) && file.path.length <= 200 ? file : undefined
-  }
-
-  // WWG의 Codex 프리셋은 별도 버전의 ACP 어댑터를 쓴다. npx 자체를 관리 대상으로 삼지 않는다.
-  private bridge(def: AgentDef) {
-    return def.id === 'codex' && basename(def.command) === 'npx' && def.args.length === 2 && def.args[0] === '-y' &&
-      /^@(?:agentclientprotocol|zed-industries)\/codex-acp@\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(def.args[1])
+    if (!file || missingBody(def.id, file) || file.path.length > 200) return
+    // 확인창이 열린 동안 경로나 런처가 선택한 본체까지 바뀌었는지 판별한다.
+    const binary = file.muse?.binary
+    return { ...file, fingerprint:JSON.stringify([file.path, file.fingerprint, binary?.path, binary?.fingerprint]) }
   }
 
   // 실제 실행 파일이 바뀌었으면 예전 연결 결과를 표시하지 않는다. 런처와 본체를 따로 추적한다.
   async connectionKey(def: AgentDef, info?: CliInstallation) {
     const launch = await this.find(def.command)
-    if (!launch || launch.muse === null) return
+    if (!launch || launch.muse === null || misplacedLauncher(launch)) return
     const installation = info ?? (await this.inspect(def)).info
     if (installation.installation === 'missing') return
-    const target = this.bridge(def) ? await this.find(this.codexCommand) : launch.muse?.binary ?? launch
+    const target = usesCodexAdapter(launch, def.args) ? await this.find(this.codexCommand) : launch.muse?.binary ?? launch
     // 일시적인 --version 실패와 재시도는 설치본 변경이 아니다. 패키지나 경로의 버전 변경은 반영한다.
     const version = installation.versionSource === 'package' || installation.versionSource === 'path' ? installation.version : undefined
     // 인자에는 사용자 키가 있을 수 있으므로 연결 식별자에 원문을 남기지 않는다.
@@ -178,15 +146,17 @@ export class CliScanner {
 
   // 검색·숨김·관리 작업에서는 파일만 확인한다. 표시할 원본 프리셋의 전용 조회만 명시적으로 요청한다.
   async inspect(def: AgentDef, probe = false): Promise<Examined> {
-    const bridge = this.bridge(def)
+    const bridge = codexBridge(def)
     const launch = await this.find(def.command)
     const base: CliInstallation = { id: def.id, path: null, installation: 'missing', source: '직접 관리', busy: false, update: false, uninstall: false }
     if (!launch) return { info: { ...base, note: bridge ? 'Codex 어댑터에 필요한 npx를 찾지 못했습니다.' : '실행 파일을 찾지 못했습니다.' } }
     const file = bridge ? await this.find(this.codexCommand) : launch
-    if (!file || runnerOf(file) || (bridge && missingBody(def.id, file))) {
+    const runtime = file && launcherName(file)
+    if (!file || runtime || (bridge && missingBody(def.id, file))) {
       const runner = bridge ? 'npx' : runnerOf(launch)
       const note = bridge ? '실행 경로에서 Codex 본체를 찾지 못했습니다. npx 어댑터는 별도로 관리합니다.'
-        : runner + ' 공용 실행기로 실행합니다. 실행기는 업데이트하거나 삭제하지 않습니다.'
+        : misplacedLauncher(launch) ? '지정된 하네스 경로가 ' + runtime + ' 실행기를 가리킵니다. 본체 경로를 확인하세요.'
+        : runtime + ' 공용 실행기로 실행합니다. 실행기는 업데이트하거나 삭제하지 않습니다.'
       return { info: { ...base, installation: 'runner', runner, path: bridge ? null : launch.path, note,
         versionIssue: '실행기만으로는 본체의 설치 버전을 확인할 수 없습니다.' } }
     }
@@ -243,6 +213,8 @@ export class CliScanner {
     const prefix = dirname(dirname(file.path))
     const { home, prefixes } = this.roots
     const binLink = safeName(name) && dirname(file.path) === bin(prefix)
+    if (file.muse && (file.path !== file.actual || file.path !== join(home, '.local/bin/muse') ||
+        file.muse.binary.path !== file.muse.binary.actual)) return manual(file.muse.version, 'package')
     const brewPrefix = prefixes.find(p => beneath(file.actual, join(p, 'Cellar')) || beneath(file.actual, join(p, 'Caskroom')))
     if (brewPrefix) {
       const cask = beneath(file.actual, join(brewPrefix, 'Caskroom'))
@@ -317,9 +289,9 @@ export class CliScanner {
       const active = await this.find(command)
       const local = active ?? await this.find(command,true)
       const safe = (file?: Executable) => file && file.path.length <= 200 ? file.path : null
-      const bridge = saved && this.bridge(saved)
+      const bridge = saved && codexBridge(saved)
       const target = bridge ? await this.find(this.codexCommand) : local
-      const path = !local || !target || missingBody(spec.id, target) || (bridge && runnerOf(target)) ? null : safe(target)
+      const path = !local || !target || missingBody(spec.id, target) || (bridge && launcherName(target)) ? null : safe(target)
       if (saved) {
         const restore = hidden.has(saved.id)
         const runner = (!bridge || !path) && local && runnerOf(local)
@@ -327,7 +299,7 @@ export class CliScanner {
           ...(restore && {presetId:saved.id}), ...(!active && path && !restore && {connectPath:true}),
           ...(runner && {runner}) }
       }
-      if (path && local && !runnerOf(local)) return { ...base, command:path, path }
+      if (path && local && !launcherName(local)) return { ...base, command:path, path }
       if (spec.runner) {
         const launcher = safe(await this.find(spec.runner.command,true))
         if (launcher) return { ...base, path:launcher, command:launcher, args:spec.runner.args, runner:spec.runner.command }
@@ -355,7 +327,7 @@ export class CliScanner {
       if (file && !active && !restore) {
         add({ name, args, command: file.path, path: file.path, registered:id, connectPath:true }, file.actual)
       } else {
-        add({ name, args, command, path: file?.path ?? null, registered: id, presetId: restore ? id : undefined, hidden: restore }, (this.bridge(def) ? id : file?.actual) ?? id)
+        add({ name, args, command, path: file?.path ?? null, registered: id, presetId: restore ? id : undefined, hidden: restore }, (codexBridge(def) ? id : file?.actual) ?? id)
       }
     }
     const names = new Map(catalog.map(([command, name, ...args]) => [command, { name, args }]))
@@ -374,7 +346,7 @@ export class CliScanner {
     for (const name of extra) if (!names.has(name)) names.set(name,{ name, args: [] })
     await Promise.all(Array.from(names, async ([command, item]) => {
       const file = await this.find(command, true)
-      if (!file || file.path.length > 200 || runnerOf(file) || missingBody(command, file)) return
+      if (!file || file.path.length > 200 || launcherName(file) || missingBody(command, file)) return
       if (command === 'hermes-acp' && list.some(c => c.registered === 'hermes' && c.path)) return
       add({ ...item, command: file.path, path: file.path, manual: extra.has(command) && !catalog.some(c => c[0] === command) }, file.actual)
     }))

@@ -11,6 +11,7 @@ const historyFile = id => process.argv[2] + '.' + id
 const waiting = new Map()
 let next = 1000
 let cost = 0
+let effortRetry = false
 if (process.argv[3] === 'ignore-stop') {
   process.on('SIGTERM', () => {})
   setTimeout(() => process.exit(0), 10_000) // 실패한 테스트도 프로세스를 남기지 않는다.
@@ -52,6 +53,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   if (nativeTeam && p.mcpServers?.length) [offeredName,offeredUrl] = [p.mcpServers[0].name,p.mcpServers[0].url]
   switch (msg.method) {
     case 'initialize':
+      if (process.argv[3] === 'init-reply') return send({ id:msg.id, ...JSON.parse(process.argv[4]) })
       if (process.argv[5] === 'cold') await new Promise(resolve => setTimeout(resolve,110))
       if (['images', 'soak'].includes(process.argv[3])) return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } } })
       if (nativeTeam || process.argv[3] === 'supportsHttp') return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {
@@ -62,6 +64,19 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       if (process.argv[3] === 'both') return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } } })
       return send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
     case 'session/new':
+      if (process.argv[3] === 'early-updates') {
+        update('other-session', { sessionUpdate:'agent_message_chunk', content:text('unrelated-secret') })
+        update('other-session', { sessionUpdate:'config_option_update', configOptions:[{ ...model, options:[null] }] })
+        const configOptions = process.argv[4] === 'absent' ? undefined : process.argv[4] === 'null' ? null :
+          [process.argv[4] === 'broken' ? { ...model, options:[null] } : model]
+        update('fake-1', { sessionUpdate:'config_option_update', configOptions })
+        return send({ id:msg.id, result:{ sessionId:'fake-1' } })
+      }
+      if (process.argv[3] === 'oversized-model') {
+        process.stdout.write('x'.repeat(8 * 1024 * 1024) + '\n')
+        return send({ id:msg.id, result:{ sessionId:'fake-1', configOptions:configOptions() } })
+      }
+      if (process.argv[3] === 'model-reply') return send({ id: msg.id, result: { sessionId: 'fake-1', ...JSON.parse(process.argv[4]) } })
       if (process.argv[3] === 'supportsHttp' && p.mcpServers?.length) {
         offeredName = p.mcpServers[0].name
         if (process.argv[4] === 'old') return send({ id:msg.id,error:{ code:-32602,message:'HTTP MCP not supported' } })
@@ -91,14 +106,53 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       if (process.argv[3] !== 'legacy-models' || p.modelId !== 'b/two') return send({id:msg.id,error:{code:-32602,message:'모델 오류'}})
       return send({id:msg.id,result:{}})
     case 'session/set_config_option':
+      if (process.argv[3] === 'permission-idle') {
+        const answer = await ask('session/request_permission', {
+          sessionId:p.sessionId, toolCall:{ toolCallId:'idle', kind:'read', title:'Read a.txt' },
+          options:[{ optionId:'once', kind:'allow_once', name:'한 번' }],
+        })
+        if (answer?.outcome?.outcome !== 'cancelled') return send({ id:msg.id,error:{ code:-32603,message:'대화 밖에서 권한을 허용했습니다' } })
+      }
       const option = configOptions().find((o) => o.id === p.configId)
       if (!option?.options.flatMap(o=>o.options ?? [o]).some((o) => o.value === p.value)) return send({ id: msg.id, error: { code: -32602, message: '모르는 모델' } })
       if (p.value === 'agent-full-access' && process.argv[4] === 'reject-mode') return send({ id: msg.id, result: { configOptions: configOptions() } })
+      if (process.argv[3] === 'effort' && process.argv[4] === 'retry-effort' && !effortRetry) {
+        effortRetry = true
+        return send({ id:msg.id, result:{} })
+      }
+      if (process.argv[3] === 'effort' && process.argv[4]?.startsWith('set-')) {
+        const changed = { ...option, currentValue:p.value }
+        const current = configOptions().map(o => o.id === changed.id ? changed : o)
+        const reply = {
+          'set-null': null,
+          'set-empty': {},
+          'set-bad': { configOptions:[changed,null] },
+          'set-missing': { configOptions:current.filter(o => o.id !== changed.id) },
+          'set-wrong': { sessionId:'foreign', configOptions:current },
+          'set-id': { configOptions:[{ ...changed, id:'wrong-id' }] },
+          'set-no-choice': { configOptions:[{ ...changed, options:[] }] },
+          'set-duplicate': { configOptions:[changed,option] },
+        }
+        return send({ id:msg.id, result:reply[process.argv[4]] })
+      }
       option.currentValue = p.value
       return send({ id: msg.id, result: { configOptions: configOptions() } })
     case 'session/resume':
+      if (process.argv[3] === 'resume' && process.argv[4]) return send({ id:msg.id, result:JSON.parse(process.argv[4]) })
       return send({ id: msg.id, result: { configOptions: [{ ...model, options: [{ group: 'test', options: model.options }] }, effort] } })
     case 'session/load':
+      if (process.argv[3] === 'load-reply') return send({ id:msg.id, result:JSON.parse(process.argv[4]) })
+      if (process.argv[3] === 'early-updates') {
+        update('other-session', { sessionUpdate:'agent_message_chunk', content:text('unrelated-secret') })
+        update(p.sessionId, { sessionUpdate:'config_option_update', configOptions:[model, effort] })
+      }
+      if (process.argv[3] === 'supportsHttp' && p.mcpServers?.length) {
+        const mode = process.argv[4]
+        if (mode === 'foreign') update('other-session', { sessionUpdate:'agent_message_chunk', content:text('unrelated-secret') })
+        if (mode === 'partial') update(p.sessionId, { sessionUpdate:'user_message_chunk', content:text('이전 질문') })
+        const code = mode === 'login' ? 401 : mode === 'service' ? 503 : -32602
+        return send({ id:msg.id, error:{ code, message:'HTTP MCP not supported' } })
+      }
       if (nativeTeam && /^worker-[a-f0-9-]{36}$/.test(p.sessionId) && existsSync(historyFile(p.sessionId))) {
         for (const record of readFileSync(historyFile(p.sessionId),'utf8').trim().split('\n').map(line => JSON.parse(line))) {
           update(p.sessionId,{ sessionUpdate:'user_message_chunk',content:text(record.said) })
@@ -122,6 +176,33 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       return send({ id: msg.id, result: process.argv[3] === 'effort' ? { configOptions: configOptions() } : null })
     case 'session/prompt': {
       const said = p.prompt?.find(b => b.type === 'text')?.text ?? ''
+      if (process.argv[3] === 'prompt-session') {
+        return send({ id:msg.id, result:{ sessionId:JSON.parse(process.argv[4]), stopReason:'end_turn', usage:{ inputTokens:123, outputTokens:45 } } })
+      }
+      if (process.argv[3] === 'permission-repeat') {
+        const params = { sessionId:p.sessionId, toolCall:{ toolCallId:'edit-a', kind:'edit', title:'Edit a.txt' },
+          options:[{ optionId:'once', kind:'allow_once', name:'한 번' }, { optionId:'no', kind:'reject_once', name:'거절' }] }
+        const id = next++
+        const answer = new Promise(resolve => waiting.set(id, resolve))
+        const first = { jsonrpc:'2.0', id, method:'session/request_permission', params }
+        const second = said === '충돌' ? { ...first, params:{ ...params, toolCall:{ toolCallId:'edit-b', kind:'edit', title:'Edit b.txt' } } } : first
+        process.stdout.write(JSON.stringify(first) + '\n' + JSON.stringify(second) + '\n')
+        const { outcome } = await answer
+        update(p.sessionId, { sessionUpdate:'agent_message_chunk', content:text(outcome?.optionId ?? outcome?.outcome) })
+        return send({ id:msg.id, result:{ stopReason:'end_turn' } })
+      }
+      if (process.argv[3] === 'permission-ids') {
+        const outcomes = []
+        for (const sessionId of [null, 0, '', false, 'other-session', p.sessionId]) {
+          const answer = await ask('session/request_permission', {
+            sessionId, toolCall: { toolCallId:'check-' + outcomes.length, kind:'read', title:'Read a.txt' },
+            options:[{ optionId:'once', kind:'allow_once', name:'한 번' }],
+          })
+          outcomes.push(answer?.outcome?.outcome)
+        }
+        update(p.sessionId, { sessionUpdate:'agent_message_chunk', content:text(outcomes.join(',')) })
+        return send({ id:msg.id, result:{ stopReason:'end_turn' } })
+      }
       if (said !== '실시간' && ['lifecycle', 'repeat-crash'].includes(process.argv[3])) {
         if (said === '생각 중') {
           update(p.sessionId, { sessionUpdate: 'agent_thought_chunk', content: text('진단에 담지 않을 텍스트') })
@@ -133,7 +214,19 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
         }
         if (said === '유휴 종료') setTimeout(() => process.exit(3), 150)
         if (said === '실행 중 종료') return process.exit(3)
+        if (said === '응답 시간 초과 뒤 종료') {
+          process.stderr.write('ETIMEDOUT while refreshing credentials\nPlease log in if needed\n', () => process.exit(3))
+          return
+        }
+        if (said === '상태 조회 지연') return send({ id:msg.id, error:{ code:-1, message:'Login status: 401 ms, connection reset by peer' } })
         if (said === '일시적 오류') return send({ id:msg.id, error:{ code:-1, message:'HTTP 503 network error (429 ms)' } })
+        if (said === '인증 서비스 오류') return send({ id:msg.id, error:{ code:-1, message:'HTTP 503 while refreshing credentials (429 ms)' } })
+        if (said === '인증 서비스 시간 초과') return send({ id:msg.id, error:{ code:-1, message:'authentication service timed out after 401 ms' } })
+        if (said === '프록시 뒤 장애') return send({ id:msg.id, error:{ code:-1, message:'Please log in\r\nHTTP/1.1 200 Connection established\r\nHTTP/2 503' } })
+        if (said === '프록시 뒤 만료') return send({ id:msg.id, error:{ code:-1, message:'HTTP/1.1 200 Connection established\r\nHTTP/2 401' } })
+        if (said === '상태 코드 장애') return send({ id:msg.id, error:{ code:503, message:'Please log in' } })
+        if (said === '상태 코드 만료') return send({ id:msg.id, error:{ code:-32603, data:{ statusCode:401 }, message:'remote response' } })
+        if (said === '만료 오류') return send({ id:msg.id, error:{ code:-1, message:'Access token expired' } })
         if (said === '인증 오류') return send({ id:msg.id, error:{ code:-1, message:'HTTP 401 Unauthorized' } })
         update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text(model.currentValue + ' ' + said) })
         return send({ id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 7, outputTokens: 3 } } })
@@ -170,11 +263,13 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
         frame({ type: 'chunk', time: 1000, chunk: { type: 'reasoning-delta', text: 'private-sample' } })
         frame({ type: 'chunk', time: 1400, chunk: { type: 'tool-call-delta', argumentsDelta: 'private-input' } })
         frame({ type: 'chunk', time: 1700, chunk: { type: 'text-delta', text: '답변' } })
-        frame({ type: 'chunk', time: 1701, chunk: { type: 'usage', usage: { inputTokens: 19, cacheReadTokens: 5, outputTokens: 10, reasoningTokens: 6 } } })
+        if (!['estimated','acp-only'].includes(process.argv[4])) frame({ type: 'chunk', time: 1701, chunk: { type: 'usage', usage: { inputTokens: 19, cacheReadTokens: 5, outputTokens: 10, reasoningTokens: 6 } } })
         frame({ type: 'end', outcome: { kind: 'committed', seq: 8 } })
         update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: text('답변') })
         update(p.sessionId, { sessionUpdate: 'usage_update', used: 4000, size: 128000 })
-        return send({ id: msg.id, result: { stopReason: 'end_turn' } })
+        if (process.argv[4] === 'estimated') return send({ id:msg.id, result:{ stopReason:'end_turn' } })
+        // 마지막 ACP 합계에는 계측 플러그인이 알려 준 추론·캐시 세부값이 없다.
+        return send({ id: msg.id, result: { stopReason:'end_turn', usage:{ inputTokens:24, outputTokens:10, totalTokens:34 } } })
       }
       if (process.argv[3] === 'team') {
         let result
@@ -306,6 +401,12 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
         return send({ id: msg.id, result: { stopReason: 'end_turn' } })
       }
       if (said === '죽어') process.exit(3)
+      if (said === '빈 토큰 보고' || said === '합계 토큰 보고') {
+        update(p.sessionId, { sessionUpdate:'usage_update', usage:{ inputTokens:20, outputTokens:7, cachedReadTokens:3 } })
+        update(p.sessionId, { sessionUpdate:'agent_message_chunk', content:text('예상한 답변입니다.') })
+        const usage = said === '빈 토큰 보고' ? { inputTokens:0, outputTokens:0 } : { totalTokens:30 }
+        return send({ id:msg.id, result:{ stopReason:'end_turn', usage } })
+      }
       if (said === '실시간') {
         update(p.sessionId, { sessionUpdate: 'usage_update', used: 123456, size: 1000000, usage: { inputTokens: 20, outputTokens: 3 } })
         update('foreign-session', { sessionUpdate: 'usage_update', used: 1, size: 2, usage: { inputTokens: 9000, outputTokens: 1 } })

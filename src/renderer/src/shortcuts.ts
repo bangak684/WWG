@@ -1,6 +1,6 @@
 import { searchLabel, searchTerms } from './workspace'
 import type { AgentChoice, PendingRequest, SessionView } from '../../shared/types'
-import { allRows, type AppState, type Found } from './store'
+import { allRows, rowId, type AppState, type Found } from './store'
 
 export type Shortcut = { type: 'home' } | { type: 'tab'; delta: 1 | -1 } | { type: 'nextWaiting' } | { type: 'find' } | { type: 'new' } | { type: 'jump'; index: number } | { type: 'interrupt' } | { type: 'approve' } | { type: 'deny' } | { type: 'settings' } | { type: 'list' } | { type: 'rail' } | { type: 'focus' } | { type: 'search' } | { type: 'step'; delta: 1 | -1 }
 
@@ -59,8 +59,10 @@ export function permissionTarget(pending: PendingRequest[], focused?: string) {
 }
 
 // 각 CLI의 도구 번호는 그 세션 안에서만 고유하다. 포커스가 다른 세션에 있으면 대신 승인하지 않는다.
-export function groupPermissionTarget(leader: SessionView, views: Record<string, SessionView>, focused?: { key?: string; id?: string }) {
-  const sessions = leader.teamId && !leader.subagent
+export function groupPermissionTarget(leader: SessionView, views: Record<string, SessionView>, focused?: { key?: string; id?: string }, panelKey?: string) {
+  // 패널 입력창에서 누른 단축키로 다른 세션이나 뒤쪽의 승인 요청에 답하지 않는다.
+  if (panelKey && (focused?.key !== panelKey || !views[panelKey])) return null
+  const sessions = panelKey ? [views[panelKey]] : leader.teamId && !leader.subagent
     ? [leader, ...Object.values(views).filter(v => v.key !== leader.key && v.teamId === leader.teamId)]
     : [leader]
   const requests = sessions.flatMap(v => v.pending.map(p => ({ key: v.key, request: p })))
@@ -123,7 +125,7 @@ export function findSessions(state: AppState, query: string, agents: AgentChoice
 }
 
 export const PALETTE_PAGE = 50
-export const foundId = ({ dir, row }: Found) => JSON.stringify([dir, row.sessionId ?? row.key])
+export const foundId = ({ dir, row }: Found) => rowId(dir, row)
 
 export function palettePage(results: Found[], limit: number, selected: string | null) {
   const at = selected === null ? -1 : results.findIndex((item) =>

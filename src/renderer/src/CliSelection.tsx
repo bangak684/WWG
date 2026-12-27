@@ -2,11 +2,13 @@ import type { ReactNode } from 'react'
 import type { AgentSettings } from '../../shared/agents'
 import type { CliInstallation, CliRequest } from '../../shared/cli'
 import { Glyph } from './Mark'
+import { cliStatus } from './cliStatus'
 
 const scopes = {
   all: '전체', installed: '설치됨', enabled: '켜짐', busy: '작업 중', attention: '확인 필요',
   disabled: '꺼짐', missing: '설치 필요', login: '로그인 필요', failed: '연결 실패',
-  unchecked: '연결 확인 전', managed: '업데이트 지원', manual: '직접 관리', runner: 'npx · uvx 실행',
+  connected: '연결됨', unchecked: '연결 확인 전', authenticated: '인증 확인됨', unverified: '인증 미확인',
+  managed: '업데이트 지원', manual: '직접 관리', runner: '실행기만 확인', noVersion: '버전 미확인',
 }
 const summary = [
   ['all', 'layers'], ['installed', 'terminal'], ['enabled', 'checkCircle'], ['busy', 'activity'], ['attention', 'alert'],
@@ -16,37 +18,37 @@ type Sort = 'default' | 'name' | 'recent' | 'attention'
 export type CliFilter = { query: string; scope: Scope; sort?: Sort }
 export const allClis: CliFilter = { query: '', scope: 'all' }
 
-export function cliList(rows: AgentSettings[], installed: CliInstallation[], filter: CliFilter, selected: string[]) {
+export function cliList(rows: AgentSettings[], installed: CliInstallation[], filter: CliFilter, selected: string[], now = Date.now()) {
   const byId = new Map(installed.map(info => [info.id, info]))
   const query = filter.query.trim().normalize('NFC').toLowerCase()
   const counts = Object.fromEntries(Object.keys(scopes).map(s => [s, 0])) as Record<Scope, number>
   const visible = rows.map(cli => {
     const info = byId.get(cli.id)
-    const connection = info?.connection
-    // npx가 있어도 Codex 본체까지 발견했다는 뜻은 아니다. 어댑터의 연결 확인은 허용한다.
-    const adapterOnly = cli.installed && cli.id === 'codex' && cli.command === 'npx' && info?.path === null
-    const runner = cli.installed && !!info?.runner
-    const detected = cli.installed && !adapterOnly && !runner
-    const login = cli.installed && connection?.state === 'login'
-    const failed = cli.installed && connection?.state === 'failed'
+    const status = cliStatus(cli, info, now)
+    const { check, auth, installed, runnable, runner, adapterOnly, managed } = status
+    const login = auth === 'login'
+    const failed = check?.state === 'failed'
+    const missing = status.installation === 'missing'
     const matches = {
-      all: true, installed: detected, enabled: cli.enabled, disabled: cli.installed && !cli.enabled,
-      busy: !!info?.busy, missing: !cli.installed || adapterOnly, login, failed, runner,
-      attention: login || failed || ((!cli.installed || adapterOnly) && cli.enabled),
-      unchecked: cli.installed && !connection, managed: detected && !!info?.update, manual: detected && !info?.update,
+      all: true, installed, enabled: cli.enabled, disabled: runnable && !cli.enabled,
+      busy: !!info?.busy, missing, login, failed, runner,
+      attention: login || failed || ((!runnable || adapterOnly) && cli.enabled),
+      connected: check?.state === 'connected', unchecked: runnable && !check,
+      authenticated: auth === 'authenticated', unverified: !!check && auth === 'unknown',
+      managed, manual: installed && !info?.update, noVersion: installed && !status.version,
     }
     for (const key of Object.keys(matches) as Scope[]) if (matches[key]) counts[key]++
-    return { cli, info, adapterOnly, matches }
-  }).filter(({ cli, info, matches }) => matches[filter.scope] && (!query ||
-    [cli.name, cli.id, cli.command, info?.package, info?.path, info?.source, info?.version]
+    return { cli, info, status, matches }
+  }).filter(({ cli, info, status, matches }) => matches[filter.scope] && (!query ||
+    [cli.name, cli.id, cli.command, info?.package, info?.path, info?.source, status.version, info?.runner]
       .some(s => s?.normalize('NFC').toLowerCase().includes(query))))
     .sort((a, b) => {
       if (filter.sort === 'name') return a.cli.name.localeCompare(b.cli.name, 'ko', { numeric: true })
-      if (filter.sort === 'recent') return (b.info?.connection?.checkedAt ?? 0) - (a.info?.connection?.checkedAt ?? 0)
+      if (filter.sort === 'recent') return (b.status.check?.checkedAt ?? 0) - (a.status.check?.checkedAt ?? 0)
       if (filter.sort === 'attention' && a.matches.attention !== b.matches.attention) return a.matches.attention ? -1 : 1
-      return Number(b.cli.installed) - Number(a.cli.installed)
+      return Number(b.status.runnable) - Number(a.status.runnable)
     })
-  const selectable = visible.filter(row => row.cli.installed)
+  const selectable = visible.filter(row => row.status.runnable)
   // 새로고침 또는 필터 변경으로 보이지 않게 된 항목은 묶음 작업에서 제외한다.
   const picked = new Set(selected)
   const chosen = selectable.filter(({ cli }) => picked.has(cli.id))
@@ -54,7 +56,7 @@ export function cliList(rows: AgentSettings[], installed: CliInstallation[], fil
     visible, selectable, chosen, counts,
     filtered: !!query || filter.scope !== 'all',
     canCheck: chosen.some(({ info }) => !info?.busy),
-    canUpdate: chosen.some(({ info }) => info?.update && !info.busy),
+    canUpdate: chosen.some(({ info, status }) => status.managed && !info?.busy),
   }
 }
 
@@ -115,7 +117,7 @@ export function CliSelection({ list, filter, pending, onFilter, onSelect, onEnab
     </div>
     <div className="cli-batch" data-selected={!!ids.length} role="group" aria-label="선택한 하네스 관리">
       <label className="cli-pick-all">
-        <input type="checkbox" aria-label="표시된 설치 항목 전체 선택" disabled={pending || !selectable.length}
+        <input type="checkbox" aria-label="표시된 실행 가능 항목 전체 선택" disabled={pending || !selectable.length}
           checked={all} ref={node => { if (node) node.indeterminate = !!ids.length && !all }}
           onChange={() => onSelect(all ? [] : selectable.map(({ cli }) => cli.id))} />
         {ids.length ? ids.length + '개 선택' : '전체 선택'}

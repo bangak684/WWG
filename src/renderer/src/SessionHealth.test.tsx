@@ -35,6 +35,18 @@ test('안전하게 재연결할 수 있는 동안만 복구를 제안한다', ()
   expect(renderToStaticMarkup(<ConnectionStatus view={view} cli="CLI" />)).toContain('세션 진단 · 연결됨')
 })
 
+test('하위 작업을 기다리는 상위 세션은 진단창과 복사본에서 같은 상태를 안내하고 재연결을 막는다', () => {
+  const view = fixture({ state: 'idle' })
+  const at = 100_000
+  expect(sessionStatus(view, at, 'running')).toMatchObject({ label: '하위 작업 중', quiet: false, canReconnect: false })
+  expect(sessionStatus(view, at, 'requires_action')).toMatchObject({ label: '하위 응답 대기', waiting: true, canReconnect: false })
+  expect(healthReport(view, at, null, 'requires_action')).toContain('연결 · 연결됨\n상태 · 하위 응답 대기')
+  expect(renderToStaticMarkup(<ConnectionStatus view={view} displayState="requires_action" cli="CLI" />)).toContain('세션 진단 · 하위 응답 대기')
+  expect(sessionStatus({ ...view, tasks: [{ kind: 'task', description: '작업', id: '1', status: 'running' }] }, at))
+    .toMatchObject({ label: '백그라운드 작업 중', canReconnect: false })
+  expect(sessionStatus(view, at, 'idle')).toMatchObject({ label: '연결됨', canReconnect: true })
+})
+
 test('요청 시간, 최고 속도와 첫 답변 표시를 분리하고 복사본은 허용된 통계만 사용한다', () => {
   const view = fixture({ state: 'idle', health: { connection: 'connected', lastSignalAt: 4000, firstOutputAt: 1250, finishedAt: 4000, peakRate: 12.3 },
     turnUsage: { inputTokens: 100, outputTokens: 12, totalTokens: 112 } })

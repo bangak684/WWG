@@ -1,12 +1,30 @@
 import { basename } from 'node:path'
 import { notifies, type NotifyLevel } from '../shared/multi'
-import type { PendingRequest, SessionState, WwgEvent } from '../shared/types'
+import { hasLiveSubagents } from '../shared/tasks'
+import type { PendingRequest, SessionState, SessionView, WwgEvent } from '../shared/types'
+import { redactDiagnostic } from './redact'
 
 // 창을 보고 있지 않을 때 놓치면 안 되는 일을 macOS 알림으로 알린다.
 // 승인·질문을 기다릴 때, 작업이 끝났을 때, 오류가 났을 때 세 가지다.
 export type Notice = { key: string; kind: 'request' | 'done' | 'error'; title: string; body: string }
 
-type Tracked = { team?: boolean; state: SessionState | null; title: string | null; pendingIds: Set<string>; lastAnswer: string | null; lastError: string | null }
+type Tracked = {
+  team?: boolean; child?: boolean; tasks?: boolean; children?: boolean; queued?: boolean
+  state: SessionState | null; title: string | null; pendingIds: Set<string>; lastAnswer: string | null; lastError: string | null
+}
+
+function busy(t: Tracked) {
+  return t.state === 'running' || t.state === 'requires_action' || t.tasks || t.children || t.queued
+}
+
+function updateWork(t: Tracked, patch: Partial<SessionView>) {
+  if (patch.state !== undefined) t.state = patch.state
+  if ('teamId' in patch) t.team = !!patch.teamId
+  if ('parentKey' in patch) t.child = !!patch.parentKey
+  if (patch.tasks) t.tasks = patch.tasks.some(task => task.status === 'running')
+  if ('subagents' in patch) t.children = hasLiveSubagents(patch)
+  if ('outbox' in patch) t.queued = !patch.outbox?.paused && patch.outbox?.items.some(item => !item.issue)
+}
 
 type Deps = {
   isFocused: () => boolean // 창이 앞에 있고 포커스를 가졌는가. 그때는 화면에 이미 보이므로 알리지 않는다
@@ -19,7 +37,7 @@ const BODY_LIMIT = 120
 const ARG_KEYS = ['command', 'file_path', 'path', 'pattern', 'url', 'query', 'description', 'prompt', 'skill']
 
 const oneLine = (text: string): string => {
-  const line = text.replace(/\s+/g, ' ').trim()
+  const line = redactDiagnostic(text).replace(/\s+/g, ' ').trim()
   return line.length > BODY_LIMIT ? `${line.slice(0, BODY_LIMIT - 1)}…` : line
 }
 
@@ -53,8 +71,7 @@ export class Notifier {
       // 화면이 열지 않은 세션(예약 실행)도 같은 기준으로 알린다
       const t = this.track(e.view.key)
       t.title = e.view.title
-      t.state = e.view.state
-      t.team = !!e.view.teamId
+      updateWork(t, e.view)
       return
     }
     const t = this.track(e.key)
@@ -71,7 +88,9 @@ export class Notifier {
       return
     }
     const { patch } = e
-    if ('teamId' in patch) t.team = !!patch.teamId
+    const prev = t.state
+    const wasBusy = busy(t)
+    updateWork(t, patch)
     if (patch.teamResult && patch.teamResult.status !== 'canceled') {
       const ok = patch.teamResult.status === 'done'
       this.notify(e.key, ok ? 'done' : 'error', ok ? '자동 협업 완료' : '자동 협업 확인 필요', oneLine(patch.teamResult.text))
@@ -86,13 +105,12 @@ export class Notifier {
         this.notify(e.key, 'request', label, requestBody(fresh[0]) + more)
       }
     }
-    if (patch.state !== undefined) {
-      const prev = t.state
-      t.state = patch.state
-      if (t.team || 'teamId' in patch) return
-      const wasBusy = prev === 'running' || prev === 'requires_action'
-      if (patch.state === 'idle' && wasBusy) this.notify(e.key, 'done', '작업 완료', t.lastAnswer ? oneLine(t.lastAnswer) : '응답이 끝났습니다')
-      else if (patch.state === 'error' && prev !== 'error') this.notify(e.key, 'error', '오류', t.lastError ? oneLine(t.lastError) : '세션에서 오류가 났습니다')
+    if (t.team || 'teamId' in patch) return
+    if (t.state === 'error' && prev !== 'error') {
+      this.notify(e.key, 'error', '오류', t.lastError ? oneLine(t.lastError) : '세션에서 오류가 났습니다')
+    } else if (wasBusy && !busy(t) && t.state !== 'error' && !t.child) {
+      if (t.lastError) this.notify(e.key, 'error', '오류', oneLine(t.lastError))
+      else this.notify(e.key, 'done', '작업 완료', t.lastAnswer ? oneLine(t.lastAnswer) : '응답이 끝났습니다')
     }
   }
 
@@ -108,7 +126,7 @@ export class Notifier {
   private notify(key: string, kind: Notice['kind'], label: string, body: string): void {
     if (!this.enabled || this.deps.isFocused() || !notifies(this.deps.level?.() ?? 'all', kind)) return
     const info = this.deps.describe(key)
-    const name = this.sessions.get(key)?.title ?? info?.title ?? '세션'
+    const name = oneLine(this.sessions.get(key)?.title ?? info?.title ?? '세션')
     const folder = info ? basename(info.dir) : ''
     this.deps.show({ key, kind, title: `${label} · ${folder ? `${folder} / ` : ''}${name}`, body })
   }

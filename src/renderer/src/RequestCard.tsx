@@ -1,21 +1,42 @@
-import { useState } from 'react'
+import { useSyncExternalStore } from 'react'
 import type { PendingRequest, Question, RequestAnswer } from '../../shared/types'
 import { clip, errorText, questionEnter, readyAnswers, sendAnswer, toolSummary, visiblePicks } from './chatLogic'
+import { formState } from './formState'
 import { Glyph } from './Mark'
 
 const DETAIL_LIMIT = 20_000
 
 type QuestionRequest = Extract<PendingRequest, { kind: 'question' }>
 
-function QuestionCard({ request, sending, answer }: { request: QuestionRequest; sending: boolean; answer: (a: RequestAnswer) => void }) {
-  const [picks, setPicks] = useState<Record<string, string[]>>({})
-  const [freeText, setFreeText] = useState<Record<string, string>>({})
+type Reply = { picks: Record<string, string[]>; freeText: Record<string, string>; sending: boolean; error: string | null }
+
+// 패널을 바꾸거나 작업함에서 같은 카드를 열어도 작성 중인 답과 전송 잠금을 공유한다.
+// 완료된 요청은 세션에서 제거되며, 이후 같은 ID를 재사용해도 이전 내용을 읽을 수 없다.
+const replies = new WeakMap<PendingRequest, Map<string, ReturnType<typeof newReply>>>()
+function newReply() {
+  return formState<Reply>({ picks: {}, freeText: {}, sending: false, error: null })
+}
+
+function replyFor(request: PendingRequest, session: string) {
+  let bySession = replies.get(request)
+  if (!bySession) replies.set(request, bySession = new Map())
+  let reply = bySession.get(session)
+  if (!reply) bySession.set(session, reply = newReply())
+  return reply
+}
+
+function QuestionCard({ request, reply, update, answer }: {
+  request: QuestionRequest; reply: Reply; update: (change: Partial<Reply>) => void; answer: (a: RequestAnswer) => void
+}) {
+  const { picks, freeText, sending } = reply
+  const chosen = (key: string) => Object.hasOwn(picks, key) ? picks[key] : []
+  const typed = (key: string) => Object.hasOwn(freeText, key) ? freeText[key] : ''
   const answers = readyAnswers(request.questions, picks, freeText, sending)
-  const toggle = (q: Question, label: string, on: boolean) =>
-    setPicks((p) => {
-      const current = p[q.question] ?? []
-      return { ...p, [q.question]: q.multiSelect ? (on ? [...current, label] : current.filter((l) => l !== label)) : [label] }
-    })
+  const toggle = (q: Question, label: string, on: boolean) => {
+    const current = chosen(q.question)
+    const next = q.multiSelect ? (on ? [...current, label] : current.filter((l) => l !== label)) : [label]
+    update({ picks: { ...picks, [q.question]: next } })
+  }
   return (
     <form
       onKeyDown={(e) => {
@@ -44,7 +65,8 @@ function QuestionCard({ request, sending, answer }: { request: QuestionRequest; 
               <input
                 type={q.multiSelect ? 'checkbox' : 'radio'}
                 name={`${request.id}:${i}`}
-                checked={visiblePicks(picks[q.question], freeText[q.question]).includes(o.label)}
+                disabled={!!typed(q.question).trim()}
+                checked={visiblePicks(chosen(q.question), typed(q.question)).includes(o.label)}
                 onChange={(e) => toggle(q, o.label, e.target.checked)}
               />
               <span>
@@ -55,8 +77,9 @@ function QuestionCard({ request, sending, answer }: { request: QuestionRequest; 
           ))}
           <label className="option-free">
             직접 입력
-            <input type="text" value={freeText[q.question] ?? ''} onChange={(e) => setFreeText({ ...freeText, [q.question]: e.target.value })} />
+            <input type="text" value={typed(q.question)} onChange={(e) => update({ freeText: { ...freeText, [q.question]: e.target.value } })} />
           </label>
+          {!!q.options.length && typed(q.question).trim() && <small className="card-note">입력한 답변을 지우면 선택지를 쓸 수 있습니다.</small>}
         </fieldset>
       ))}
       <div className="card-actions">
@@ -80,22 +103,20 @@ export function focusRequest(id: string, sessionKey: string) {
 }
 
 export function RequestCard({ sessionKey, request }: { sessionKey: string; request: PendingRequest }) {
-  const [error, setError] = useState<string | null>(null)
-  const [sending, setSending] = useState(false)
+  const { read, subscribe, update } = replyFor(request, sessionKey)
+  const reply = useSyncExternalStore(subscribe, read, read)
+  const { error, sending } = reply
   const answer = (a: RequestAnswer) => {
+    if (read().sending) return
     const sent = sendAnswer(sessionKey, request.id, () => window.wwg.answer(sessionKey, request.id, a))
     if (!sent) return
-    setError(null)
-    setSending(true)
-    sent.catch((err) => {
-      setError(errorText(err))
-      setSending(false)
-    })
+    update({ error: null, sending: true })
+    sent.catch((err) => update({ error: errorText(err), sending: false }))
   }
   return (
     <section className="card" data-session-key={sessionKey} data-request={request.id} data-kind={request.kind} tabIndex={-1} aria-label={request.kind === 'question' ? '질문' : '권한 요청'}>
       {request.kind === 'question' ? (
-        <QuestionCard sending={sending} request={request} answer={answer} />
+        <QuestionCard reply={reply} update={update} request={request} answer={answer} />
       ) : (
         <>
           <div className="card-head">

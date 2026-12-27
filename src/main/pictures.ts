@@ -72,13 +72,14 @@ export function inside(dir: string, file: string) {
 }
 
 // 프로젝트 파일과 하네스 사본에 같은 크기 제한과 파일 교체 검사를 적용한다.
-export async function pictureBytes(canonical: string): Promise<Buffer | Extract<PreviewReply, { problem: string }>> {
+export async function pictureBytes(canonical: string, options?: { singleLink?: boolean }): Promise<Buffer | Extract<PreviewReply, { problem: string }>> {
   const before = await stat(canonical)
   if (!before.isFile()) return { problem: 'format' }
   if (before.size > PREVIEW_LIMIT) return { problem: 'large' }
   const file = await open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const info = await file.stat()
+    if (options?.singleLink && info.nlink !== 1) return { problem: 'outside' }
     if (!info.isFile() || info.ino !== before.ino || info.dev !== before.dev || (await realpath(canonical)) !== canonical) return { problem: 'missing' }
     if (info.size > PREVIEW_LIMIT) return { problem: 'large' }
     const bytes = Buffer.alloc(info.size)

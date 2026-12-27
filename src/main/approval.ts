@@ -1,5 +1,7 @@
 import type { Options, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync, closeSync, constants, fstatSync, mkdirSync, openSync } from 'node:fs'
+import { redactDiagnostic } from './redact'
+import { interruption } from './turn-end'
 import { homedir, tmpdir } from 'node:os'
 import { dirname } from 'node:path'
 import { isAbsolute, relative, resolve } from 'node:path'
@@ -139,18 +141,28 @@ export function reviewGate(review: Reviewer): Gate {
     if (risk.level === 'danger') return { decision: 'ask', note: `물어볼 기준: ${risk.reason}`, by: 'rule' }
     let verdict: Verdict
     try {
-      verdict = await review(describe(call, cwd, risk), signal)
+      if (signal.aborted) throw new Error('취소됨')
+      const request = describe(call, cwd, risk)
+      if (request.length > 4000) {
+        return { decision:'ask', by:'rule', note:'요청 전체를 검토할 수 없어 직접 확인이 필요합니다.' }
+      }
+      if (redactDiagnostic(request) !== request) {
+        return { decision:'ask', by:'rule', note:'인증 정보가 포함될 수 있어 직접 확인이 필요합니다.' }
+      }
+      verdict = await review(request, signal)
+      if (signal.aborted) throw new Error('취소됨')
     } catch (err) {
-      return { decision: 'ask', note: `AI 검토 실패(${err instanceof Error ? err.message : String(err)}), 직접 확인해 주세요`, by: 'ai' }
+      return { decision: 'ask', note: `AI 검토 실패(${redactDiagnostic(err instanceof Error ? err.message : String(err))}), 직접 확인해 주세요`, by: 'ai' }
     }
-    return verdict.decision === 'allow' ? { decision: 'allow', note: `AI 검토 후 허용: ${verdict.reason}`, by: 'ai' } : { decision: 'ask', note: `AI 검토: ${verdict.reason}`, by: 'ai' }
+    const reason = redactDiagnostic(verdict.reason)
+    return verdict.decision === 'allow' ? { decision: 'allow', note: `AI 검토 후 허용: ${reason}`, by: 'ai' } : { decision: 'ask', note: `AI 검토: ${reason}`, by: 'ai' }
   }
 }
 
-// 검토 AI에 넘기는 요청 설명. 에이전트가 만든 글이라 길이를 자른다
+// 요청의 뒷부분을 자르면 검토자가 실제로 실행할 내용과 다른 명령을 볼 수 있다.
 export function describe(call: AcpCall, cwd: string, risk: Risk): string {
   const body = { kind: call.kind ?? null, title: call.title ?? null, input: call.rawInput ?? null, locations: call.locations ?? null }
-  return JSON.stringify({ workspace: cwd, home: homedir(), ruleNote: risk.reason, request: body }, null, 2).slice(0, 4000)
+  return JSON.stringify({ workspace: cwd, home: homedir(), ruleNote: risk.reason, request: body }, null, 2)
 }
 
 export const REVIEW_SYSTEM_PROMPT = [
@@ -163,12 +175,15 @@ export const REVIEW_SYSTEM_PROMPT = [
 
 // 검토 AI의 답에서 판단을 읽는다. 읽을 수 없으면 묻는다
 export function parseVerdict(text: string): Verdict {
-  const m = text.match(/\{[\s\S]*\}/)
-  if (m) {
+  const source = text.trim()
+  const body = source.match(/^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i)?.[1].trim() ?? source
+  const start = body.indexOf('{'), end = body.lastIndexOf('}')
+  if (start >= 0 && end > start) {
     try {
-      const v = JSON.parse(m[0]) as Json
-      const reason = typeof v.reason === 'string' && v.reason.trim() ? v.reason.trim().slice(0, 120) : '이유 없음'
-      if (v.decision === 'allow') return { decision: 'allow', reason }
+      const v = JSON.parse(body.slice(start, end + 1)) as Json
+      const detail = typeof v.reason === 'string' ? v.reason.trim() : ''
+      const reason = detail ? redactDiagnostic(detail).slice(0, 120) : '이유 없음'
+      if (v.decision === 'allow' && detail && start === 0 && end === body.length - 1) return { decision: 'allow', reason }
       if (v.decision === 'ask') return { decision: 'ask', reason }
     } catch {
       // 아래에서 묻는다
@@ -177,20 +192,46 @@ export function parseVerdict(text: string): Verdict {
   return { decision: 'ask', reason: '검토 결과를 읽을 수 없음' }
 }
 
-type QueryFn = (params: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => AsyncIterable<SDKMessage>
+type ReviewRun = AsyncIterable<SDKMessage> & { close?: () => void }
+type QueryFn = (params: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => ReviewRun
 export const REVIEW_MODEL = 'haiku'
 export const REVIEW_TIMEOUT_MS = 30_000
+
+// 중간 출력에 허용 문구가 있어도 실패·중단 또는 결과 누락은 허용이 아니다.
+async function readReview(run: ReviewRun): Promise<Verdict> {
+  let text = ''
+  const incomplete: Verdict = { decision:'ask', reason:'검토가 정상적으로 완료되지 않음' }
+  for await (const message of run) {
+    if (message.type === 'assistant') {
+      if (message.error || message.parent_tool_use_id != null || !Array.isArray(message.message?.content)) return incomplete
+      for (const block of message.message.content) if (block?.type === 'text' && typeof block.text === 'string') text += block.text
+    }
+    if (message.type !== 'result') continue
+    if (message.subtype !== 'success' || message.is_error || interruption(message.stop_reason)) return incomplete
+    const final = typeof message.result === 'string' ? message.result.trim() : ''
+    const verdict = parseVerdict(final || text)
+    if (final && text.trim() && parseVerdict(text).decision !== verdict.decision) return incomplete
+    return verdict
+  }
+  return incomplete
+}
 
 // Claude Agent SDK로 검토한다. 도구 없이 한 번만 답하게 하고, 세션 기록을 남기지 않는다(WWG 세션 목록에 섞이지 않게)
 export function createClaudeReviewer(query: QueryFn, base: { env: Record<string, string>; model?: string }): Reviewer {
   return async (request, signal) => {
+    if (signal.aborted) throw new Error('취소됨')
     const abortController = new AbortController()
-    const stop = () => abortController.abort()
+    let finishStop!: () => void
+    const stopped = new Promise<void>(resolve => { finishStop = resolve })
+    const stop = () => {
+      abortController.abort()
+      finishStop()
+    }
+    let run: ReviewRun | undefined
     const timer = setTimeout(stop, REVIEW_TIMEOUT_MS)
     signal.addEventListener('abort', stop, { once: true })
     try {
-      let text = ''
-      for await (const m of query({
+      run = query({
         prompt: request,
         options: {
           systemPrompt: REVIEW_SYSTEM_PROMPT,
@@ -202,17 +243,14 @@ export function createClaudeReviewer(query: QueryFn, base: { env: Record<string,
           env: base.env,
           abortController,
         },
-      })) {
-        const raw = m as unknown as { type: string; subtype?: string; result?: string; message?: { content: unknown } }
-        if (raw.type === 'assistant' && Array.isArray(raw.message?.content))
-          for (const c of raw.message.content as Array<Record<string, unknown>>) if (c.type === 'text' && typeof c.text === 'string') text += c.text
-        if (raw.type === 'result' && raw.subtype === 'success' && typeof raw.result === 'string' && !text) text = raw.result
-      }
-      if (abortController.signal.aborted) throw new Error(signal.aborted ? '취소됨' : '시간 초과')
-      return parseVerdict(text)
+      })
+      const answer = await Promise.race([readReview(run), stopped])
+      if (!answer || abortController.signal.aborted) throw new Error(signal.aborted ? '취소됨' : '시간 초과')
+      return answer
     } finally {
       clearTimeout(timer)
       signal.removeEventListener('abort', stop)
+      try { run?.close?.() } catch { /* 원래 판단을 유지한다. */ }
     }
   }
 }
@@ -226,9 +264,15 @@ export function setApprovalLog(file: string | null): void {
 export function recordApproval(record: ApprovalRecord): void {
   if (!logFile) return
   try {
-    mkdirSync(dirname(logFile), { recursive: true })
-    appendFileSync(logFile, JSON.stringify({ at: new Date().toISOString(), ...record }) + '\n')
-  } catch (err) {
-    console.error('WWG: 자동 허용 기록 실패', err) // 기록을 못 해도 대화는 계속한다
+    mkdirSync(dirname(logFile), { recursive:true, mode:0o700 })
+    const fd = openSync(logFile, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)
+    try {
+      const file = fstatSync(fd)
+      if (!file.isFile() || file.nlink !== 1) return
+      const row = { at:new Date().toISOString(), ...record, tool:redactDiagnostic(record.tool), note:redactDiagnostic(record.note) }
+      appendFileSync(fd, JSON.stringify(row) + '\n')
+    } finally { closeSync(fd) }
+  } catch {
+    console.error('WWG: 자동 허용 기록 실패') // 기록을 못 해도 대화는 계속한다
   }
 }

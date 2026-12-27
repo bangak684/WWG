@@ -1,3 +1,4 @@
+import { activityChanged, completedGroup, isBusy, sessionActivity, sessionIdentity, waitingTargets, type SessionActivity } from './sessionActivity'
 import { applyOps } from '../../shared/entries'
 import { isCompactSettings, MAX_IDLE_MINUTES, type CompactSettings } from '../../shared/compaction'
 import { errorText } from './chatLogic'
@@ -68,7 +69,7 @@ export function resultNotice(text: string | null): Notice | null {
 }
 
 // unread: 보고 있지 않은 사이에 차례를 마친 세션. 고르면 지운다
-export type AppState = { remoteRows?: Found[]; rowVersion: number; opening: Record<string, true | string | undefined>; wanted: string | null; workspaceStatus: 'loading' | 'ready' | 'error'; workspaces: string[]; lists: Record<string, SessionMeta[]>; views: Record<string, SessionView>; selected: string | null; unread: Record<string, true>; schedules?: Schedule[] }
+export type AppState = { remoteRows?: Found[]; roleOverrides?: Record<string, boolean>; workerParents?: ReadonlyMap<string, string>; rowVersion: number; opening: Record<string, true | string | undefined>; wanted: string | null; workspaceStatus: 'loading' | 'ready' | 'error'; workspaces: string[]; lists: Record<string, SessionMeta[]>; views: Record<string, SessionView>; selected: string | null; unread: Record<string, true>; schedules?: Schedule[] }
 export const initialState: AppState = { rowVersion: 0, opening: {}, wanted: null, workspaceStatus: 'loading', workspaces: [], lists: {}, views: {}, selected: null, unread: {} }
 
 const without = (unread: Record<string, true>, key: string | null): Record<string, true> => {
@@ -76,7 +77,6 @@ const without = (unread: Record<string, true>, key: string | null): Record<strin
   const { [key]: _read, ...rest } = unread
   return rest
 }
-const busy = (s: SessionState) => s === 'running' || s === 'requires_action'
 
 export type Action =
   | { type: 'workspaces'; dirs: string[] }
@@ -85,6 +85,7 @@ export type Action =
   | { type: 'opening'; id: string }
   | { type: 'openFailed'; id: string; error: string }
   | { type: 'opened'; view: SessionView; id?: string }
+  | { type: 'inspectWorker'; key: string; parent: string }
   | { type: 'select'; key: string | null }
   | { type: 'sentChat'; from: string; key: string }
   | { type: 'event'; event: WwgEvent }
@@ -113,6 +114,16 @@ export function reducer(state: AppState, action: Action): AppState {
     }
     case 'sentChat':
       return state.selected === action.from ? { ...state, selected: action.key } : state
+    case 'inspectWorker': {
+      // 지난 협업의 담당자에게 다시 지시할 때 사용할 연결이다. 원본 세션이나 팀 정보는 바꾸지 않는다.
+      const child = state.views[action.key]
+      const owner = state.views[action.parent]
+      if (!child?.subagent || child.parentKey || !owner || owner.subagent || owner.parentKey ||
+          child.dir !== owner.dir || workspaceOf(child) !== workspaceOf(owner) || (child.teamId && child.teamId !== owner.teamId) ||
+          state.workerParents?.get(child.key) === owner.key) return state
+      const workerParents = new Map(state.workerParents).set(child.key, owner.key)
+      return { ...state, workerParents, rowVersion: state.rowVersion + 1 }
+    }
     case 'select':
       return { ...state, wanted: null, selected: action.key, unread: without(state.unread, action.key) }
     case 'event': {
@@ -121,22 +132,38 @@ export function reducer(state: AppState, action: Action): AppState {
       if (e.type === 'schedules') return { ...state, schedules: e.schedules }
       if (e.type === 'gone') {
         const { [e.key]: _gone, ...views } = state.views
-        return { ...state, views, rowVersion: state.rowVersion + 1, selected: state.selected === e.key ? null : state.selected, unread: without(state.unread, e.key) }
+        const workerParents = state.workerParents && new Map([...state.workerParents].filter(
+          ([key, parent]) => key !== e.key && parent !== e.key))
+        return { ...state, views, workerParents, rowVersion: state.rowVersion + 1, selected: state.selected === e.key ? null : state.selected, unread: without(state.unread, e.key) }
       }
       const view = state.views[e.key]
       if (!view) return state
       if (e.type === 'select') return reducer(state, e)
       const next: SessionView =
         e.type === 'patch' ? { ...view, ...e.patch } : e.type === 'ops' ? { ...view, entries: applyOps(view.entries, e.ops) } : { ...view, streamingText: view.streamingText + e.text }
-      // 일하던 세션이 보고 있지 않은 사이에 끝났다(승인 대기는 목록에 따로 표시된다)
-      const finished = e.type === 'patch' && e.key !== state.selected && (e.patch.teamResult
-        ? e.patch.teamResult.status !== 'canceled'
-        : !view.teamId && !next.teamId && busy(view.state) && !busy(next.state))
+      // 다른 승인이 끝나도 IPC가 다시 복사한 동일 질문에는 기존 입력이 이어져야 한다.
+      if (next.pending !== view.pending && view.pending.length && next.pending.length) {
+        const previous = new Map(view.pending.map(item => [item.id, item]))
+        next.pending = next.pending.map(item => {
+          const old = previous.get(item.id)
+          return item.kind === 'question' && old?.kind === 'question' &&
+            JSON.stringify(item.questions) === JSON.stringify(old.questions) ? old : item
+        })
+      }
+      const views = { ...state.views, [e.key]: next }
       // shortcut: 목록에서 읽는 필드만 비교한다, 행에 새 정보를 표시할 때 비교 대상도 함께 늘린다
       const changed = e.type === 'patch' && (view.sessionId !== next.sessionId || view.agent !== next.agent ||
         view.teamId !== next.teamId || view.title !== next.title || view.state !== next.state || view.pending !== next.pending ||
-        view.dir !== next.dir || view.workspace !== next.workspace || view.worktree !== next.worktree || view.subagent !== next.subagent)
-      return { ...state, rowVersion: changed ? state.rowVersion + 1 : state.rowVersion, views: { ...state.views, [e.key]: next }, unread: finished ? { ...state.unread, [e.key]: true } : state.unread }
+        view.dir !== next.dir || view.workspace !== next.workspace || view.worktree !== next.worktree || view.subagent !== next.subagent || activityChanged(view, next))
+      // 협업은 최종 결과를, 직접 위임과 백그라운드 실행은 그룹의 마지막 종료만 알린다.
+      let unread = state.unread
+      if (e.type === 'patch' && e.key !== state.selected) {
+        const finished = e.patch.teamResult
+          ? e.patch.teamResult.status !== 'canceled' && e.key
+          : changed && completedGroup(view, next, views, state.workerParents)
+        if (finished && finished !== state.selected && !unread[finished]) unread = { ...unread, [finished]: true }
+      }
+      return { ...state, rowVersion: changed ? state.rowVersion + 1 : state.rowVersion, views, unread }
     }
   }
 }
@@ -147,19 +174,34 @@ export function openId(dir: string, sessionId: string | null, agent?: string, op
 
 export const forkId = (key: string, entryId: string) => JSON.stringify(['fork', key, entryId])
 
-export type Row = { subagent?: boolean; badge?: string; opening?: true | string; key: string | null; sessionId: string | null; agent: string; title: string; state: SessionState; needsAnswer: boolean; unread: boolean; worktree?: string; lastModified?: number }
+export type Row = { subagent?: boolean; badge?: string; opening?: true | string; key: string | null; sessionId: string | null; agent: string; title: string; state: SessionState; needsAnswer: boolean; unread: boolean; worktree?: string; sessionDir?: string; lastModified?: number }
+export type OpenSession = (dir: string, target: Row | string | null, agent?: string, options?: OpenOptions) => void
 
-const withWorktree = (branch: string | undefined) => (branch ? { worktree: branch } : {})
+const rowLocation = (v: SessionMeta | SessionView, workspace: string) => ({
+  ...(v.worktree && { worktree: v.worktree.branch }),
+  ...(workspace !== v.dir && { sessionDir: v.dir }),
+})
 export function requestLabel({ state, pending }: SessionView) {
   if (!pending.length) return state === 'requires_action' ? '응답 대기' : null
   if (pending.length > 1) return `응답 ${pending.length}건`
   return pending[0].kind === 'question' ? '질문' : '승인'
 }
 
-function toRow(view: SessionView, unread: boolean, title = view.title): Row {
-  const request = requestLabel(view)
+export function groupRequest(state: AppState, activity: SessionActivity, view: SessionView) {
+  if (activity.state(view) !== 'requires_action') return null
+  const child = activity.requests.get(view.key)
+  if (!child) return requestLabel(view) ?? '하위 응답 대기'
+  const count = waitingTargets(view.key, state.views, activity).reduce((n, key) => n + (state.views[key]?.pending.length || 1), 0)
+  if (count > 1) return (view.pending.length ? '' : '하위 ') + `응답 ${count}건`
+  if (view.pending.length) return requestLabel(view)
+  return state.views[child] ? '하위 ' + requestLabel(state.views[child]) : '하위 응답 대기'
+}
+
+function toRow(state: AppState, activity: SessionActivity, view: SessionView, title = view.title): Row {
+  const unread = state.unread[view.key] === true && !isBusy(activity.state(view))
+  const request = groupRequest(state, activity, view)
   const badge = request ?? (unread && view.state === 'error' ? '오류' : undefined)
-  return { ...(view.subagent ? { subagent: true } : {}), key: view.key, sessionId: view.sessionId, agent: view.agent, title, state: view.state, needsAnswer: !!request, badge, unread, ...withWorktree(view.worktree?.branch) }
+  return { ...(activity.childKeys.has(view.key) ? { subagent: true } : {}), key: view.key, sessionId: view.sessionId, agent: view.agent, title, state: activity.state(view), needsAnswer: !!request, badge, unread, ...rowLocation(view, workspaceOf(view)) }
 }
 
 // 워크트리 세션은 원래 작업공간 아래에 묶는다
@@ -172,55 +214,94 @@ export function newSessionTarget(state: AppState, picked: string | null, worktre
   return dir ? { dir, options: worktree ? { worktree: true } : undefined } : null
 }
 
-function workspaceViews(state: AppState) {
+function workspaceViews(state: AppState, children = false, activity = sessionActivity(state)) {
   const groups = new Map<string, SessionView[]>()
-  for (const view of Object.values(state.views)) {
+  for (const key of activity.rowKeys) {
+    if (activity.childKeys.has(key) !== children) continue
+    const view = state.views[key]
+    if (!view) continue
     const dir = workspaceOf(view)
     const group = groups.get(dir)
     if (group) group.push(view)
     else groups.set(dir, [view])
   }
-  return groups
+  return { groups, activity, children }
 }
 
 // 아직 목록에 없는 열린 세션(새 세션)을 위에, 목록의 세션을 아래에 둔다
-export function rowsFor(state: AppState, dir: string, groups = workspaceViews(state)): Row[] {
-  const list = state.lists[dir] ?? []
+export function rowsFor(state: AppState, dir: string, { groups, activity, children } = workspaceViews(state)): Row[] {
+  const list = (state.lists[dir] ?? []).filter(m => activity.childMeta(m) === children)
   const views = groups.get(dir) ?? []
   const opened = new Map<string, SessionView>()
   for (const view of views) {
-    if (view.sessionId !== null && !opened.has(view.sessionId)) opened.set(view.sessionId, view)
+    if (view.sessionId === null) continue
+    opened.set(sessionIdentity(view), view)
   }
+  const listed = new Set<string>()
   const rows = list.map((m): Row => {
-    const open = opened.get(m.sessionId)
-    return open ? { ...toRow(open, state.unread[open.key] === true, m.title), lastModified: m.lastModified } : { ...(m.subagent ? { subagent: true } : {}), opening: state.opening[openId(dir, m.sessionId)], key: null, sessionId: m.sessionId, agent: m.agent, title: m.title, state: 'idle', needsAnswer: false, unread: false, lastModified: m.lastModified, ...withWorktree(m.worktree?.branch) }
+    const id = sessionIdentity(m)
+    const open = opened.get(id)
+    if (open) {
+      listed.add(id)
+      return { ...toRow(state, activity, open, m.title), lastModified: m.lastModified }
+    }
+    return { ...(children ? { subagent: true } : {}), opening: state.opening[id] ?? state.opening[openId(dir, m.sessionId)],
+      key: null, sessionId: m.sessionId, agent: m.agent, title: m.title, state: 'idle', needsAnswer: false,
+      unread: false, lastModified: m.lastModified, ...rowLocation(m, dir) }
   })
   if (!views.length) return rows
-  const listed = new Set(list.map(m => m.sessionId))
-  const fresh = views.filter(v => v.sessionId === null || !listed.has(v.sessionId)).reverse()
-  return fresh.length ? fresh.map(v => toRow(v, state.unread[v.key] === true)).concat(rows) : rows
+  const fresh = views.filter(v => v.sessionId === null || !listed.has(sessionIdentity(v))).reverse()
+  return fresh.length ? fresh.map(v => toRow(state, activity, v)).concat(rows) : rows
 }
 
 export type Found = { dir: string; row: Row }
-export function allRows(state: AppState): Found[] {
-  const groups = workspaceViews(state)
-  const all = [...(state.remoteRows ?? [])]
-  for (const dir of state.workspaces) {
-    for (const row of rowsFor(state, dir, groups)) all.push({ dir, row })
+
+// 원래 작업 공간과 실제 실행 경로가 다를 수 있다. CLI별 세션 번호는 전역으로 고유하지 않다.
+export function rowId(dir: string, row: Row) {
+  return row.sessionId === null ? JSON.stringify([dir, row.key])
+    : sessionIdentity({ dir: row.sessionDir ?? dir, agent: row.agent, sessionId: row.sessionId })
+}
+export function matchesRecord({ dir, row }: Found, view: SessionView) {
+  return row.sessionId !== null && workspaceOf(view) === dir && view.worktree?.branch === row.worktree &&
+    rowId(dir, row) === sessionIdentity(view)
+}
+
+// 워크트리가 작업공간으로도 등록되어 있으면 같은 기록이 여러 폴더 목록에 올 수 있다.
+// 원본은 한 번만 내고, 해당 원본에 열린 대화가 있으면 그쪽의 요청·활동을 보여 준다.
+function projectRows(state: AppState, groups: ReturnType<typeof workspaceViews>): Found[] {
+  const records = new Map<string, Found>()
+  for (const dir of state.workspaces) for (const row of rowsFor(state, dir, groups)) {
+    const id = rowId(dir, row)
+    const prior = records.get(id)
+    if (!prior || (row.key && (!prior.row.key || rank(row) < rank(prior.row)))) records.set(id, { dir, row })
   }
-  return all
+  return [...records.values()]
+}
+
+export function childHistory(state: AppState, activity = sessionActivity(state)): Found[] {
+  // 폴더 순서와 상관없이 응답 요청과 최근 작업을 첫 페이지에서 찾을 수 있게 한다.
+  const time = ({ row }: Found) => row.lastModified ?? Number.MAX_SAFE_INTEGER
+  return projectRows(state, workspaceViews(state, true, activity))
+    .sort((a,b) => rank(a.row) - rank(b.row) || time(b) - time(a))
+}
+
+export function allRows(state: AppState): Found[] {
+  const projects = projectRows(state, workspaceViews(state))
+  return state.remoteRows?.length ? [...state.remoteRows, ...projects] : projects
 }
 
 // 고정한 세션을 고정한 순서대로. 지웠거나 보관해서 목록에 없는 것은 빠진다
-export function pinnedRows(all: Found[], pins: string[], wanted = new Set(pins)): Found[] {
+export function pinnedRows(all: Found[], pins: string[]): Found[] {
   if (!pins.length) return []
+  const wanted = new Set(pins)
   const byId = new Map<string, Found>()
   for (const item of all) {
+    if (item.row.subagent) continue
     const id = item.row.sessionId
     if (id !== null && wanted.has(id) && !byId.has(id)) byId.set(id, item)
     if (byId.size === wanted.size) break
   }
-  return pins.flatMap(id => byId.get(id) ?? [])
+  return [...wanted].flatMap(id => byId.get(id) ?? [])
 }
 
 // 목록 맨 위에 모아 보일 세션. waiting: 승인·질문을 기다리거나 보지 않은 결과가 있다. working: 실행 중
@@ -242,19 +323,24 @@ export function sortRows(rows: Row[], sort: Sort): Row[] {
   return [...rows].sort(sort === 'name' ? (a, b) => a.title.localeCompare(b.title, 'ko') : (a, b) => rank(a) - rank(b))
 }
 
-export function sessionList(state: AppState, pins: string[], sort: Sort) {
-  const all: Found[] = []
-  const groups = workspaceViews(state)
-  const pinned = new Set(pins)
+export function sessionList(state: AppState, pins: string[], sort: Sort, activity = sessionActivity(state)) {
+  const all = projectRows(state, workspaceViews(state, false, activity))
+  const pinned = pinnedRows(all, pins)
+  const picked = new Set(pinned)
+  const byFolder = new Map<string, Row[]>()
+  for (const item of all) {
+    let rows = byFolder.get(item.dir)
+    if (!rows) byFolder.set(item.dir, rows = [])
+    // 예전 고정 설정에는 번호만 있다. 실제 고정된 한 행만 프로젝트에서 뺀다.
+    if (!picked.has(item)) rows.push(item.row)
+  }
   const folders = state.workspaces.map((dir) => {
-    const rows = rowsFor(state, dir, groups)
-    for (const row of rows) all.push({ dir, row })
-    const unpinned = pinned.size ? rows.filter((r) => !r.sessionId || !pinned.has(r.sessionId)) : rows
-    const empty = state.lists[dir] !== undefined && rows.length === 0
-    return { dir, empty, rows: sortRows(unpinned, sort), waiting: unpinned.filter((r) => r.needsAnswer || r.unread).length }
+    const rows = byFolder.get(dir) ?? []
+    const empty = state.lists[dir] !== undefined && !byFolder.has(dir)
+    return { dir, empty, rows: sortRows(rows, sort), waiting: rows.filter((r) => r.needsAnswer || r.unread).length }
   })
   const remote = sortRows((state.remoteRows ?? []).map((item) => item.row), sort).map((row) => ({ dir: '원격 대화', row }))
-  return { folders, remote, pinned: pinnedRows(all, pins, pinned), ...attention(remote.length ? [...remote, ...all] : all) }
+  return { folders, remote, pinned, ...attention(remote.length ? [...remote, ...all] : all) }
 }
 
 export function rowDetails(row: Row, agents: AgentChoice[], folder?: string) {
@@ -262,40 +348,7 @@ export function rowDetails(row: Row, agents: AgentChoice[], folder?: string) {
   return [chatAgent(row.agent) ? '' : folder, row.subagent && '하위', cli, row.worktree && '워크트리'].filter(Boolean).join(' · ')
 }
 
-// 현재 리드 아래에서 별도로 보여 주는 담당자는 같은 위치에 중복 표시하지 않는다.
-// 고정, 검색과 작업함, 다음 승인 단축키 등은 원래 행을 사용한다.
-export function withoutTeamDuplicates(list: ReturnType<typeof sessionList>, members: { key:string }[]) {
-  if (!members.length) return list
-  const dedicated = new Set(members.map(r => r.key))
-  const visible = (r: Row) => !r.key || !dedicated.has(r.key)
-  return {
-    ...list,
-    waiting:list.waiting.filter(f => visible(f.row)), working:list.working.filter(f => visible(f.row)),
-    folders:list.folders.map(folder => {
-      const rows = folder.rows.filter(visible)
-      return rows.length === folder.rows.length ? folder :
-        { ...folder, rows, waiting:rows.filter(r => r.needsAnswer || r.unread).length }
-    }),
-  }
-}
-
-// 반복해서 팀을 쓰면 오래된 담당자들이 메인 대화를 밀어낸다. 사용자가 연 세션과
-// 확인할 일이 있는 세션은 항상 보이고, 고정·검색·작업함에는 원래 목록을 쓴다.
-export function foldChildHistory(list: ReturnType<typeof sessionList>, selected: string | null, expanded: string[]) {
-  const folders = list.folders.map(folder => {
-    const keep = (r: Row) => !r.subagent || r.state !== 'idle' || r.opening || r.needsAnswer || r.unread || (r.key && r.key === selected)
-    const compact = folder.rows.filter(keep)
-    const historyCount = folder.rows.length - compact.length
-    const historyOpen = expanded.includes(folder.dir)
-    return {
-      ...folder, historyCount, historyOpen,
-      rows:historyOpen || historyCount < 2 ? folder.rows : compact,
-    }
-  })
-  return { ...list, folders }
-}
-
-// 왼쪽 목록에 보이는 순서로 세션을 옮긴다. 접힌 폴더와 접어 둔 하위 기록은 건너뛴다.
+// 왼쪽 목록에 보이는 순서로 세션을 옮긴다. 접힌 폴더는 건너뛴다.
 export function visibleRows({ pinned, folders, remote }: ReturnType<typeof sessionList>, closed: string[]): Found[] {
   const inFolders = folders.filter(({ dir }) => !closed.includes(dir)).flatMap(({ dir, rows }) => rows.map((row) => ({ dir, row })))
   return [...pinned, ...remote, ...inFolders]
@@ -313,13 +366,32 @@ export function needsArchiveConfirmation(before: number | null, after: number | 
   return after !== null && (before === null || after < before)
 }
 
+// 이름 변경·보관·삭제 요청은 세션 번호만 전달한다. 여러 폴더에 보이는 같은 원본은 허용하되
+// 실제 경로 또는 하네스가 다른 기록을 이 번호만으로 변경하지 않는다.
+export function conflictingSessionIds({ lists, views }: Pick<AppState, 'lists' | 'views'>) {
+  const seen = new Map<string, { dir:string; agent:string }>()
+  const conflicts = new Set<string>()
+  const remember = (item: SessionMeta | SessionView) => {
+    if (!item.sessionId) return
+    const prior = seen.get(item.sessionId)
+    if (!prior) seen.set(item.sessionId, item)
+    else if (prior.dir !== item.dir || prior.agent !== item.agent) conflicts.add(item.sessionId)
+  }
+  for (const rows of Object.values(lists)) rows.forEach(remember)
+  Object.values(views).forEach(remember)
+  return conflicts
+}
+
 export function staleSessions(state: AppState, pins: string[], days: number, now: number, attempted?: ReadonlySet<string>, confirmed?: ReadonlySet<string>): string[] {
-  const excluded = new Set([...pins, ...Object.values(state.views).map((view) => view.sessionId)])
+  if (state.workspaces.some(dir => !state.lists[dir])) return []
+  const excluded = new Set([...conflictingSessionIds(state), ...pins, ...Object.values(state.views).map((view) => view.sessionId)])
   const ids = new Set<string>()
   for (const dir of state.workspaces) {
-    for (const { sessionId, lastModified } of state.lists[dir] ?? []) {
+    for (const meta of state.lists[dir] ?? []) {
+      const { sessionId, lastModified } = meta
       if (confirmed && !confirmed.has(sessionId)) continue
-      if (excluded.has(sessionId) || attempted?.has(sessionId) || state.opening[openId(dir, sessionId)] === true) continue
+      if (excluded.has(sessionId) || attempted?.has(sessionId) || state.opening[sessionIdentity(meta)] === true ||
+          state.opening[openId(dir, sessionId)] === true) continue
       if (now - lastModified > days * DAY) ids.add(sessionId)
     }
   }
@@ -350,11 +422,17 @@ export function ago(then: number, now: number): string {
 
 // 같은 세션은 어디서나 왼쪽 목록에 보이는 제목으로 부른다
 export function titleOf(state: AppState, view: SessionView): string {
-  return state.lists[workspaceOf(view)]?.find((m) => m.sessionId === view.sessionId)?.title ?? view.title
+  return state.lists[workspaceOf(view)]?.find(m =>
+    m.sessionId === view.sessionId && m.dir === view.dir && m.agent === view.agent)?.title ?? view.title
 }
 
-export function activeSessions(state: AppState): SessionView[] {
-  return Object.values(state.views).filter((v) => busy(v.state))
+export function activeSessions(state: AppState, activity = sessionActivity(state)): SessionView[] {
+  const active: SessionView[] = []
+  for (const key of activity.rowKeys) {
+    const view = state.views[key]
+    if (view && !activity.childKeys.has(key) && isBusy(activity.state(view))) active.push(activity.project(view))
+  }
+  return active
 }
 
 export function showActivePanel(sessions: SessionView[]): boolean {
@@ -394,33 +472,13 @@ export function filePage(changes: FileChange[], query: string, limit: number) {
 
 export const LIST_PAGE = 20
 
-export function folderLimit(rows: Row[], limit: number, selected: string | null, wanted: string | null) {
+export function folderLimit(rows: Row[], limit: number, selected: string | null, wanted: string | null, dir = '') {
   const last = rows.findLastIndex((row) => (selected !== null && row.key === selected) ||
-    (wanted !== null && row.sessionId !== null && openId('', row.sessionId) === wanted))
+    (wanted !== null && row.sessionId !== null && (rowId(dir, row) === wanted || openId(dir, row.sessionId) === wanted)))
   return Math.max(limit, Math.ceil((last + 1) / LIST_PAGE) * LIST_PAGE)
 }
 
-export function revealFolder(closed: string[], pins: string[], { dir, row }: Found) {
-  if (!closed.includes(dir) || (row.sessionId && pins.includes(row.sessionId))) return closed
+export function revealFolder(closed: string[], pinned: Found[], { dir, row }: Found) {
+  if (!closed.includes(dir) || pinned.some(item => rowId(item.dir, item.row) === rowId(dir, row))) return closed
   return closed.filter((folder) => folder !== dir)
-}
-
-// 분류는 화면에만 적용한다. 보관·삭제·절전 판단과 실제 실행 목록은 원래 상태를 쓴다.
-export function sessionRoles(lists: AppState['lists'], overrides: Record<string, boolean>, mainOnly: boolean) {
-  const children = new Set(Object.values(lists).flat().filter((m) => m.subagent).map((m) => m.sessionId))
-  const child = (id: string | null, tagged = false) => id !== null
-    ? Object.hasOwn(overrides, id) ? overrides[id] === true : tagged || children.has(id)
-    : tagged
-  const visible = Object.fromEntries(Object.entries(lists).map(([dir, metas]) => [dir,
-    metas.map((m) => ({ ...m, subagent: child(m.sessionId, m.subagent) })).filter((m) => !mainOnly || !m.subagent)]))
-  return { child, mainOnly, visible }
-}
-
-export function sessionDisplay(state: AppState, roles: ReturnType<typeof sessionRoles>): AppState {
-  const views: AppState['views'] = {}
-  for (const [key, view] of Object.entries(state.views)) {
-    const subagent = roles.child(view.sessionId, view.subagent)
-    if (!roles.mainOnly || !subagent) views[key] = subagent === !!view.subagent ? view : { ...view, subagent }
-  }
-  return { ...state, lists: roles.visible, views, selected: state.selected && views[state.selected] ? state.selected : null }
 }

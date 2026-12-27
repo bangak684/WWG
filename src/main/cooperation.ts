@@ -8,7 +8,7 @@ import { mayDelegate } from '../shared/team-settings'
 import type { TeamDecision } from './auto-lead'
 import type { SessionManager } from './sessions'
 import { runTeam, verdict, type StepRequest } from './team'
-import { redactCredentials } from './redact'
+import { redactDiagnostic } from './redact'
 
 // 사용자가 실제로 연 폴더끼리만 비교한다. macOS의 대소문자 차이와 별칭으로 중복 작업이 생기지 않게 한다.
 function sameFolder(left: string, right: string) {
@@ -41,7 +41,7 @@ type Hooks = {
   opened: (view: SessionView) => void
   track: (job: Job, view: SessionView) => void
 }
-const errorText = (e: unknown) => e instanceof Error ? redactCredentials(e.message) : '협업을 진행할 수 없습니다.'
+const errorText = (e: unknown) => e instanceof Error ? redactDiagnostic(e.message) : '협업을 진행할 수 없습니다.'
 const canceled = '자동 협업을 취소했습니다.'
 const SLOTS: TeamSlot[] = ['build', 'review', 'test']
 const SLOT_LABEL: Record<TeamSlot, string> = { build: '구현', review: '코드 검토', test: '테스트' }

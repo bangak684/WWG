@@ -56,6 +56,26 @@ test('Muse: 구독 한도가 없으면 그렇게 알린다', () => {
   expect(museLimits(null)).toEqual({ plan: null, windows: [], note: UNREADABLE })
 })
 
+test('오류·손상 응답을 구독이나 계정 상태로 해석하지 않는다', () => {
+  for (const raw of [{}, [], { rate_limits_available:true, rate_limits:null }, { rate_limits_available:true, rate_limits:[] },
+    { rate_limits_available:'false' }, { error:'failure', rate_limits_available:false }]) {
+    expect(claudeLimits(raw).note).toBe(UNREADABLE)
+  }
+  expect(codexLimits({ rateLimits:[] }).note).toBe(UNREADABLE)
+  expect(codexLimits({ rateLimitsByLimitId:[] }).note).toBe(UNREADABLE)
+  expect(museLimits({ error:'authentication service', allowance:null }).note).toBe(UNREADABLE)
+  expect(agyLimits({ status:'ERROR', command:{ data:{ groups:[] } } }).note).toBe(UNREADABLE)
+})
+
+test('남은 한도에 유효하지 않은 숫자나 날짜를 표시하지 않고 같은 Codex 묶음은 한 번만 센다', () => {
+  const main = { limitId:'other', primary:{ usedPercent:40, windowDurationMins:-1, resetsAt:Infinity } }
+  expect(codexLimits({ rateLimitsByLimitId:{ codex:main } }).windows).toEqual([{ label:'한도', leftPercent:60, resetsAt:null }])
+  for (const bad of [Infinity, -Infinity, NaN]) {
+    expect(claudeLimits({ rate_limits_available:true, rate_limits:{ five_hour:{ utilization:bad } } }).windows).toEqual([])
+    expect(agyLimits({ command:{ data:{ groups:[{ buckets:[{ remaining_fraction:bad }] }] } } }).windows).toEqual([])
+  }
+})
+
 test('퍼센트는 0과 100 사이로 맞춘다', () => {
   expect(codexLimits({ rateLimits: { primary: { usedPercent: 130, windowDurationMins: 10080 }, secondary: null } }).windows).toEqual([{ label: '주간', leftPercent: 0, resetsAt: null }])
 })

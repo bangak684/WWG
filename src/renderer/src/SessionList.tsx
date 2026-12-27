@@ -3,14 +3,14 @@ import { WWG_VERSION } from '../../shared/version'
 import type { MultiSettings, SleepMode } from '../../shared/multi'
 import { LOGIN_PROVIDER, type ProviderState } from '../../shared/providers'
 import { formatTokens, type Usage } from '../../shared/usage'
-import { CLAUDE, type AgentChoice, type OpenOptions, type Schedule, type SessionState, type SubagentRun } from '../../shared/types'
+import { CLAUDE, type AgentChoice, type Schedule, type SessionState } from '../../shared/types'
 import { FolderSchedules } from './Schedules'
 import { Glyph, Mark, type GlyphName } from './Mark'
 import type { AppUpdate } from '../../shared/app-update'
 import { UpdateShortcut } from './AppUpdate'
 import { Gear } from './Settings'
 import { rowFocusStep } from './shortcuts'
-import { LIST_MIN, ago, folderLimit, LIST_PAGE, rowDetails, SORTS, openId, type sessionList, type newSessionTarget, type AppState, type Found, type Row, type Sort } from './store'
+import { LIST_MIN, ago, folderLimit, LIST_PAGE, rowDetails, SORTS, openId, rowId, type OpenSession, type sessionList, type newSessionTarget, type AppState, type Found, type Row, type Sort } from './store'
 
 export const STATE_LABEL: Record<SessionState, string> = { running: '실행 중', requires_action: '응답 대기', idle: '대기', error: '오류' }
 
@@ -19,8 +19,9 @@ export function StateDot({ state }: { state: SessionState }) {
 }
 
 type Handlers = {
-  onOpen: (dir: string, sessionId: string | null, agent?: string, options?: OpenOptions) => void
+  onOpen: OpenSession
   onSelect: (key: string) => void
+  onWaiting?: (key: string) => void
   onAddWorkspace: () => void
   onRemoveWorkspace: (dir: string) => void
   onFolderProvider: (dir: string, id: string) => void
@@ -35,15 +36,10 @@ type Handlers = {
   pendingCount?: number
   queuedCount?: number
   draftIssue?: string
-  mainOnly?: boolean
-  onMainOnly?: (enabled: boolean) => void
   onFind: () => void
   onManage: (sessionId: string, title: string) => void // 이름 바꾸기·고정·보관·삭제 창
   onToggleFolder: (dir: string) => void
-  onToggleHistory?: (dir: string) => void
   run: (work: Promise<unknown>) => void
-  onOpenSubagent?: (run: SubagentRun) => void
-  selectedSubagent?: string | null
 }
 
 export function OpenError({ error, retry }: { error: string; retry: () => void }) {
@@ -59,10 +55,10 @@ function RowLine({ dir, row, selected, agents, folder, onOpen, onSelect, onManag
       <button
         className={`row row-state-${row.state}`}
         disabled={row.opening === true}
-        data-opening={row.opening === true ? openId(dir, row.sessionId) : undefined}
+        data-opening={row.opening === true ? rowId(dir, row) : undefined}
         aria-current={row.key !== null && row.key === selected ? 'true' : undefined}
         title={row.title}
-        onClick={() => (row.key ? onSelect(row.key) : onOpen(dir, row.sessionId))}
+        onClick={() => (row.key ? onSelect(row.key) : onOpen(dir, row))}
         onContextMenu={(e) => {
           if (!row.sessionId) return
           e.preventDefault()
@@ -79,10 +75,11 @@ function RowLine({ dir, row, selected, agents, folder, onOpen, onSelect, onManag
         {details && <span className="row-meta" title={row.worktree ? `${details} · ${row.worktree}` : details}>{details}</span>}
         {row.opening !== true && !folder && row.state === 'idle' && row.lastModified !== undefined && <span className="row-time">{ago(row.lastModified, Date.now())}</span>}
       </button>
-      {typeof row.opening === 'string' && <OpenError error={row.opening} retry={() => onOpen(dir, row.sessionId)} />}
+      {typeof row.opening === 'string' && <OpenError error={row.opening} retry={() => onOpen(dir, row)} />}
       {/* 아직 기록이 없는 새 세션은 바꾸거나 지울 것이 없다 */}
       {row.sessionId && (
-        <button className="icon-button row-more" aria-label={`${row.title} 관리`} title="이름 바꾸기, 고정, 보관, 삭제" onClick={() => onManage(row.sessionId!, row.title)}>
+        <button className="icon-button row-more" data-session-id={row.sessionId} aria-haspopup="dialog"
+          aria-label={`${row.title} 관리`} title="이름 바꾸기, 하위 분류, 고정, 보관, 삭제" onClick={() => onManage(row.sessionId!, row.title)}>
           <Glyph name="more" size={14} />
         </button>
       )}
@@ -108,7 +105,7 @@ function Group({ name, kind, found, selected, agents, onOpen, onSelect, onManage
       <ul className="rows">
         {found.map(({ dir, row }) => (
           <RowLine
-            key={row.key ?? row.sessionId}
+            key={rowId(dir, row)}
             dir={dir}
             row={row}
             selected={selected}
@@ -124,9 +121,9 @@ function Group({ name, kind, found, selected, agents, onOpen, onSelect, onManage
   )
 }
 
-function Folder({ dir, rows, empty, waiting, wanted, open, historyCount = 0, historyOpen = false, onToggleHistory, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, onManage, onToggleFolder, run }: { dir: string; rows: Row[]; empty: boolean; waiting: number; historyCount?: number; historyOpen?: boolean; wanted: string | null; open: boolean; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
+function Folder({ dir, rows, empty, waiting, wanted, open, selected, agents, providers, schedules, onOpen, onSelect, onRemoveWorkspace, onFolderProvider, onManage, onToggleFolder, run }: { dir: string; rows: Row[]; empty: boolean; waiting: number; wanted: string | null; open: boolean; selected: string | null; agents: AgentChoice[]; providers: ProviderState; schedules: Schedule[] } & Handlers) {
   const [limit, setLimit] = useState(LIST_PAGE)
-  const count = useMemo(() => folderLimit(rows, limit, selected, wanted), [rows, limit, selected, wanted])
+  const count = useMemo(() => folderLimit(rows, limit, selected, wanted, dir), [rows, limit, selected, wanted, dir])
   useLayoutEffect(() => {
     if (count > limit) setLimit(count)
   }, [count, limit])
@@ -157,15 +154,9 @@ function Folder({ dir, rows, empty, waiting, wanted, open, historyCount = 0, his
       </div>
       {open && (
         <div className="folder-body">
-          {empty && <p className="hint">아직 세션이 없습니다</p>}
-          {historyCount >= 2 && onToggleHistory && (
-            <button className="quiet folder-history" type="button" aria-expanded={historyOpen} onClick={() => onToggleHistory(dir)}>
-              <Glyph name={historyOpen ? 'chevronDown' : 'chevronRight'} size={11} />
-              하위 세션 기록 {historyCount}개 {historyOpen ? '접기' : '보기'}
-            </button>
-          )}
+          {empty && <p className="hint">표시할 세션이 없습니다</p>}
           <ul className="rows">
-            {shown.map((row) => <RowLine key={row.key ?? row.sessionId} dir={dir} row={row} selected={selected} agents={agents} onOpen={onOpen} onSelect={onSelect} onManage={onManage} />)}
+            {shown.map((row) => <RowLine key={rowId(dir, row)} dir={dir} row={row} selected={selected} agents={agents} onOpen={onOpen} onSelect={onSelect} onManage={onManage} />)}
           </ul>
           {rows.length > shown.length && <button className="quiet folder-more" onClick={() => setLimit(count + LIST_PAGE)}>더 보기 ({rows.length - shown.length})</button>}
           <FolderSchedules dir={dir} schedules={schedules} agents={agents} run={run} />
@@ -221,7 +212,7 @@ function NewSession({ state, agents, target, onPick, onWorktree, onOpen }: { sta
   )
 }
 
-export function SessionList({ awake, state, rows, agents, providers, pins, closed, sort, multi, usage, width, maxWidth, onWidth, hidden, newSession, subagents = [], ...handlers }: { awake?: SleepMode; state: Pick<AppState, 'workspaceStatus' | 'workspaces' | 'opening' | 'wanted' | 'selected' | 'schedules'>; rows: ReturnType<typeof sessionList>; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; maxWidth: number; onWidth: (width: number) => void; hidden: boolean; newSession: NewSessionProps; subagents?: SubagentRun[] } & Handlers) {
+export function SessionList({ awake, state, rows, agents, providers, pins, closed, sort, multi, usage, width, maxWidth, onWidth, hidden, newSession, ...handlers }: { awake?: SleepMode; state: Pick<AppState, 'workspaceStatus' | 'workspaces' | 'opening' | 'wanted' | 'selected' | 'schedules'>; rows: ReturnType<typeof sessionList>; agents: AgentChoice[]; providers: ProviderState; pins: string[]; closed: string[]; sort: Sort; multi: MultiSettings; usage: { today: Usage; month: Usage } | null; width: number; maxWidth: number; onWidth: (width: number) => void; hidden: boolean; newSession: NewSessionProps } & Handlers) {
   const resize = (w: number) => {
     const next = Math.round(Math.min(maxWidth, Math.max(LIST_MIN, w)))
     if (next !== width) onWidth(next)
@@ -266,7 +257,7 @@ export function SessionList({ awake, state, rows, agents, providers, pins, close
           {rows.waiting.length > 0 && <span className="badge badge-wait">{rows.waiting.length}</span>}
           <kbd>⌘L</kbd>
         </button>
-        <button className="quiet nav-home desk-open" onClick={handlers.onInbox} title={handlers.draftIssue || '승인, 전송 대기 메시지와 저장한 초안을 확인합니다'}>
+        <button className="quiet nav-home desk-open" onClick={handlers.onInbox} title={handlers.draftIssue || '승인, 전송 대기 메시지, 저장한 초안과 하위 세션 기록을 확인합니다'}>
           <Glyph name="inbox" size={14} />
           <span className="nav-label">작업함</span>
           {handlers.pendingCount ? <span className="badge badge-wait">{handlers.pendingCount}</span> : handlers.draftIssue ? <span className="badge badge-error" role="alert">초안 오류</span> : handlers.queuedCount ? <span className="badge">대기 {handlers.queuedCount}</span> : <kbd>⌘I</kbd>}
@@ -289,10 +280,6 @@ export function SessionList({ awake, state, rows, agents, providers, pins, close
             {SORTS.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
         </label>
-        <label className="main-only" title="하위 에이전트의 세션을 목록과 검색에서 숨깁니다. 실행과 기록은 유지됩니다.">
-          <input type="checkbox" checked={!!handlers.mainOnly} onChange={(e) => handlers.onMainOnly?.(e.target.checked)} />
-          <span>메인 세션만 보기</span>
-        </label>
       </div>
 
       {/* 목록만 스크롤한다. 아래 줄은 늘 보인다 */}
@@ -306,44 +293,8 @@ export function SessionList({ awake, state, rows, agents, providers, pins, close
         {state.workspaceStatus === 'ready' && state.workspaces.length === 0 && (
           <p className="hint">폴더를 추가하면 그 폴더의 세션이 여기에 나옵니다.</p>
         )}
-        {subagents.length > 0 && (
-          <section className="folder folder-group folder-subagents" aria-label="하위 에이전트">
-            <div className="folder-head">
-              <span className="folder-name group-name">
-                <Glyph name="users" size={13} />
-                <span>하위 에이전트</span>
-                <span className="folder-count">{subagents.length}</span>
-              </span>
-            </div>
-            <ul className="rows">
-              {subagents.map((run) => {
-                const running = run.state === 'running' || run.state === 'requires_action'
-                const stateText = running ? STATE_LABEL[run.state] : run.state === 'error' ? '오류' : '완료'
-                const badge = run.state === 'error' ? 'badge badge-error' : run.state === 'requires_action' ? 'badge badge-wait' : 'badge'
-                return (
-                  <li key={run.key} className="row-line">
-                    <button
-                      type="button"
-                      className={`row row-state-${run.state}`}
-                      aria-current={handlers.selectedSubagent === run.key ? 'true' : undefined}
-                      title={run.title}
-                      onClick={() => handlers.onOpenSubagent?.(run)}
-                    >
-                      <span className="row-main">
-                        <StateDot state={run.state} />
-                        <span className="row-title">{run.title || '하위 에이전트'}</span>
-                        {run.state !== 'idle' && <span className={badge}>{stateText}</span>}
-                      </span>
-                      <span className="row-meta">{agents.find((a) => a.id === run.agent)?.name ?? run.agent}{!running && run.endedAt ? ' · ' + ago(run.endedAt, Date.now()) : ''}</span>
-                    </button>
-                  </li>
-                )
-              })}
-            </ul>
-          </section>
-        )}
         {/* 상태 묶음의 세션은 잠깐 머물다 가므로 폴더에도 그대로 둔다 */}
-        <Group name="확인 필요" kind="waiting" found={waiting} {...group} />
+        <Group name="확인 필요" kind="waiting" found={waiting} {...group} onSelect={handlers.onWaiting ?? handlers.onSelect} />
         <Group name="작업 중" kind="working" found={working} {...group} />
         <Group name="고정" kind="pinned" found={rows.pinned} {...group} />
         <Group name="ChatGPT" kind="remote" found={rows.remote} {...group} />

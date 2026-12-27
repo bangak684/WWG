@@ -18,6 +18,9 @@
   --cli-top: 0px; --cli-tabs: 40px;
   scroll-padding-top: calc(var(--cli-top) + var(--cli-tabs) + 8px);
 }
+/* 설정 안에서는 위 여백도 제목과 함께 스크롤해 고정 탭과 키보드 초점의 기준을 맞춘다. */
+.settings:not(.harness-center) > .harness-body { padding-top: 0; }
+.settings:not(.harness-center) .harness-page { padding-top: 36px; }
 .harness-center .settings-body { --cli-top: 70px; padding: 0 28px 24px; -webkit-app-region: no-drag; }
 .settings-page.harness-page { max-width: 1010px; }
 .settings-page.harness-page > .notice-bar { top: var(--cli-top); z-index: 5; }
@@ -103,6 +106,7 @@
 
 /* 목록. 하네스 이름, 최근 연결 확인, 관리 동작과 표시 스위치가 행마다 같은 위치에 온다. */
 .cli-entries, .cli-options { margin: 0; padding: 0; list-style: none; }
+.cli-entries :is(button, input, a, summary) { scroll-margin-top: var(--cli-batch-height, 0px); }
 .cli-entries:not(:empty) { background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-xl); overflow: clip; }
 .cli-entry + .cli-entry { border-top: 1px solid var(--line); }
 .cli-entry[data-selected=true] { background: var(--accent-tint); }
@@ -127,13 +131,14 @@
 .cli-lines small, .cli-lines code { font-size: var(--text-s); color: var(--muted); }
 .cli-lines b, .cli-lines code, .cli-lines small span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cli-lines code { font-family: var(--mono); font-size: 11px; max-width: 45%; flex: none; }
+.cli-no-version { flex: none; font-size: var(--text-xs); color: var(--muted); }
 .cli-lines em { font-style: normal; color: var(--run-text); font-weight: 550; flex: none; padding-left: 2px; gap: 6px; }
 .cli-lines .dot { width: 6px; height: 6px; }
 .cli-connection { min-width: 0; color: var(--muted); font-size: var(--text-s); }
 .cli-connection span { display: flex; gap: 6px; align-items: center; font-weight: 550; }
 .cli-connection small { font-size: var(--text-xs); display: block; margin: 2px 0 0 20px; }
 .cli-connection[data-state=connected] span { color: var(--run-text); }
-.cli-connection:is([data-state=login],[data-state=adapter]) { color: var(--wait-text); }
+.cli-connection:is([data-state=login],[data-state=adapter],[data-state=unavailable]), .cli-manager [data-auth=login] { color: var(--wait-text); }
 .cli-connection[data-state=failed] { color: var(--err-text); }
 .cli-connection[data-state=pending] { color: var(--accent); }
 .cli-manager .cli-row-actions { justify-content: flex-end; gap: 7px; }
@@ -179,10 +184,14 @@
 .cli-item-actions .quiet { font-size: var(--text-s); }
 .cli-item-actions .cli-remove, .cli-manager .cli-entry-body .cli-error { color: var(--err-text); }
 .cli-item-actions > span, .cli-activity > :first-child:not(svg) { flex: 1; min-width: 0; }
-.cli-last-check { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; user-select: text; }
-.cli-last-check[data-state=connected] { color: var(--run-text); }
-.cli-last-check[data-state=login] { color: var(--wait-text); }
-.cli-last-check[data-state=failed] { color: var(--err-text); }
+.cli-evidence { margin: 10px 0; user-select: text; line-height: 1.55; }
+.cli-evidence > div { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 8px; padding-block: 3px; }
+.cli-evidence dt { color: var(--muted); }
+.cli-evidence dd { margin: 0; }
+.cli-evidence dd span { display: block; color: var(--muted); }
+.cli-last-check[data-state=connected] strong { color: var(--run-text); }
+.cli-last-check[data-state=login] strong { color: var(--wait-text); }
+.cli-last-check[data-state=failed] strong { color: var(--err-text); }
 .cli-manager .cli-activity {
   color: var(--ink-soft); font-size: var(--text-s); border-radius: var(--radius-m);
   padding: 9px 13px; background: var(--run-soft); overflow-wrap: anywhere; user-select: text;

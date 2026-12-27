@@ -1,9 +1,9 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { linkSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, test } from 'vitest'
-import { autoGate, classify, createClaudeReviewer, insideWorkspace, parseVerdict, recordApproval, reviewGate, setApprovalLog, type Reviewer } from './approval'
+import { afterEach, expect, test, vi } from 'vitest'
+import { autoGate, classify, createClaudeReviewer, insideWorkspace, parseVerdict, REVIEW_TIMEOUT_MS, recordApproval, reviewGate, setApprovalLog, type Reviewer } from './approval'
 
 const CWD = '/Users/me/work/app'
 const run = (command: string) => classify({ kind: 'execute', title: command, rawInput: { command } }, CWD)
@@ -111,6 +111,7 @@ test('Claude 검토: 도구 없이 한 번, 기록을 남기지 않게 부르고
       calls.push(params as never)
       return (async function* () {
         yield { type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: '{"decision":"allow","reason":"빌드"}' }] } } as unknown as SDKMessage
+        yield { type:'result', subtype:'success', is_error:false, result:'' } as unknown as SDKMessage
       })()
     },
     { env: { PATH: '/bin' } },
@@ -118,6 +119,112 @@ test('Claude 검토: 도구 없이 한 번, 기록을 남기지 않게 부르고
   expect(await review('요청', signal)).toEqual({ decision: 'allow', reason: '빌드' })
   expect(calls[0].prompt).toBe('요청')
   expect(calls[0].options).toMatchObject({ model: 'haiku', tools: [], maxTurns: 1, settingSources: [], persistSession: false, env: { PATH: '/bin' } })
+})
+
+test.each([
+  undefined, { subtype:'error_during_execution', is_error:true }, { subtype:'success', is_error:true },
+  { subtype:'success', stop_reason:'max_tokens' }, { subtype:'success', stop_reason:'cancelled' },
+  { subtype:'success', result:'{"decision":"ask","reason":"재확인"}' },
+])('허용 문구가 보여도 중단·불일치 또는 최종 응답 없는 검토는 사용자에게 넘긴다 · %j', async result => {
+  const review = createClaudeReviewer(() => (async function* () {
+    yield { type:'assistant', message:{ content:[{ type:'text', text:'{"decision":"allow","reason":"중간"}' }] } } as unknown as SDKMessage
+    if (result) yield { type:'result', ...result } as unknown as SDKMessage
+  })(), { env:{} })
+  const answer = await reviewGate(review)({ call:{ kind:'execute', rawInput:{ command:'npm install lodash' } }, cwd:CWD, signal })
+  expect(answer.decision).toBe('ask')
+})
+
+test('취소된 검토는 프로세스를 만들지 않고 늦은 오류의 인증값도 승인 카드에 남기지 않는다', async () => {
+  const query = vi.fn(() => (async function* () { throw new Error('refresh_token=private-marker') })())
+  const review = reviewGate(createClaudeReviewer(query,{ env:{} }))
+  const request = { call:{ kind:'execute', rawInput:{ command:'npm install lodash' } }, cwd:CWD }
+  expect((await review({ ...request, signal:AbortSignal.abort() })).decision).toBe('ask')
+  expect(query).not.toHaveBeenCalled()
+  const result = await review({ ...request, signal })
+  expect(result.decision).toBe('ask')
+  expect(result.note).not.toContain('private-marker')
+})
+
+test.each([true,false])('승인 검토가 응답하지 않으면 중단하거나 시간 초과 후 한 번만 닫는다 · 취소 %s', async cancel => {
+  vi.useFakeTimers()
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  const close = vi.fn(() => release())
+  const controller = new AbortController()
+  try {
+    const review = createClaudeReviewer(() => ({
+      close, async *[Symbol.asyncIterator]() {
+        await pending
+        yield { type:'result', subtype:'success', is_error:false, result:'{"decision":"allow","reason":"늦은 답"}' } as unknown as SDKMessage
+      },
+    }), { env:{} })
+    const answer = reviewGate(review)({ call:{ kind:'execute', rawInput:{ command:'npm install lodash' } }, cwd:CWD, signal:controller.signal })
+    if (cancel) controller.abort()
+    else await vi.advanceTimersByTimeAsync(REVIEW_TIMEOUT_MS)
+    expect(await answer).toMatchObject({ decision:'ask', note:expect.stringContaining(cancel ? '취소' : '시간 초과') })
+    expect(close).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { release(); vi.useRealTimers() }
+})
+
+test('검토 결과의 예시, 중첩된 설명과 이유 없는 허용은 자동 허용으로 읽지 않는다', () => {
+  const json = '{"decision":"allow","reason":"설치"}'
+  for (const text of ['승인하지 마세요. 예시 ' + json, '[' + json + ']', '{"decision":"allow"}',
+    '{"decision":"allow","reason":false}', json + ' 확인 필요']) {
+    expect(parseVerdict(text).decision).toBe('ask')
+  }
+  expect(parseVerdict('\x60\x60\x60json\n' + json + '\n\x60\x60\x60')).toEqual({ decision:'allow', reason:'설치' })
+})
+
+test.each([
+  { token:'private-marker' },
+  { nested:{ token:'private-marker' } },
+  { password:'private-marker' + 'x'.repeat(4500) },
+  { data:'x'.repeat(4100), refresh_token:'private-marker' },
+  { registry:'https://private-marker@host.invalid/' },
+  { args:['--token','private-marker'] },
+  { env:{ GITHUB_TOKEN:'private-marker' } },
+  { env:{ WWG_CORAL_LOCAL:'private-marker' } },
+  { url:'postgresql://user:private-marker@host.invalid/db' },
+  { args:['--github-token','private-marker'] },
+])('검토자가 전체 요청을 확인할 수 없거나 인증값이 있다면 직접 확인한다 · %#', async extra => {
+  const review = vi.fn(async () => ({ decision:'allow' as const, reason:'ok' }))
+  const call = { kind:'execute', rawInput:{ command:'npm install lodash', ...extra } }
+  const verdict = await reviewGate(review)({ call, cwd:CWD, signal })
+  expect(review).not.toHaveBeenCalled()
+  expect(verdict.decision).toBe('ask')
+  expect(verdict.note).not.toContain('private-marker')
+})
+
+test('자동 검토와 기록은 인증 필드를 전송하거나 파일에 보존하지 않는다', async () => {
+  const review = vi.fn(async () => ({ decision:'allow' as const, reason:'OK' }))
+  const call = { kind:'execute', rawInput:{ command:'npm install lodash', refresh_token:'private-marker' } }
+  const result = await reviewGate(review)({ call, cwd:CWD, signal })
+  expect(JSON.stringify(review.mock.calls)).not.toContain('private-marker')
+  expect(result.decision).toBe('ask')
+  const dir = mkdtempSync(join(tmpdir(),'wwg-approval-'))
+  try {
+    const file = join(dir,'approval.jsonl')
+    setApprovalLog(file)
+    recordApproval({ agent:'cli', sessionId:'s1', dir:CWD, decision:'ask', by:'ai',
+      tool:'Bash API_KEY=private-marker', note:'Authorization: Basic private-marker' })
+    expect(readFileSync(file,'utf8')).not.toContain('private-marker')
+    expect(statSync(file).mode & 0o077).toBe(0)
+  } finally { rmSync(dir, { recursive:true, force:true }) }
+})
+
+test.each([symlinkSync,linkSync])('연결된 승인 로그는 기존 파일을 바꾸지 않는다 · %s', link => {
+  const dir = mkdtempSync(join(tmpdir(),'wwg-log-'))
+  const log = vi.spyOn(console,'error').mockImplementation(() => {})
+  try {
+    const file = join(dir,'approval.jsonl'), target = join(dir,'private-file')
+    writeFileSync(target,'유지')
+    link(target,file)
+    setApprovalLog(file)
+    recordApproval({ agent:'cli', sessionId:'s', dir:CWD, tool:'Read', decision:'allow', by:'rule', note:'확인' })
+    expect(readFileSync(target,'utf8')).toBe('유지')
+    expect(JSON.stringify(log.mock.calls)).not.toContain(dir)
+  } finally { log.mockRestore(); rmSync(dir,{ recursive:true, force:true }) }
 })
 
 test('대신 답한 요청은 기록 파일에 한 줄씩 남는다', () => {

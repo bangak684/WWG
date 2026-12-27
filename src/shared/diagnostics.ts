@@ -15,15 +15,77 @@ export const causes = {
 } as const
 export const areas = { image: '이미지 가져오기', session: '대화', models: '모델·연결', open: '세션 열기', git: 'Git', settings: '설정', app: '앱' }
 export type Diagnostic = { at: number; area: keyof typeof areas; cause: keyof typeof causes }
+
+const acpExit = /^[^\r\n]+ 프로세스가 끝났습니다 \(code (?:-?\d+|null)\)(?:\r?\n|$)/
+const loginRequired = /^(?:error:\s*)?(?:unauthorized|unauthenticated|(?:authentication|login|sign[- ]in) (?:required|failed)|(?:you are )?not (?:logged|signed) in|please (?:log|sign) in|invalid (?:api key|credentials)|(?:access |refresh )?token (?:has )?expired|expired (?:access |refresh )?token)\b/i
+function authFailure(line: string) {
+  // 'required: no'는 상태 플래그지만 'Not logged in: no credentials'는 명시적인 거절이다.
+  if (/(?:[:=?]\s*|\brequired\s+)(?:false|no(?![ \t]+[a-z])|0)\b|\bif (?:needed|required|necessary)\b/i.test(line)) return false
+  if (/^(?:error:\s*)?please (?:log|sign) in(?: again)? if\b/i.test(line)) return false
+  return loginRequired.test(line) || /^(?:로그인|인증)(?:이)? (?:필요(?:합니다)?|실패)(?:\s|\(|[.!]|$)/.test(line)
+}
+
+function httpCause(code?: string): Diagnostic['cause'] | undefined {
+  if (code === '401' || code === 'AUTH_REQUIRED') return 'auth'
+  if (code === '403') return 'access'
+  if (code === '429') return 'quota'
+  if (code === '408' || code === '504') return 'timeout'
+  if (code && /^5\d\d$/.test(code)) return 'network'
+}
+
+// 프록시 연결 성공(200)이나 100 Continue 뒤에 실제 요청의 상태가 이어질 수 있다.
+function firstHttpFailure(message: string, pattern: RegExp) {
+  for (const match of message.matchAll(pattern)) {
+    const cause = httpCause(match[1])
+    if (cause) return cause
+  }
+}
+
+// 연결 확인, 오류 안내와 대기열이 서로 다르게 판단하지 않도록 같은 근거를 쓴다.
+// 종료 코드·소요 시간·토큰 수와 요청 번호는 HTTP 응답 코드가 아니다.
+export function cliCause(raw: string, code?: string): Diagnostic['cause'] {
+  const text = raw.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trim()
+  const exited = acpExit.test(text)
+  const message = text.replace(acpExit, '').trim()
+  const http = httpCause(code) ??
+    firstHttpFailure(message, /\b(?:HTTP(?:\/[\d.]+)?|status(?: code)?|API error)\s*[:=]?\s*(\d{3})\b(?![.,]\d|[ \t]+(?:ms|msec|milliseconds?|s|seconds?|tokens?|models?|items?|bytes?)\b)/gi) ??
+    firstHttpFailure(message, /^(?:error:\s*)?(\d{3})(?:$|\s+(?:unauthorized|forbidden|too many requests|internal server error|bad gateway|service unavailable|gateway timeout)\b)/gim)
+  if (http) return http
+  const detail = (code ?? '') + ' ' + message
+  if (/시간 초과|timed? ?out|timeout/i.test(detail)) return 'timeout'
+  if (/ECONN|ENETUNREACH|EAI_AGAIN|ENOTFOUND|fetch failed|network (?:error|is unreachable)|connection (?:reset by peer|refused)|socket hang up|temporarily unavailable|service unavailable/i.test(detail)) return 'network'
+  if (/ENOENT|명령을 찾을 수 없|command not found/i.test(detail)) return 'missing'
+  if (/EACCES|EPERM|permission denied|forbidden|권한 거절|승인 거절/i.test(detail)) return 'access'
+  if (/\b(?:quota|rate[-_ ]?limit|usage[-_ ]?limit|too many requests)\b|hit your .*limit|한도 초과/i.test(detail)) return 'quota'
+  if ((exited ? message.split(/\r?\n/) : [message]).some(line => authFailure(line.trim()))) return 'auth'
+  if (/session\/(resume|load)|이어 하기|session not found|invalid session id/i.test(message)) return 'resume'
+  if (exited || /프로세스가 끝|process exited|exited with|CLI가 종료/i.test(message)) return 'stopped'
+  return 'other'
+}
+
+// ACP의 JSON-RPC 번호는 음수이고, 실제 HTTP 상태는 data에 따로 실리기도 한다.
+// 계정이나 요청 원문이 들어 있는 data를 문자열로 변환하지 않는다.
+export function cliHttpStatus(error: Record<string, unknown>) {
+  const data = error.data && typeof error.data === 'object' ? error.data as Record<string, unknown> : {}
+  for (const value of [error.status, error.statusCode, data.status, data.statusCode, error.code]) {
+    if (typeof value !== 'number' && typeof value !== 'string') continue
+    const code = String(value)
+    if (/^[45]\d\d$/.test(code) && httpCause(code)) return code
+  }
+}
+
+export function cliErrorCause(error: unknown, authRequired?: number) {
+  const detail = error && typeof error === 'object' ? error as Record<string, unknown> : {}
+  const text = typeof error === 'string' ? error : typeof detail.message === 'string' ? detail.message : ''
+  const code = cliHttpStatus(detail) ?? detail.code ?? detail.status ?? detail.statusCode
+  const status = typeof code === 'number' || typeof code === 'string' ? String(code) : undefined
+  return cliCause(text, authRequired !== undefined && code === authRequired ? 'AUTH_REQUIRED' : status)
+}
+
 export function causeOf(message: string): Diagnostic['cause'] {
   if (Object.hasOwn(imageCauses, message)) return message as ImageIssue
-  if (/429|quota|rate.?limit|usage.?limit|hit your .*limit|한도 초과/i.test(message)) return 'quota'
-  if (/401|unauthorized|invalid.api.key|credentials|authentication|not logged in|로그인[이 ]*필요/i.test(message)) return 'auth'
-  if (/시간 초과|timed? ?out|timeout/i.test(message)) return 'timeout'
-  if (/ENOENT|명령을 찾을 수 없|command not found/i.test(message)) return 'missing'
-  if (/ECONN|ENETUNREACH|EAI_AGAIN|ENOTFOUND|fetch failed|network error/i.test(message)) return 'network'
-  if (/EACCES|EPERM|permission denied|403|forbidden/i.test(message)) return 'access'
-  if (/session\/(resume|load)|이어 하기|session not found|invalid session id/i.test(message)) return 'resume'
-  if (/프로세스가 끝|exited with|CLI가 종료/i.test(message)) return 'stopped'
-  return 'other'
+  const cause = cliCause(message)
+  // 일부 SDK는 숫자 코드로 바로 시작한다. 진단용 추정은 자동 전송 판단에 쓰지 않는다.
+  if (cause === 'other' && /^401\s+(?!(?:ms|s|seconds?|tokens?|models?|items?|bytes?)\b)/i.test(message)) return 'auth'
+  return cause
 }

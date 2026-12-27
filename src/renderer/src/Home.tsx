@@ -4,7 +4,7 @@ import { chatAgent } from '../../shared/desk'
 import { formatTokens, type Usage } from '../../shared/usage'
 import { Glyph, Mark } from './Mark'
 import { OpenError, STATE_LABEL, StateDot } from './SessionList'
-import { ago, allRows, openId, type AppState } from './store'
+import { ago, allRows, openId, rowId, type AppState, type OpenSession } from './store'
 import { agentName, boardRows, filters, folderName, type Filter } from './workspace'
 
 type Props = {
@@ -20,12 +20,13 @@ type Props = {
   onPickFolder?: (dir: string) => void
   onWorktree?: (enabled: boolean) => void
   onTools?: (section: 'providers' | 'diagnostics' | 'usage') => void
-  onOpen: (dir: string, sessionId: string | null, agent?: string, options?: OpenOptions) => void
+  onHistory?: () => void
+  onOpen: OpenSession
   onSelect: (key: string) => void
   onBatch?: () => void
   onAddWorkspace: () => void
 }
-export function Home({ notice, state, options, agents = [], pins = [], today, folder, agent = agents[0]?.id ?? '', onAgent, onPickFolder, onWorktree, onTools, onOpen, onSelect, onAddWorkspace, onBatch }: Props) {
+export function Home({ notice, state, options, agents = [], pins = [], today, folder, agent = agents[0]?.id ?? '', onAgent, onPickFolder, onWorktree, onTools, onHistory, onOpen, onSelect, onAddWorkspace, onBatch }: Props) {
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
   const [limit, setLimit] = useState(20)
@@ -33,9 +34,10 @@ export function Home({ notice, state, options, agents = [], pins = [], today, fo
   const status = dir && state.opening[openId(dir, null, agent, options)]
   const start = () => agent ? onOpen(dir, null, agent, options) : onTools?.('providers')
   // 스트리밍 글자마다 세션을 다시 정렬하지 않는다.
-  const all = useMemo(() => allRows(state), [state.remoteRows, state.rowVersion, state.workspaces, state.lists, state.unread, state.opening])
+  const all = useMemo(() => allRows(state), [state.remoteRows, state.rowVersion, state.workspaces, state.lists, state.roleOverrides, state.unread, state.opening])
   const groups = useMemo(() => boardRows(all, pins, query, agents), [all, pins, query, agents])
   const shown = groups[filter]
+  const historyOnly = !all.length && state.workspaces.some(dir => state.lists[dir]?.length)
   return (
     <main className="chat">
       <div className="drag" />
@@ -128,13 +130,13 @@ export function Home({ notice, state, options, agents = [], pins = [], today, fo
                 </div>
                 <ul className="rows">
                   {shown.slice(0, limit).map(({ dir: path, row }) => {
-                    const open = () => row.key ? onSelect(row.key) : onOpen(path, row.sessionId)
+                    const open = () => row.key ? onSelect(row.key) : onOpen(path, row)
                     const live = row.key ? state.views[row.key] : null
                     const task = live?.summary.todos.find((v) => v.status === 'in_progress')
                     const name = agentName(row.agent, agents)
                     const rowState = typeof row.opening === 'string' ? 'error' : row.state
                     return (
-                      <li key={JSON.stringify([path, row.key ?? row.sessionId])}>
+                      <li key={rowId(path, row)}>
                         <button className="board-row" data-state={rowState} onClick={open} disabled={row.opening === true} title={row.title + '\n' + path}>
                           <StateDot state={rowState} />
                           <span className="board-title">
@@ -152,7 +154,12 @@ export function Home({ notice, state, options, agents = [], pins = [], today, fo
                   })}
                 </ul>
                 {shown.length > limit && <button className="quiet board-more" onClick={() => setLimit(limit + 20)}>더 보기 · {shown.length - limit}개 남음</button>}
-                {!shown.length && <p className="board-none" role="status">{query ? '검색과 일치하는 세션이 없습니다.' : filter === 'all' ? '첫 세션을 열면 이곳에서 작업을 이어갈 수 있습니다.' : '해당하는 세션이 없습니다.'}</p>}
+                {!shown.length && <div className="board-none" role="status">
+                  {query.trim() ? '검색과 일치하는 세션이 없습니다.' : filter !== 'all' ? '해당하는 세션이 없습니다.'
+                    : historyOnly ? <>하위 세션은 작업함에 있습니다.
+                      {onHistory && <button type="button" className="button button-small" aria-haspopup="dialog" onClick={onHistory}>하위 기록 열기</button>}
+                    </> : '첫 세션을 열면 이곳에서 작업을 이어갈 수 있습니다.'}
+                </div>}
               </section>
             </>
           )}

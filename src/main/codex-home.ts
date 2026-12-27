@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, constants, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync } from 'node:fs'
+import { chmodSync, constants, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { chmod, copyFile, link, lstat, readdir, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { AgentSession } from './agents'
 
 // Codex의 대화 목록은 history.jsonl 외에 sessions/와 SQLite에도 남는다.
@@ -26,29 +26,77 @@ function checkConfig(file: string) {
   if (!metadata(file)) return
   // 앱 서버 시작 시 config.toml의 저장 위치가 CODEX_SQLITE_HOME보다 우선한다.
   try {
-    if (/^\s*["']?sqlite_home["']?\s*=/m.test(readFileSync(file, 'utf8'))) throw new Error(stateOverride)
+    const stat = statSync(file)
+    if (!stat.isFile() || stat.size > 8 * 1024 * 1024) throw new Error(unsafeHome)
+    const config = readFileSync(file, 'utf8')
+    // 큰따옴표로 묶인 TOML 키에는 유니코드 이스케이프를 쓸 수 있다.
+    for (const match of config.matchAll(/^[ \t\ufeff]*(?:sqlite_home|'sqlite_home'|"([^"\r\n]*)")[ \t]*=/gm)) {
+      const key = match[1]?.replace(/\\(?:u00|U000000)([a-fA-F0-9]{2})/g,
+        (_, hex:string) => String.fromCharCode(parseInt(hex, 16)))
+      if (key === undefined || key === 'sqlite_home') throw new Error(stateOverride)
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
 }
 
+// 아직 첫 로그인 전이라 원본 폴더가 없을 때도 기존 상위 링크를 해석한다.
+function directoryTarget(dir: string): string {
+  const tail: string[] = []
+  while (!metadata(dir)) {
+    if (dirname(dir) === dir) throw new Error(unsafeHome)
+    tail.unshift(basename(dir))
+    dir = dirname(dir)
+  }
+  if (!statSync(dir).isDirectory()) throw new Error(unsafeHome)
+  return join(realpathSync(dir), ...tail)
+}
+
+const profileId = (path: string) => createHash('sha256').update(path).digest('hex').slice(0, 16)
+
+// 기존 기록 경로는 유지하되 같은 별칭이 다른 계정을 가리키면 새 기록 폴더를 쓴다.
+function profileHome(root: string, source: string, actual: string) {
+  const legacy = join(root, profileId(source))
+  privateDir(legacy)
+  const marker = join(legacy, '.wwg-origin')
+  const origin = profileId(actual)
+  const current = metadata(marker)
+  if (!current) {
+    writeFileSync(marker, origin, { flag:'wx', mode:0o600 })
+    return legacy
+  }
+  if (!current.isFile() || current.nlink !== 1 || current.size !== 16) throw new Error(unsafeHome)
+  const saved = readFileSync(marker, 'utf8')
+  if (!/^[a-f0-9]{16}$/.test(saved)) throw new Error(unsafeHome)
+  if (saved === origin) return legacy
+  const home = join(root, profileId(source + '\0' + actual))
+  privateDir(home)
+  return home
+}
+
 export function codexHome(dataDir: string, env: NodeJS.ProcessEnv) {
   const source = env.CODEX_HOME || join(env.HOME || homedir(), '.codex')
   if (!isAbsolute(source) || !isAbsolute(dataDir)) throw new Error(unsafeHome)
-  const original = resolve(source)
-  // 로그인 셸의 CODEX_HOME을 바꾼 경우 이전 계정의 링크나 기록을 재사용하지 않는다.
-  const profile = createHash('sha256').update(original).digest('hex').slice(0, 16)
-  const root = join(dataDir, 'codex-home')
-  const home = join(root, profile)
+  let config: unknown
+  try { config = JSON.parse(env.CODEX_CONFIG || '{}') } catch { throw new Error('CODEX_CONFIG 설정의 JSON 형식을 확인하세요.') }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('CODEX_CONFIG 설정에는 JSON 객체가 필요합니다.')
+  const requested = resolve(source)
+  const root = resolve(dataDir, 'codex-home')
+  let home: string, original: string
   try {
-    if (original === root || original.startsWith(root + '/')) throw new Error(unsafeHome)
+    const actual = directoryTarget(requested)
+    const storage = directoryTarget(root)
+    if (actual === storage || actual.startsWith(storage + '/') || requested === root || requested.startsWith(root + '/')) throw new Error(unsafeHome)
+    original = actual
     privateDir(root)
-    privateDir(home)
-    if (metadata(original) && realpathSync(original) === realpathSync(home)) throw new Error(unsafeHome)
+    home = profileHome(root, requested, actual)
     privateDir(join(home, 'sessions'))
+    // 새 대화는 rollout 조회를 거치지 않는다. 날짜 경계의 기존 폴더만 따라가며 링크를 거절한다.
+    for (const date of sessionDates(Date.now())) existingDirectory(home, ['sessions', ...date.split('/')])
     privateDir(join(home, 'archived_sessions'))
+    if (metadata(join(home, 'generated_images'))) privateDir(join(home, 'generated_images'))
     for (const name of readdirSync(home)) {
-      if (!/^(?:(?:state|logs)_\d+\.sqlite(?:-wal|-shm)?|(?:history|session_index)\.jsonl)$/.test(name)) continue
+      if (!/^(?:(?:state|logs)_\d+\.sqlite(?:-wal|-shm|-journal)?|(?:history|session_index)\.jsonl)$/.test(name)) continue
       const stat = metadata(join(home, name))
       if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error(unsafeHome)
     }
@@ -57,7 +105,14 @@ export function codexHome(dataDir: string, env: NodeJS.ProcessEnv) {
       const file = join(home, name)
       const current = metadata(file)
       if (current?.isSymbolicLink()) {
-        if (readlinkSync(file) !== target) throw new Error(unsafeHome)
+        const existing = readlinkSync(file)
+        if (existing === target) continue
+        if (existing !== join(requested, name) || directoryTarget(requested) !== original) throw new Error(unsafeHome)
+        // 예전 전용 홈에서 원본의 별칭을 따르던 링크도 이 계정에 고정한다.
+        const tmp = join(home, '.wwg-' + randomUUID())
+        symlinkSync(target, tmp)
+        try { renameSync(tmp, file) }
+        catch (err) { unlinkSync(tmp); throw err }
       } else if (!current && metadata(target)) {
         symlinkSync(target, file)
       }
@@ -72,31 +127,34 @@ export function codexHome(dataDir: string, env: NodeJS.ProcessEnv) {
   delete child.CODEX_THREAD_ID
   delete child.CODEX_SESSION_ID
   delete child.CODEX_TOOL_CALL_ID
-  let config: unknown
-  try { config = JSON.parse(env.CODEX_CONFIG || '{}') } catch { throw new Error('CODEX_CONFIG 설정의 JSON 형식을 확인하세요.') }
-  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('CODEX_CONFIG 설정에는 JSON 객체가 필요합니다.')
   child.CODEX_CONFIG = JSON.stringify({ ...config, sqlite_home: home })
   return { env: child, home, original }
 }
 
 // rollout 파일명과 저장 날짜는 Codex의 UUIDv7에서 구한다. 시간대가 달라진 경우도 포함한다.
 // 전체 CLI 기록을 열거하거나 대화 본문을 파싱하지 않는다.
-function dates(id: string) {
-  const timestamp = parseInt(id.replaceAll('-', '').slice(0, 12), 16)
+function sessionDates(timestamp: number) {
   return [0, -1, 1].map(delta => new Date(timestamp + delta * 86400000).toISOString().slice(0, 10).replaceAll('-', '/'))
 }
 
+function existingDirectory(root: string, parts: string[]) {
+  let dir = root
+  for (const part of parts) {
+    dir = join(dir, part)
+    const entry = metadata(dir)
+    if (!entry) return
+    if (!entry.isDirectory()) throw new Error(unsafeHome)
+  }
+  return dir
+}
+
 async function rollout(root: string, id: string, includeArchived = false) {
-  const paths = dates(id).map(date => ['sessions', ...date.split('/')])
+  const timestamp = parseInt(id.replaceAll('-', '').slice(0, 12), 16)
+  const paths = sessionDates(timestamp).map(date => ['sessions', ...date.split('/')])
   if (includeArchived) paths.push(['archived_sessions'])
-  search: for (const path of paths) {
-    let dir = root
-    for (const part of path) {
-      dir = join(dir, part)
-      const entry = metadata(dir)
-      if (!entry) continue search
-      if (!entry.isDirectory()) throw new Error(unsafeHome)
-    }
+  for (const path of paths) {
+    const dir = existingDirectory(root, path)
+    if (!dir) continue
     const match = (await readdir(dir)).filter(name =>
       /^rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-[a-f0-9-]{36}\.jsonl(?:\.zst)?$/i.test(name) &&
       (name.endsWith('-' + id + '.jsonl') || name.endsWith('-' + id + '.jsonl.zst'))
@@ -115,7 +173,7 @@ async function rollout(root: string, id: string, includeArchived = false) {
 export async function importCodexSession({ home, original }: ReturnType<typeof codexHome>, row: AgentSession) {
   const id = row.sessionId
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id)) return
-  if (await rollout(home, id) || row.codexLocal) return
+  if (await rollout(home, id, true) || row.codexLocal) return
   const source = await rollout(original, id, true)
   if (!source) return
   let dir = join(home, 'sessions')

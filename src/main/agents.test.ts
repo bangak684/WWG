@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
-import { AGENT_PRESETS, createSessionIndex, loadAgents } from './agents'
+import { AGENT_PRESETS, createAgentStore, createSessionIndex, loadAgents } from './agents'
 
 const dirs: string[] = []
 const temp = () => {
@@ -87,6 +87,86 @@ test('직접 연 세션과 위임한 세션을 구분하고 이어서 말하거�
   index.rename('same', 'child', '이름 변경')
   const restored = createSessionIndex(file).list('same', '/p')
   expect(restored.filter((s) => s.subagent).map((s) => s.sessionId)).toEqual(['child'])
+})
+
+test('세션을 다시 기록할 때 전용 Codex 사본과 하위 세션 표시를 모두 보존한다', () => {
+  const file = join(temp(), 'sessions.json')
+  const index = createSessionIndex(file)
+  const row = { agent:'codex', dir:'/work', sessionId:'same', title:'첫 제목', lastModified:1 }
+  index.touch({ ...row, subagent:true, codexLocal:true })
+  index.touch({ ...row, title:'둘째 제목', lastModified:3 })
+  expect(createSessionIndex(file).registered()).toEqual([{ ...row, subagent:true, codexLocal:true, lastModified:3 }])
+})
+
+test('세션 목록 저장을 마친 경우에만 메모리의 제목을 바꾼다', () => {
+  const file = join(temp(), 'sessions.json')
+  const index = createSessionIndex(file)
+  const row = { agent:'codex', dir:'/work', sessionId:'session', title:'원래 제목', lastModified:1 }
+  index.touch(row)
+  rmSync(file)
+  mkdirSync(file)
+  expect(() => index.rename(row.agent, row.sessionId, '저장 실패')).toThrow()
+  expect(index.registered()).toEqual([row])
+})
+
+test('읽을 수 없는 대화 색인을 빈 목록으로 덮지 않는다', () => {
+  const file = join(temp(), 'sessions.json')
+  const row = { agent:'codex', dir:'/work', sessionId:'session', title:'원래 제목', lastModified:1 }
+  for (const text of ['{"sessions":[', '{"sessions":false}']) {
+    writeFileSync(file, text)
+    const index = createSessionIndex(file)
+    expect(index.registered()).toEqual([])
+    expect(() => index.touch(row)).toThrow('세션 목록')
+    expect(readFileSync(file, 'utf8')).toBe(text)
+    writeFileSync(file, JSON.stringify({sessions:[row]}))
+    index.touch({ ...row, sessionId:'second' })
+    expect(index.registered().map(r => r.sessionId)).toEqual(['second', 'session'])
+  }
+})
+
+test('한 색인이 다른 색인의 새 대화나 사용자가 붙인 제목을 덮지 않는다', () => {
+  const file = join(temp(),'sessions.json')
+  const a = createSessionIndex(file), b = createSessionIndex(file)
+  const row = { agent:'codex', dir:'/work', sessionId:'first', title:'원래', lastModified:1 }
+  a.touch(row)
+  b.rename('codex','first','바꾼 제목')
+  a.touch({ ...row, sessionId:'second' })
+  b.touch({ ...row, sessionId:'third' })
+  expect(createSessionIndex(file).registered().map(r => [r.sessionId,r.title]))
+    .toEqual([['third','원래'],['second','원래'],['first','바꾼 제목']])
+  a.remove('codex','second')
+  expect(createSessionIndex(file).registered().map(r => r.sessionId)).toEqual(['third','first'])
+})
+
+test('이미 읽은 세션 파일이 손상된 동안 유효했던 목록을 보여 주고 변경을 저장하지 않는다', () => {
+  const file = join(temp(),'sessions.json')
+  const index = createSessionIndex(file)
+  const row = { agent:'deepseek', dir:'/work', sessionId:'one', title:'제목', lastModified:1 }
+  index.touch(row)
+  writeFileSync(file,'{"sessions":[')
+  expect(() => index.touch({ ...row, sessionId:'two' })).toThrow('세션 목록')
+  expect(readFileSync(file,'utf8')).toBe('{"sessions":[')
+  expect(index.registered()).toEqual([row])
+  writeFileSync(file, JSON.stringify({ sessions:[{ ...row,title:'복구' }] }))
+  index.touch({ ...row, sessionId:'two' })
+  expect(index.registered().map(r => r.title)).toEqual(['제목','복구'])
+})
+
+test('손상되거나 외부에서 바뀐 하네스 설정을 기본 설정으로 덮지 않는다', () => {
+  const root = temp()
+  const file = join(root,'agents.json')
+  const store = () => createAgentStore(file, root, createSessionIndex(join(root,'sessions.json')))
+  for (const raw of ['{"agents":[', '{"agents":null}']) {
+    writeFileSync(file,raw)
+    expect(() => store().setEnabled('deepseek',false)).toThrow('설정')
+    expect(readFileSync(file,'utf8')).toBe(raw)
+  }
+  writeFileSync(file,'{"agents":[]}')
+  const loaded = store()
+  const updated = '{"agents":[],"enabled":{"codex":false}}'
+  writeFileSync(file,updated)
+  expect(() => loaded.setEnabled('deepseek',false)).toThrow('설정')
+  expect(readFileSync(file,'utf8')).toBe(updated)
 })
 
 test('많은 협업을 수행해도 직접 만든 세션이 먼저 사라지지 않고 하위 목록도 제한된다', () => {

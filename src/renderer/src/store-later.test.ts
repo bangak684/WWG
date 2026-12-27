@@ -245,6 +245,19 @@ test('같은 기록이 두 폴더에 보여도 보관은 한 번만 하고 다�
   expect(archivePreview(s, [], 7, now, new Set())?.map((m) => m.sessionId)).toEqual(['s1'])
 })
 
+test('다른 폴더나 CLI의 하위 세션이 같은 번호를 쓰면 자동 보관과 미리 보기에서 제외한다', () => {
+  const now = 10 * 86_400_000
+  const s = twoFolders()
+  const partial = { ...s, lists:{ '/a':s.lists['/a'] } }
+  expect(staleSessions(partial, [], 7, now)).toEqual([])
+  for (const changed of [{ dir:'/b' }, { agent:'another-cli' }]) {
+    const other = { ...s.lists['/a'][0], ...changed, subagent:true, lastModified:now }
+    const both = { ...s, lists:{ ...s.lists, '/b':[...s.lists['/b'], other] } }
+    expect(staleSessions(both, [], 7, now)).toEqual(['s3'])
+    expect(archivePreview(both, [], 7, now, new Set())?.map(row=>row.sessionId)).toEqual(['s3'])
+  }
+})
+
 test('설정 저장 직후에는 확인한 대상 가운데 여전히 보관할 수 있는 기록만 옮긴다', () => {
   const now = 10 * 86_400_000
   const s = twoFolders()

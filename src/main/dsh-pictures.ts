@@ -18,8 +18,9 @@ export type DshRead = (session: string, dir: string, call: string, file: string,
 export function indexDshDocument(index: DshPictures, dir: string, data?: { name?: string; callId?: string; arguments?: string }) {
   const id = data?.callId
   const args = data?.arguments
-  if (data?.name !== 'bash' || typeof id !== 'string' || !/^[\w.-]{1,256}$/.test(id) ||
-    typeof args !== 'string' || args.length > 32768 || !/\.(?:mdx?|markdown)\b/i.test(args)) return
+  if (typeof id !== 'string' || !/^[\w.-]{1,256}$/.test(id)) return
+  index.delete(id) // 같은 호출 ID가 재사용되면 앞선 그림과 문서 폴더가 남지 않게 한다.
+  if (data?.name !== 'bash' || typeof args !== 'string' || args.length > 32768 || !/\.(?:mdx?|markdown)\b/i.test(args)) return
   try {
     const { command, cwd } = JSON.parse(args)
     if (typeof command !== 'string') return
@@ -38,13 +39,15 @@ export function indexDshPicture(index: DshPictures, dir: string, data: {
   const msg = data?.message
   const id = msg?.toolCallId
   const path = data?.meta?.path
-  if (msg?.isError || typeof id !== 'string' || !/^[\w.-]{1,256}$/.test(id) || !Array.isArray(msg?.content) ||
-    typeof path !== 'string' || path.length > 4096 || !isLocalLink(path) || !isPicturePath(path)) return
+  if (typeof id !== 'string' || !/^[\w.-]{1,256}$/.test(id)) return
+  const previous = index.get(id)
+  if (msg?.isError || (previous && 'file' in previous)) index.delete(id)
+  if (msg?.isError || !Array.isArray(msg?.content) || typeof path !== 'string') return
   const images = msg.content.filter(part => part?.type === 'image')
   if (images.length !== 1) return
   const { attachmentId, bytes } = images[0].attachment ?? {}
-  const file = resolve(dir, path)
-  if (!inside(dir, file) || typeof attachmentId !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(attachmentId) ||
+  const file = projectFile(dir, path)
+  if (!file || typeof attachmentId !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(attachmentId) ||
     !bytes || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > PREVIEW_LIMIT) return
   index.set(id, { file, digest: attachmentId.slice(7), size: bytes })
   if (index.size > 512) index.delete(index.keys().next().value!)
@@ -75,22 +78,33 @@ async function inFolders(dir: string, folders: string[], name: string, preview: 
   return found
 }
 
-function projectFile(dir: string, path: string) {
+function localImagePath(path: string) {
   if (!isLocalLink(path) || !isPicturePath(path) || path.startsWith('~/')) return
   try {
     const bare = path.split(/[?#]/, 1)[0]
-    const file = resolve(dir, /^file:/i.test(path) ? fileURLToPath(path) : decodeURIComponent(isPicturePath(bare) ? bare : path))
-    if (inside(dir, file) && isPicturePath(file)) return file
+    // 도구가 파일명을 그대로 보낸 경우 ‘100%.png’의 %는 이스케이프가 아니다.
+    const raw = isPicturePath(bare) ? bare : path
+    const decoded = decodeURIComponent(raw.replace(/%(?![a-f\d]{2})/gi, '%25'))
+    if (decoded.split(sep).includes('..')) return
+    const file = /^file:/i.test(path) ? fileURLToPath(path) : decoded
+    if (isLocalLink(file) && !file.startsWith('~/') && !/^file:/i.test(file) && isPicturePath(file)) return file
   } catch { /* 잘못된 파일 주소는 후보에서 제외한다. */ }
+}
+
+function projectFile(dir: string, path: string) {
+  const local = localImagePath(path)
+  if (!local) return
+  const file = resolve(dir, local)
+  if (inside(dir, file)) return file
 }
 
 // 파일명만 적힌 답변은 같은 질문에서 도구가 보여 준 경로를 우선한다.
 // 이전 질문에서는 같은 이름의 경로가 하나로 정해질 때만 사용한다. 폴더를 검색하지 않는다.
 function locate(view: History, at: number, ref: string) {
   const entry = view.entries[at]
-  if (entry?.kind !== 'assistant' || !isPicturePath(ref) || !isLocalLink(ref) || ref.startsWith('~/')) return
-  const path = /^file:/i.test(ref) ? projectFile(view.dir, ref) : ref
-  if (!path || path.split(sep).includes('..')) return
+  if (entry?.kind !== 'assistant') return
+  const path = localImagePath(ref)
+  if (!path) return
   const wanted = resolve(view.dir, path)
   if (!inside(view.dir, wanted)) return
   const suffix = isAbsolute(path) ? undefined : sep + path.replace(/^\.\//, '')
@@ -126,7 +140,7 @@ function locate(view: History, at: number, ref: string) {
       if (inside(view.dir, folder)) named.add(folder)
       if (named.size > 8) return
     }
-    if (named.size) return { folders: [...named] }
+    if (named.size) return { folders: [...named], name: basename(path) }
   }
 }
 
@@ -136,7 +150,7 @@ export async function recoverDshPicture(view: History, entryId: string, ref: str
   if (view.agent !== 'deepseek') return
   const found = locate(view, view.entries.findLastIndex(e => e.id === entryId), ref)
   if (!found) return
-  if (found.folders) return inFolders(view.dir, found.folders, basename(ref), preview)
+  if (found.folders) return inFolders(view.dir, found.folders, found.name, preview)
   const { file, entry } = found
   if (file !== resolve(view.dir, ref)) {
     const local = await readPicture(view.dir, file, undefined, preview)

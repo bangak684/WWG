@@ -1,6 +1,6 @@
 import { expect, test, vi, afterEach } from 'vitest'
 import { fileURLToPath } from 'node:url'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { codexImages, imageBytes, imageEnv } from './codex-images'
@@ -33,6 +33,22 @@ test('연결 확인은 겹치지 않으며 로그인과 지원 여부만 확인�
   expect(messages().map(m => m.method)).toEqual(['initialize', 'initialized', 'account/read', 'modelProvider/capabilities/read', 'config/read'])
 })
 
+test.each(['account-malformed', 'account-offline', 'init-null', 'init-fail'])('연결 장애나 손상된 응답은 로그인 실패로 안내하지 않는다 (%s)', async mode => {
+  const { client, messages } = setup(mode)
+  const status = await client.check()
+  expect(status.ready).toBe(false)
+  expect(status.message).not.toMatch(/로그인|login|secret-test/)
+  expect(messages().some(m => m.method === 'thread/start')).toBe(false)
+})
+
+test.each(['account-expired', 'account-missing', 'key'])('ChatGPT 인증이 명시적으로 없을 때 로그인 안내를 한다 (%s)', async mode => {
+  const { client } = setup(mode)
+  const status = await client.check()
+  expect(status.ready).toBe(false)
+  expect(status.message).toContain('로그인')
+  expect(status.message).not.toContain('secret-test')
+})
+
 test.each(['key', 'disabled', 'provider'])('API 키 계정, 기능 미지원, 공급자 변경은 생성 전에 차단한다 (%s)', async mode => {
   const { client, messages } = setup(mode)
   await expect(client.generate(prompt, new AbortController().signal, vi.fn())).rejects.toThrow(/ChatGPT|이미지 생성/)
@@ -57,6 +73,20 @@ test.each(['ok', 'end'])('임시 읽기 전용 대화에서 한 번만 생성하
     { type: 'image', url: 'data:image/png;base64,' + png.toString('base64') },
   ])
   expect(JSON.stringify(log)).not.toContain('test-secret')
+})
+
+test.each(['early-item', 'duplicate-turn', 'no-turn', 'early-error', 'early-start', 'early-valid'])('응답 전의 다른 결과와 중복 응답이 있어도 요청한 이미지만 처리한다 (%s)', async mode => {
+  const { client, messages } = setup(mode)
+  const started = vi.fn()
+  await expect(client.generate(prompt, new AbortController().signal, started)).resolves.toEqual(png)
+  expect(started).toHaveBeenCalledOnce()
+  expect(messages().filter(m => m.method === 'turn/start')).toHaveLength(1)
+})
+
+test('잘못된 참조 이미지는 서버를 띄우지 않고 형식을 안내한다', async () => {
+  const { client, home } = setup()
+  await expect(client.generate({ ...prompt, reference:Buffer.from('bad') }, new AbortController().signal, vi.fn())).rejects.toThrow('PNG')
+  expect(existsSync(join(home, 'WWG'))).toBe(false)
 })
 
 test.each([['empty', '도착하지'], ['limit', '한도']])('결과 없음과 한도 초과에서 자동 재시도하지 않는다 (%s)', async (mode, reason) => {
@@ -90,6 +120,27 @@ test('파일 경로만 온 결과는 해당 스레드 폴더에 한정하며 잘
   await expect(imageBytes(item, home, thread)).resolves.toEqual(png)
   for (const path of [outside, link, '../outside.png']) await expect(imageBytes({ ...item, savedPath: path }, home, thread)).rejects.toThrow()
   await expect(imageBytes({ status: 'completed', result: Buffer.from('not an image').toString('base64') }, home, thread)).rejects.toThrow()
+})
+
+test.each(['thread', 'root', 'hard'])('이미지 보관함과 결과 폴더의 링크로 다른 대화 파일을 읽지 않는다 (%s)', async kind => {
+  const { home } = setup()
+  const id = '81aedd26-33af-4798-9c25-c2e8009cdda7'
+  const outside = join(home, 'other')
+  const root = join(home, 'generated_images')
+  const folder = join(root, id)
+  const savedPath = join(folder, 'test.png')
+  mkdirSync(join(outside, id), { recursive:true })
+  writeFileSync(join(outside, id, 'test.png'), png)
+  if (kind === 'root') symlinkSync(outside, root)
+  if (kind === 'thread') {
+    mkdirSync(root)
+    symlinkSync(join(outside, id), folder)
+  }
+  if (kind === 'hard') {
+    mkdirSync(folder, { recursive:true })
+    linkSync(join(outside, id, 'test.png'), savedPath)
+  }
+  await expect(imageBytes({ status:'completed', savedPath }, home, id)).rejects.toThrow('도착하지')
 })
 
 test('이미지 직후 도착한 Codex 보고를 받아 컨텍스트와 요청 합계를 구분하고 캐시를 더하지 않는다', async () => {

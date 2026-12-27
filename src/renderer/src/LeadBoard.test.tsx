@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import type { Job, TeamBoard } from '../../shared/desk'
 import type { SessionView } from '../../shared/types'
-import { LeadBoard, LeadPlans, plansFor, PlanReply, memberResult, sidebarTeam, teamRail, TeamActivities, TeamReply } from './LeadBoard'
+import { LeadBoard, LeadPlans, plansFor, PlanReply, memberResult, teamMembers, teamRail, TeamActivities, TeamReply } from './LeadBoard'
 import { teamOutput } from '../../shared/team-activity'
 
 const board: TeamBoard = { parallel: 2, tasks: [
@@ -85,15 +85,15 @@ test('완료한 역할은 저장한 수치, 진행 중인 역할은 같은 차�
   expect(teamOutput([done,current],{ worker:{ ...currentView,turnId:'next' } })).toBe('담당자 출력 15 토큰 · 1/2건 집계')
 })
 
-test('사이드바에 현재 팀의 담당자만 표시하고 같은 세션의 재수정은 한 줄로 갱신한다', () => {
+test('요약에 현재 팀의 담당자만 표시하고 같은 세션의 재수정은 한 줄로 갱신한다', () => {
   const view = { ...identity, key:'lead', teamId:'A' } as SessionView
   const views = { worker: { pending:[], sessionId:'child' } as unknown as SessionView }
   const worker = { ...job, role:'build', created:10 }
   const retry = { ...worker, id:'C', created:12, step:{ ...worker.step!, stage:'fix' as const,round:1 },status:'running' as const }
   const jobs = [root,worker,{ ...worker,group:'elsewhere' },retry]
-  expect(sidebarTeam(view,jobs,views)).toMatchObject([{ key:'worker',sessionId:'child',state:'running',startedAt:12,title:'헤비 워커 · 검색 API · 재수정 1회' }])
-  expect(sidebarTeam({ ...view,subagent:true },jobs,views)).toEqual([])
-  expect(sidebarTeam({ ...view,teamId:undefined },jobs,views)).toEqual([])
+  expect(teamMembers(view,jobs,views)).toMatchObject([{ key:'worker',sessionId:'child',state:'running',startedAt:12,title:'헤비 워커 · 검색 API · 재수정 1회' }])
+  expect(teamMembers({ ...view,subagent:true },jobs,views)).toEqual([])
+  expect(teamMembers({ ...view,teamId:undefined },jobs,views)).toEqual([])
 })
 
 test('조사 모드에서는 교차 검토와 조사 결과만 안내하며 구현·재수정·테스트를 표시하지 않는다', () => {
@@ -189,8 +189,8 @@ test('완료된 조사에는 해당 위임의 교차 검토만 남으며 다음 
   const record: Job = { ...root, prompt:'조사', status:'done', team:{ ...root.team!, decisionId:'abc', board:{ ...board, inspect:true } } }
   const done = { ...job,status:'done' as const, role:'build', sessionId:'w' }
   const views = { worker:{ sessionId:'w', pending:[] } as unknown as SessionView }
-  expect(sidebarTeam(leader,[record,done],views)).toMatchObject([{ title:'헤비 워커 · 검색 API',state:'idle' }])
-  expect(sidebarTeam(leader,[record,{ ...done,sessionId:'elsewhere' }],views)).toEqual([])
+  expect(teamMembers(leader,[record,done],views)).toMatchObject([{ title:'헤비 워커 · 검색 API',state:'idle' }])
+  expect(teamMembers(leader,[record,{ ...done,sessionId:'elsewhere' }],views)).toEqual([])
   const result = teamRail(leader,[record,job,done])
   expect(result?.state).toBe('idle')
   expect(result?.summary).toMatchObject({ goal:'조사', todoTotal:3, todoDone:1 })
@@ -217,5 +217,5 @@ test('작업 범위가 루트일 때 프로젝트 전체로 쓰고 검토자의 
   const views = { worker:{pending:[]} as unknown as SessionView }
   const html = renderToStaticMarkup(<LeadBoard root={leader} jobs={jobs} views={views} open={vi.fn()} inline />)
   expect(html).toContain('프로젝트 전체')
-  expect(sidebarTeam({ ...identity,key:'lead',teamId:'A' } as SessionView,jobs,views)[0].title).toBe('리뷰어 · 재검증 1회')
+  expect(teamMembers({ ...identity,key:'lead',teamId:'A' } as SessionView,jobs,views)[0].title).toBe('리뷰어 · 재검증 1회')
 })

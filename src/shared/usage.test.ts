@@ -12,6 +12,14 @@ test('result 메시지에서 비용과 토큰을 모은다. 캐시 토큰은 입
   expect(usageOfResult(msg)).toEqual({ costUsd: 0.4215, inputTokens: 2410, outputTokens: 45 })
 })
 
+test('소수 토큰·배열·안전 범위를 넘긴 합계를 사용량으로 채택하지 않는다', () => {
+  expect(usageOfResult({ modelUsage:{ m:{ inputTokens:.5, outputTokens:1e26 } } })).toBeNull()
+  expect(usageOfResult({ modelUsage:[{ inputTokens:2 }] })).toBeNull()
+  expect(usageOfResult({ modelUsage:{ m:{ inputTokens:Number.MAX_SAFE_INTEGER, outputTokens:5 } } })).toBeNull()
+  expect(usageOfResult({ modelUsage:{ m:{ outputTokens:1.1, inputTokens:7 } }, total_cost_usd:.03 }))
+    .toEqual({ costUsd:.03, inputTokens:7, outputTokens:0 })
+})
+
 test('금액 미제공과 무료를 구별하고 비용과 토큰이 모두 없을 때만 null이다', () => {
   expect(usageOfResult({})).toBeNull()
   expect(usageOfResult({ total_cost_usd: 'x' })).toBeNull()

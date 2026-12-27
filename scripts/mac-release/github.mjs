@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { compareVersions, testFor, updateVersion } from '../../src/shared/update-version.ts'
-import { parsedVersion, zipName } from './files.mjs'
+import { parsedVersion, releaseRevision, zipName } from './files.mjs'
 
 const repo = 'bangak684/WWG'
 const endpoint = 'repos/' + repo + '/releases'
@@ -39,15 +39,46 @@ function checkPrevious(release, from, previous) {
   checkAsset(release, zipName(from), previous)
 }
 
+// 전환을 위해 로컬에만 둔 테스트판도 허용한다. 공개했다면 실제 배포 ZIP과 같아야 한다.
+function checkExtra(releases, version, zip) {
+  if (!version) return
+  if (zip?.name !== zipName(version)) throw Error('추가 패치의 출발 ZIP을 확인하지 못했습니다.')
+  const matches = releases.filter(item => item.tag_name === 'v' + version)
+  if (!matches.length) return
+  if (matches.length !== 1) throw Error('추가 패치의 출발 릴리스를 식별할 수 없습니다.')
+  checkPrevious(matches[0], version, zip)
+  return matches[0].id
+}
+
 // Remote mutations are separate commands. The release ID ties each change to the checked object.
-export function remote({ action, from, to, confirm }, { files, previous }, gh = run) {
+export function remote(config, artifacts, gh = run, revision = releaseRevision) {
+  const { action, from, to, confirm, patchFrom, published: verifyPublished } = config
+  const { files, previous, extra, commit } = artifacts
   const api = (path, ...args) => {
     const result = gh(['api', '--hostname', 'github.com', endpoint + path, ...args])
     return result && JSON.parse(result)
   }
-  const target = parsedVersion(to), source = parsedVersion(from)
+  const target = parsedVersion(to)
   const testing = target.test
-  if (compareVersions(target, source) <= 0) throw Error('버전을 낮출 수 없습니다.')
+  const head = ref => gh(['api', '--hostname', 'github.com', 'repos/' + repo + '/commits/refs/' + ref, '--jq', '.sha']).trim()
+  const checkTag = () => {
+    if (!/^[a-f0-9]{40}$/.test(commit) || head('tags/v' + to) !== commit) {
+      throw Error('서명된 ZIP과 원격 태그의 커밋이 다릅니다.')
+    }
+  }
+  // 이름이 같은 다른 빌드를 막고, 업로드 도중 브랜치나 태그가 바뀌면 초안에서 멈춘다.
+  const checkCommit = () => {
+    checkTag()
+    if (revision() !== commit || (!testing && head('heads/stable') !== commit)) {
+      throw Error('서명된 ZIP과 로컬 소스 또는 정규판 stable 커밋이 다릅니다.')
+    }
+  }
+  // 채널 선택은 앱의 최근 100건 규칙을 따르되 중복 방지에는 오래된 초안까지 확인한다.
+  const allReleases = () => {
+    const pages = api('?per_page=100', '--paginate', '--slurp')
+    if (!Array.isArray(pages) || !pages.length || !pages.every(Array.isArray)) throw Error('GitHub 릴리스 목록을 확인하지 못했습니다.')
+    return pages.flat()
+  }
   // 새 정규판의 첫 테스트는 정규판을 기준으로 한다. 지난 계열의 테스트는 제외한다.
   const latest = () => {
     const stable = api('/latest')
@@ -66,20 +97,40 @@ export function remote({ action, from, to, confirm }, { files, previous }, gh = 
     }
     return best
   }
+  if (action === 'verify' && verifyPublished) {
+    const release = api('/tags/v' + to)
+    checkAssets(release, to, files)
+    const current = latest()
+    checkAssets(current, to, files)
+    if (current.id !== release.id) throw Error('최신 릴리스와 태그의 릴리스가 다릅니다.')
+    // 과거 배포본에는 커밋 표시가 없다. 게시 후 stable은 다음 작업으로 이동할 수 있다.
+    if (commit !== undefined) checkTag()
+    return
+  }
+  const source = parsedVersion(from)
+  if (compareVersions(target, source) <= 0) throw Error('버전을 낮출 수 없습니다.')
   if (action === 'publish' && confirm === 'v' + to) {
     if (!testing && source.test) throw Error('정규판은 이전 정규판을 기준으로 게시하세요.')
     const old = latest()
     checkPrevious(old, from, previous)
+    const sameVersion = item => item.tag_name === confirm || (!testing && item.tag_name === to)
+    const before = allReleases()
+    if (before.some(sameVersion)) throw Error('이미 같은 버전의 초안 또는 릴리스가 있습니다. ' + confirm)
+    const extraId = checkExtra(before, patchFrom, extra)
+    checkCommit()
     gh(['release', 'create', 'v' + to, '--repo', 'github.com/' + repo, '--draft', '--verify-tag',
       ...(testing ? ['--prerelease', '--latest=false'] : []),
-      '--title', 'WWG ' + to, '--generate-notes', ...files.map(file => file.path)])
-    const drafts = api('?per_page=100').filter(item => item.tag_name === 'v' + to)
+      '--title', 'WWG ' + to, config.tagNotes ? '--notes-from-tag' : '--generate-notes', ...files.map(file => file.path)])
+    const after = allReleases()
+    if (checkExtra(after, patchFrom, extra) !== extraId) throw Error('업로드 중 추가 패치의 출발 릴리스가 바뀌었습니다.')
+    const drafts = after.filter(sameVersion)
     if (drafts.length !== 1) throw Error('업로드한 초안을 식별할 수 없습니다.')
     const [draft] = drafts
     checkAssets(draft, to, files, true)
     const current = latest()
     checkPrevious(current, from, previous)
     if (current.id !== old.id) throw Error('업로드 중 최신 릴리스가 바뀌었습니다.')
+    checkCommit()
     api('/' + draft.id, '--method', 'PATCH', '-F', 'draft=false',
       '-F', 'prerelease=' + testing, '-f', 'make_latest=' + !testing)
     const published = latest()

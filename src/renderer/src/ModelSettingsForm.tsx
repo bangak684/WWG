@@ -3,7 +3,7 @@ import type { ModelSettings } from '../../shared/models'
 import type { ModelChoice } from '../../shared/types'
 import { modelStatus } from './chatLogic'
 import type { CliChoice } from './cli'
-import { changeHidden, hiddenModels, modelGroups } from './models'
+import { changeHidden, hiddenModels, modelGroups, modelOptions } from './models'
 
 export type ModelFormProps = {
   clis: CliChoice[]
@@ -22,7 +22,7 @@ export function ModelSettingsForm({ clis, settings, saving, onChange, initialCli
     if (!cli) return
     let live = true
     window.wwg.cliModels(cli, request.force).then(
-      (list) => live && setResult(list),
+      (list) => live && setResult(modelOptions(list)),
       () => live && setResult('error'),
     )
     return () => { live = false }

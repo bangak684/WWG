@@ -3,6 +3,9 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { DESKTOP, ended, receiver, MAX_JOBS, MAX_WORKERS, teamSlots, type Job, type Update, type Receiver, type Role, type TeamPlan } from '../shared/desk'
 import { CLAUDE, type SessionView, type WwgEvent } from '../shared/types'
+import { cliCause } from '../shared/diagnostics'
+import { followupPause } from './followups'
+import { hasLiveSubagents } from '../shared/tasks'
 import { IMAGE, RATIOS, RATIO_NAMES, type GenerationRequest } from '../shared/image-generation'
 import { IMAGE_LIMIT, MAX_IMAGE_BYTES } from '../shared/attachments'
 import { PREVIEW_LIMIT } from '../shared/pictures'
@@ -10,7 +13,7 @@ import { imageType, type ImageGenerator } from './codex-images'
 import { Cooperation } from './cooperation'
 import { roleKey, rolePlan } from './team-settings'
 import { teamMeter } from '../shared/team-activity'
-import { redactCredentials } from './redact'
+import { redactDiagnostic } from './redact'
 import { DeskFiles } from './desk-files'
 import { DeskHistory, type DeskData } from './desk-history'
 import { loadJson, saveJson } from './json-file'
@@ -190,7 +193,7 @@ export class Desk {
   private change(job: Job, status: Job['status'], error = '') {
     job.updated = this.now()
     job.status = status
-    job.error = redactCredentials(error)
+    job.error = redactDiagnostic(error)
     if (ended(status) && job.key) {
       const record = this.live.get(job.key)
       if (record?.job === job) {
@@ -402,7 +405,15 @@ export class Desk {
   result(key: string, error?: string) {
     const current = this.live.get(key)
     if (!current) return
-    if (error) return this.fail(current.job, error)
+    if (error) {
+      const cause = cliCause(error)
+      // 사용자가 별도로 대기시킨 지시만 계속한다. 앞선 요청이나 협업 단계는 재실행하지 않는다.
+      if (!current.pending.length || current.job.step || current.job.team || current.view.state === 'error' ||
+          followupPause(cause) || cause === 'stopped' || error === '작업을 중단했습니다.') {
+        return this.fail(current.job, error)
+      }
+      this.log(current.job, 'progress', '앞선 요청에서 오류가 발생해 대기 중인 추가 지시를 이어서 처리합니다.')
+    }
     current.finished = true
     this.localState(key)
   }
@@ -411,7 +422,7 @@ export class Desk {
     const { job } = this.live.get(event.key)!
     if (event.type === 'gone') this.fail(job, '세션이 닫혔습니다.')
     if (event.type === 'patch' && event.patch.turnId && job.step) job.step.turnId = event.patch.turnId
-    if (event.type === 'patch' && (event.patch.state || event.patch.tasks || event.patch.sessionId || event.patch.model || event.patch.changingMode === false)) this.localState(event.key)
+    if (event.type === 'patch' && (event.patch.state || event.patch.tasks || 'subagents' in event.patch || event.patch.sessionId || event.patch.model || event.patch.changingMode === false)) this.localState(event.key)
     if (event.type === 'ops') for (const op of event.ops) {
       if (op.op !== 'add') continue
       if (op.entry.kind === 'tool') this.log(job, 'progress', op.entry.name + ' 실행')
@@ -432,10 +443,11 @@ export class Desk {
       return
     }
     if (job.status === 'waiting') this.change(job, 'running')
-    if (view.state !== 'idle' || view.changingMode || !current.finished || view.tasks.some((t) => t.status === 'running')) return
+    if (view.state !== 'idle' || view.changingMode || !current.finished || view.tasks.some((t) => t.status === 'running') || hasLiveSubagents(view)) return
     const more = current.pending.splice(0)
     if (more.length) {
       current.finished = false
+      current.first = view.entries.length
       void this.deps.manager.send(key, more.join('\n\n')).catch((e) => this.fail(job, e))
       return
     }

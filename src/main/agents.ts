@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 import { dirname, isAbsolute } from 'node:path'
 import { cliDirectories } from './cli-inventory'
-import { CLAUDE_MISSING, executablePath } from './paths'
+import { CLAUDE_MISSING, executablePath, findCodexExecutable, findExecutable } from './paths'
+import { codexLaunch, usesCodexAdapter } from './cli-paths'
 import { catalogMatch } from '../shared/agent-catalog'
 import { commandText, type AgentInput, type AgentSettings } from '../shared/agents'
 import { CLAUDE, type AgentChoice } from '../shared/types'
 import { acpSdk } from './acp'
-import { saveJson } from './json-file'
+import { jsonRevision, saveJson } from './json-file'
 import { CliMaintenance, selectedClis, type CliOptions } from './cli-maintenance'
 import type { SessionManager } from './sessions'
 
@@ -52,13 +54,14 @@ function isDef(v: unknown): v is AgentDef {
 // 기본 목록에 더하고, 같은 id는 파일의 것이 이긴다. 파일이 없거나 틀리면 기본 목록만 쓴다.
 type AgentFile = { agents: unknown[]; hidden?: string[]; enabled?: Record<string, boolean> }
 
-function readAgents(file: string): AgentFile {
+function readAgents(file: string, writing = false): AgentFile {
   try {
     const data = JSON.parse(readFileSync(file, 'utf8'))
     if (Array.isArray(data?.agents)) return data
-  } catch {
-    // 기존 파일이 없거나 깨졌으면 기본 목록만 쓴다.
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { agents: [] }
   }
+  if (writing) throw new Error('하네스 설정을 읽을 수 없어 원본을 유지했습니다. 설정 파일을 확인하세요.')
   return { agents: [] }
 }
 
@@ -97,7 +100,13 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
   const { dirs, searchDirs } = cliDirectories(path, options?.roots)
   const resolveCommand = (command: string) => executablePath(command, command === 'claude' ? searchDirs : dirs)
   const claudePath = () => resolveCommand(all.find(a => a.id === CLAUDE)!.command)
-  const scan = () => new Set(all.filter(a => resolveCommand(a.command)).map(a => a.id))
+  // 실행기가 별도로 Codex를 시작하는 구성은 두 실행 파일을 찾을 수 있을 때만 기본으로 켠다.
+  const installed = (def: AgentDef) => {
+    const file = findExecutable(def.command, def.command === 'claude' ? searchDirs : dirs)
+    if (!file || file.muse === null) return false
+    return !usesCodexAdapter(file, def.args) || !!findCodexExecutable({ PATH:path, CODEX_PATH:options?.env?.CODEX_PATH })
+  }
+  const scan = () => new Set(all.filter(installed).map(a => a.id))
   let found = scan()
   // Claude는 다른 CLI와 같은 스위치로 켜고 끄되, 기본값은 꺼짐이다
   const enabled = (def: AgentDef) => !hidden(def.id) && (def.id === CLAUDE
@@ -106,6 +115,8 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
   const delegates = new Map<string, number>()
 
   function save(next: AgentFile) {
+    if (!isDeepStrictEqual(readAgents(file, true), data))
+      throw new Error('다른 곳에서 하네스 설정이 변경되었습니다. 앱을 다시 열어 변경 내용을 확인하세요.')
     saveJson(file, next)
     data = next
     all = mergeAgents(data)
@@ -118,14 +129,18 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
     builtin: def => def === preset(def.id),
     connection(def, info) {
       const { id, command } = def
-      const active = resolveCommand(command)
-      if (!active || info.installation === 'missing') return
+      const active = findExecutable(command, command === 'claude' ? searchDirs : dirs)
+      if (!active || active.muse === null || info.installation === 'missing') return
       const base = preset(id)
       const cli = { id, command, login: base?.login }
       const env = options?.env
       // 같은 id로 덮어쓴 명령이나 다른 프로필에는 내장 CLI의 인증 결과를 적용하지 않는다.
-      if (def !== base || !env || (id !== CLAUDE && id !== 'codex') || info.installation !== 'installed' || !info.path) return cli
-      if (id === CLAUDE && info.path !== active) return
+      if (!env) return cli
+      if (def !== base && codexLaunch(def, active)) {
+        return { ...cli, authTarget:{ kind:'codex', env, dataDir:index.dataDir } }
+      }
+      if (def !== base || (id !== CLAUDE && id !== 'codex') || info.installation !== 'installed' || !info.path) return cli
+      if (id === CLAUDE && info.path !== active.launch) return
       return { ...cli, authTarget: { kind: id, file: info.path, env, dataDir: index.dataDir } }
     },
     rescan: () => { found = scan() },
@@ -205,7 +220,7 @@ export function createAgentStore(file: string, path: string, index: SessionIndex
       const chosen = selectedClis(all.filter(def => !hidden(def.id)), batch ? id : [id])
       const next = { ...data.enabled }
       for (const def of chosen) {
-        if (value && (batch || def.id === CLAUDE) && !resolveCommand(def.command)) {
+        if (value && (batch || def.id === CLAUDE) && !installed(def)) {
           throw new Error(def.id === CLAUDE ? CLAUDE_MISSING : def.name + ' 실행 파일을 찾지 못했습니다. 설치 상태를 새로고침하세요.')
         }
         next[def.id] = value
@@ -269,22 +284,27 @@ const INDEX_LIMIT = 500
 // WWG에서 시작한 ACP 세션의 목록. 파일 내용: {"sessions": [...]}
 // shortcut: 에이전트의 자기 화면에서 만든 세션은 여기에 없다, 그것까지 보이려면 ACP의 session/list로 읽는다
 export function createSessionIndex(file: string): SessionIndex & { registered(): AgentSession[] } {
-  let sessions: AgentSession[] | null = null
+  let sessions: AgentSession[] = []
+  let revision: string | undefined
   const all = (): AgentSession[] => {
-    if (sessions) return sessions
     try {
-      const list = (JSON.parse(readFileSync(file, 'utf8')) as { sessions?: unknown }).sessions
-      sessions = Array.isArray(list) ? list.filter((s): s is AgentSession => typeof s?.agent === 'string' && typeof s.sessionId === 'string' && typeof s.dir === 'string' && typeof s.title === 'string' && typeof s.lastModified === 'number') : []
+      const current = jsonRevision(file)
+      if (revision === current) return sessions
+      const list = current ? JSON.parse(readFileSync(file, 'utf8'))?.sessions : []
+      if (!Array.isArray(list)) throw new Error()
+      sessions = list.filter((s): s is AgentSession => typeof s?.agent === 'string' && typeof s.sessionId === 'string' && typeof s.dir === 'string' && typeof s.title === 'string' && Number.isFinite(s.lastModified))
+      revision = current
     } catch {
-      sessions = []
+      // 읽을 수 없는 동안 마지막 목록은 표시하되 수정하지 않고 다음 접근 때 다시 읽는다.
+      revision = undefined
     }
     return sessions
   }
   const save = (next: AgentSession[]) => {
+    if (revision === undefined || revision !== jsonRevision(file)) throw new Error('세션 목록을 불러올 수 없어 기존 파일을 유지했습니다.')
+    saveJson(file, { sessions: next }, true)
     sessions = next
-    mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(`${file}.tmp`, JSON.stringify({ sessions }))
-    renameSync(`${file}.tmp`, file)
+    revision = jsonRevision(file)
   }
   const find = (agent: string, sessionId: string) => all().find((s) => s.agent === agent && s.sessionId === sessionId)
   return {
@@ -294,7 +314,8 @@ export function createSessionIndex(file: string): SessionIndex & { registered():
     touch(session) {
       const old = find(session.agent, session.sessionId)
       // 제목은 첫 글로 정한 것(또는 사용자가 바꾼 것)을 지킨다
-      const next = { ...session, title: old?.title || session.title, ...(old?.subagent === true ? { subagent: true } : {}) }
+      const next = { ...session, title: old?.title || session.title,
+        ...(old?.subagent === true && { subagent: true }), ...(old?.codexLocal === true && { codexLocal: true as const }) }
       // 자동 협업을 자주 해도 하위 세션이 직접 연 대화 500개의 자리를 빼앗지 않는다.
       let main = 0, children = 0
       save([next, ...all().filter((s) => s !== old)].filter(s => s.subagent ? ++children <= INDEX_LIMIT : ++main <= INDEX_LIMIT))

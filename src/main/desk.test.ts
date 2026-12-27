@@ -79,6 +79,59 @@ test('긴 대기를 깨우고 10분간 소식이 없는 실행만 구별한다',
   expect([a.status, b.status]).toEqual(['stale', 'queued'])
 })
 
+test('상위 응답 뒤에도 하위 세션이 실행 중이면 마지막 종료까지 추가 지시를 보류한다', async () => {
+  const { root, desk, views, manager } = setup()
+  const [job] = desk.dispatch(root, [{ ...incomingRow, agent:'acp', model:'' }])
+  await vi.waitFor(() => expect(manager.send).toHaveBeenCalledOnce())
+  const view = views[0]
+  view.subagents = [{ key:'sub', sessionId:'child', agent:'codex', title:'조사', state:'running', startedAt:1 }]
+  await desk.control(job.id, 'extra', '다음 요청')
+  desk.result(view.key)
+  expect(manager.send).toHaveBeenCalledOnce()
+  view.subagents[0].state = 'requires_action'
+  const notify = () => desk.observe({ type:'patch', key:view.key, patch:{ subagents:view.subagents } })
+  notify()
+  expect(manager.send).toHaveBeenCalledOnce()
+  view.subagents[0].state = 'idle'
+  notify()
+  notify()
+  expect(manager.send).toHaveBeenCalledTimes(2)
+  desk.result(view.key)
+  expect(job.status).toBe('done')
+})
+
+test.each(['HTTP 503 서비스 오류','일시 오류','토큰 생성이 중단됨'])('로컬 작업의 앞선 차례가 실패해도 별도로 대기시킨 추가 지시는 한 번만 보낸다 · %s', async reason => {
+  const { root, desk, views, manager } = setup()
+  const [job] = desk.dispatch(root,[{ ...incomingRow, agent:'acp', model:'' }])
+  await vi.waitFor(() => expect(manager.send).toHaveBeenCalledOnce())
+  const view = views[0]
+  view.entries.push({ kind:'assistant', id:'old', text:'실패 전 출력' })
+  view.tasks = [{ id:'build', kind:'bash', description:'검사', status:'running' }]
+  await desk.control(job.id,'extra','다음 질문')
+  desk.result(view.key,reason + ' API_KEY=secret-test')
+  expect(manager.send).toHaveBeenCalledOnce()
+  expect(job.status).toBe('running')
+  view.tasks = []
+  for (let i = 0; i < 2; ++i) desk.observe({ type:'patch', key:view.key, patch:{ tasks:[] } })
+  expect(manager.send).toHaveBeenCalledTimes(2)
+  expect(manager.send).toHaveBeenLastCalledWith(view.key,'다음 질문')
+  view.entries.push({ kind:'assistant', id:'reply', text:'두 번째 답변' })
+  desk.result(view.key)
+  expect(job).toMatchObject({ status:'done', answer:'두 번째 답변' })
+  expect(JSON.stringify(job)).not.toContain('secret-test')
+})
+
+test.each(['HTTP 401','HTTP 403','HTTP 429','작업을 중단했습니다.','CLI가 종료되었습니다.'])('계정·권한·중단 문제에는 로컬 추가 지시를 기록에 보존하고 전달하지 않는다 · %s', async reason => {
+  const { root, desk, views, manager } = setup()
+  const [job] = desk.dispatch(root,[{ ...incomingRow, agent:'acp', model:'' }])
+  await vi.waitFor(() => expect(manager.send).toHaveBeenCalledOnce())
+  await desk.control(job.id,'extra','보존할 질문')
+  desk.result(views[0].key,reason)
+  expect(job.status).toBe('failed')
+  expect(job.updates.some(u => u.kind === 'extra' && u.text === '보존할 질문')).toBe(true)
+  expect(manager.send).toHaveBeenCalledOnce()
+})
+
 test('같은 CLI도 서로 다른 실행으로 두고 추가 지시, 취소와 결과를 분리한다', async () => {
   const { root, desk, views, manager } = setup()
   const local = { ...incomingRow, agent: 'acp', model: 'custom', worktree: true }

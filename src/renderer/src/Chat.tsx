@@ -40,6 +40,7 @@ import { Recover } from './Recover'
 import { focusRequest, RequestCard } from './RequestCard'
 import { OpenError, STATE_LABEL, StateDot } from './SessionList'
 import { rowFocusStep } from './shortcuts'
+import { isBusy, viewActivity } from './sessionActivity'
 import { forkId, type Notice, type AppState } from './store'
 
 const DETAIL_LIMIT = 20_000
@@ -162,7 +163,7 @@ const EntryView = memo(function EntryView({ entry, rewinds, tools, speaker }: { 
           <div className="msg-user-body">
             <Quoted quotes={quotes} />{linkedText(body)}
             {entry.previews?.length ? <span className="sent-pictures">{entry.previews.map((src, i) =>
-              <Picture key={src} src={src} alt={'보낸 이미지 ' + (i + 1)} />)}</span>
+              <Picture key={i} src={src} alt={'보낸 이미지 ' + (i + 1)} />)}</span>
               : entry.images ? <span className="msg-images">이미지 {entry.images}장</span> : null}
           </div>
           {(entry.text || rewinds) && (
@@ -269,7 +270,7 @@ export function MiniThread({ view, cli }: { view: SessionView; cli: string }) {
             <Prose text={streaming} streaming />
           </div>
         )}
-        {active && !streaming && (
+        {view.state === 'running' && !view.pending.length && !streaming && (
           <p className="thinking" role="status"><i /><i /><i /><span>작업 중</span></p>
         )}
       </PictureSession.Provider>
@@ -585,8 +586,18 @@ export function recoverDraft(v: SessionView, id: string) {
 }
 const drafts = new Map<string, Draft>()
 const readings = new Map<string, Reading>()
-// 사용자가 직접 대화를 열었거나 임시 첨부가 있는 담당자는 자동 정리에서 제외한다.
-export const hasComposer = (key: string) => bindings.has(key) || drafts.has(key) || readings.has(key)
+// 메인 탭의 읽던 위치와 작성 중인 초안·임시 첨부를 보존한다. 패널에서 지운 빈 글은 정리를 막지 않는다.
+export function hasComposer(key: string) {
+  const d = drafts.get(key)
+  return readings.has(key) || !!(d && (d.text || d.images.length || d.files?.length || d.reading || d.sending ||
+    d.nextEffort !== undefined || d.error))
+}
+
+export function releaseWorkerDraft(key: string) {
+  if (hasComposer(key)) return
+  bindings.delete(key)
+  drafts.delete(key)
+}
 const emptyDraft = initialDraft(undefined, '')
 let nextId = 0
 const listeners = new Set<() => void>()
@@ -599,6 +610,31 @@ function saveDraft(key: string, draft: Draft) {
   const meta = bindings.get(key)
   if (meta && !draft.sending) putDraft({ ...meta, kind: chatAgent(meta.agent) ? 'chat' : 'session', text: draft.text, effort: draft.nextEffort })
   listeners.forEach((listener) => listener())
+}
+
+// 오른쪽 패널과 메인 탭은 같은 세션 초안·전송 상태를 쓴다.
+// 기록만 열어 본 담당자까지 메모리에 계속 붙잡지 않도록 패널의 첫 편집 전에는 새 초안을 만들지 않는다.
+export function useComposerDraft(view: SessionView, lazy = false) {
+  const key = view.key
+  const current = () => drafts.get(key) ?? emptyDraft
+  const draft = useSyncExternalStore(subscribe, current, current)
+  useLayoutEffect(() => {
+    if (!lazy || drafts.has(key) || sessionDraft(view)) bindDraft(view)
+  }, [key, view.sessionId, view.agent, view.entries.length > 0, lazy])
+  const ensure = () => { if (lazy && !bindings.has(key)) bindDraft(view) }
+  const update = (patch: Partial<Draft>) => saveDraft(key, { ...current(), ...patch })
+  const setText = (text: string) => {
+    ensure()
+    saveDraft(key, editDraft(current(), text))
+  }
+  const restore = (text: string, effort: string | null) => {
+    ensure()
+    const previous = current()
+    saveDraft(key, { ...editDraft(previous, [text, previous.text].filter(Boolean).join('\n\n')), nextEffort: effort })
+  }
+  const finish = (sent: Draft, success: boolean, error?: string) =>
+    saveDraft(key, draftAfterSend(current(), sent, success, error))
+  return { draft, current, update, setText, restore, finish }
 }
 
 export function useTeamDraft(key: string) {
@@ -745,30 +781,32 @@ export function NoticeBar({ item, onClose }: { item: Notice; onClose: (item: Not
   )
 }
 
-function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, skills }: { remote?: RemoteActions; view: SessionView; cli: string; notice: ReactNode; choices: PickerProps; choosing: boolean; setChoosing: (open: boolean) => void; skills: SkillRef[] }) {
+function Composer({ view, displayState, cli, notice, choices, choosing, setChoosing, remote, skills }: { displayState?: SessionView['state']; remote?: RemoteActions; view: SessionView; cli: string; notice: ReactNode; choices: PickerProps; choosing: boolean; setChoosing: (open: boolean) => void; skills: SkillRef[] }) {
   const { automatic, settings } = useTeamPreferences()
   const box = useRef<HTMLTextAreaElement>(null)
   // 찾기 줄이 열려 있다면 이전 초점으로 이 입력창을 기억할 수 있게 먼저 둔다.
   useLayoutEffect(() => {
     if (!document.querySelector('dialog[open]')) box.current?.focus({ preventScroll: true })
   }, [])
-  useLayoutEffect(() => bindDraft(view), [view.key, view.sessionId, view.agent, view.entries.length > 0])
-  const current = () => drafts.get(view.key) ?? emptyDraft
-  const { text, images, files = [], sending, reading, error, nextEffort } = useSyncExternalStore(subscribe, current, current)
+  const { draft, current, update, setText, restore, finish } = useComposerDraft(view)
+  const { text, images, files = [], sending, reading, error, nextEffort } = draft
   const { quotes, body } = useMemo(() => view.agent === IMAGE ? { quotes: [], body: text } : readQuotes(text), [text, view.agent])
   const image = view.agent === IMAGE
   const [ratio, setRatio] = useState<Ratio>('auto')
   const guide = inputGuide(view.imageInput)
-  const update = (patch: Partial<Draft>) => saveDraft(view.key, { ...current(), ...patch })
-  const setText = (text: string) => saveDraft(view.key, editDraft(current(), text))
   const setError = (error: string | null) => update({ error })
   const picker = useRef<HTMLInputElement>(null)
   const active = view.state === 'running' || view.state === 'requires_action'
+  const execution = viewActivity(view)
+  const groupBusy = isBusy(displayState ?? execution)
+  const pickerBusy = groupBusy || !!view.teamId || !!view.outbox || sending
   const hasEffort = !remote && view.effortChoices.length > 0
   const managedChild = !!view.teamId && !!view.subagent
   const canQueue = !remote && !managedChild && (view.agent !== CLAUDE || (automatic && !view.subagent) || !!view.teamId || !!view.outbox)
   const pending = view.outbox?.items.findLast(item => !item.issue)
-  const queuing = canQueue && (active || !!view.teamId || !!view.outbox?.paused || !!pending)
+  // 지난 협업의 담당자를 따로 재개하면 상위 행에는 활동을 표시하지만 CLI는 새 요청을 바로 받는다.
+  const queuing = canQueue && (isBusy(execution) || !!view.teamId || !!view.outbox?.paused || !!pending)
+  const independent = !remote && groupBusy && !isBusy(execution) && !queuing
   const targetEffort = nextEffort !== undefined ? nextEffort : pending ? pending.effort : view.effort
   const effortMissing = canQueue && nextEffort != null && !view.effortChoices.some(c=>c.value===nextEffort)
   const effortForNext = hasEffort && canQueue && (queuing || !!view.outbox || nextEffort !== undefined)
@@ -809,6 +847,7 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
 
   const last = remote?.info.turns[0]
   const waiting = last?.status === 'waiting'
+  const sendLabel = sending ? '전송 중…' : queuing ? '대기열에 추가' : independent ? '상위 대화에 바로 보내기' : waiting ? '답변 보내기' : '보내기'
   const limit = image ? 32000 : remote ? active ? 4000 : 32000 : undefined
   const attachRemote = async () => {
     if (!remote || active || sending) return
@@ -844,17 +883,17 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
           }
         }
         const result = await window.wwg.desk(action)
-        saveDraft(view.key, draftAfterSend(current(), draft, true))
+        finish(draft, true)
         remote.sent(result)
         return
       }
       for (const img of draft.images) await prepareImage(img.upload, tokens)
       const sent = await window.wwg.send(view.key, draft.text, tokens.length ? { tokens } : undefined,
         effortForNext ? targetEffort : undefined, automatic && !view.subagent ? settings : undefined)
-      saveDraft(view.key, draftAfterSend(current(), draft, sent))
+      finish(draft, sent)
     } catch (err) {
       if (tokens.length) void window.wwg.discardImages(tokens).catch(() => {})
-      saveDraft(view.key, draftAfterSend(current(), draft, false, errorText(err)))
+      finish(draft, false, errorText(err))
     }
   }
 
@@ -871,10 +910,9 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
         ? <TeamOutput id={view.teamId} queued={view.outbox?.items.filter(i => !i.issue).length ?? 0} />
         : (!remote || (image && view.turnUsage)) && view.turnId && <TurnMeter key={view.turnId} id={view.turnId} view={view} />}
       {modeTiming && <p className="hint" role="status">{modeTiming}</p>}
-      {canQueue && <FollowupQueue view={view} locked={!!(text || images.length || reading || sending)} onError={setError}
+      {canQueue && <FollowupQueue view={view} displayState={displayState} locked={!!(text || images.length || reading || sending)} onError={setError}
         onEdit={(value, level) => {
-          const previous = current()
-          saveDraft(view.key, { ...editDraft(previous, [value, previous.text].filter(Boolean).join('\n\n')), nextEffort: level })
+          restore(value, level)
           box.current?.focus()
         }} />}
       {effortMissing && <div className="followup-retry" role="status">선택한 추론 강도({nextEffort})를 현재 모델에서 확인할 수 없습니다.
@@ -951,7 +989,7 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
           aria-label="메시지"
           readOnly={managedChild || (!!remote && sending)}
           maxLength={limit === undefined ? undefined : Math.max(0, limit - text.length + body.length)}
-          placeholder={managedChild ? '리드가 이 작업을 진행하고 있습니다.' : view.teamId ? '다음 요청을 입력하세요. 팀 작업을 마친 뒤 보냅니다.' : queuing ? '다음 질문을 입력하세요. Enter로 대기열에 추가합니다.' : image ? (files.length ? '이미지에서 바꿀 내용을 적어 주세요' : '만들고 싶은 이미지를 설명해 주세요') : waiting ? '질문에 답하기' : remote && active ? '추가로 부탁할 내용' : cli + '에 메시지 보내기'}
+          placeholder={managedChild ? '리드가 이 작업을 진행하고 있습니다.' : view.teamId ? '다음 요청을 입력하세요. 팀 작업을 마친 뒤 보냅니다.' : queuing ? '다음 질문을 입력하세요. Enter로 대기열에 추가합니다.' : independent ? '이전 담당자의 작업 중에도 상위 대화에 바로 보냅니다.' : image ? (files.length ? '이미지에서 바꿀 내용을 적어 주세요' : '만들고 싶은 이미지를 설명해 주세요') : waiting ? '질문에 답하기' : remote && active ? '추가로 부탁할 내용' : cli + '에 메시지 보내기'}
           title="Enter 전송 · Shift+Enter 줄바꿈 · ↑ 지난 글"
           rows={1}
           value={body}
@@ -996,7 +1034,8 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
               setText(last)
               return
             }
-            if (e.keyCode === 229 || !shouldSend(e.nativeEvent, view.pending.some((p) => p.kind === 'permission'))) return
+            const approval = view.pending.some(p => p.kind === 'permission') || (!remote && !view.pending.length && displayState === 'requires_action')
+            if (e.keyCode === 229 || !shouldSend(e.nativeEvent, approval)) return
             e.preventDefault()
             void submit()
           }}
@@ -1026,8 +1065,8 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
               aria-haspopup="dialog"
               aria-label={buttonLabel}
               aria-expanded={choosing}
-              disabled={active || !!view.teamId || !!view.outbox || sending}
-              title={active || sending ? fullLabel + ' · 실행이 끝난 뒤에 바꿀 수 있습니다' : fullLabel}
+              disabled={pickerBusy}
+              title={pickerBusy ? fullLabel + ' · 실행이 끝난 뒤에 바꿀 수 있습니다' : fullLabel}
               onClick={() => setChoosing(true)}
             >
               <Glyph name="cpu" size={13} />
@@ -1072,7 +1111,7 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
                 id="composer-effort"
                 ariaLabel={effortForNext ? '다음 메시지 추론 강도' : '추론 강도'}
                 view={{ effort: targetEffort, effortChoices: view.effortChoices }}
-                disabled={(active && !canQueue) || managedChild || sending}
+                disabled={(groupBusy && !canQueue) || managedChild || sending}
                 onChange={(level) => {
                   if (effortForNext) { update({ nextEffort: level, error: null }); return }
                   setError(null)
@@ -1104,14 +1143,14 @@ function Composer({ view, cli, notice, choices, choosing, setChoosing, remote, s
           )) : remote && !remote.info.connected ? (
             <button type="button" className="button button-primary composer-send" onClick={remote.connect}>연결하기</button>
           ) : (
-            <button type="submit" className="button button-primary composer-send" title={sending ? '전송 중…' : queuing ? '다음 메시지로 추가 (Enter)' : waiting ? '답변 보내기' : '보내기 (Enter)'} aria-label={queuing ? '대기열에 추가' : undefined} disabled={managedChild || reading || sending || (!body.trim() && !images.length)}>
-              <span className="send-label">{sending ? '전송 중…' : queuing ? '대기 추가' : waiting ? '답변 보내기' : '보내기'}</span>
+            <button type="submit" className="button button-primary composer-send" title={sending ? sendLabel : sendLabel + ' (Enter)'} aria-label={sendLabel} disabled={managedChild || reading || sending || (!body.trim() && !images.length)}>
+              <span className="send-label">{sending ? sendLabel : queuing ? '대기 추가' : independent ? '바로 보내기' : sendLabel}</span>
               <Glyph name={sending ? 'clock' : 'send'} size={13} />
             </button>
           )}
         </div>
       </div>
-      {!remote && choosing && <CliPicker {...choices} view={view} onClose={() => {
+      {!remote && choosing && <CliPicker {...choices} view={view} busy={pickerBusy} onClose={() => {
         setChoosing(false)
         box.current?.focus({ preventScroll: true })
       }} />}
@@ -1130,7 +1169,7 @@ function Elapsed({ since }: { since: number }) {
 }
 
 // findAt: ⌘F를 누른 때(0이면 찾기 줄을 닫는다). onRewind, onFork는 App이 만들어 둔 것이라 바뀌지 않는다
-export function Chat({ focused, onToggleFocus, tasks, remote, tabs, onDiagnostics, notice, cli, model, picker, view, opening, title, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork, onOrigin, skills = [] }: { onOrigin?: () => void; focused?: boolean; onToggleFocus?: () => void; tasks?: ReactNode; remote?: RemoteActions; tabs?: ReactNode; onDiagnostics?: () => void; notice: ReactNode; cli: string; model: string; picker: PickerProps; view: SessionView; opening: AppState['opening']; title: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string, quote?: string) => void; skills?: SkillRef[] }) {
+export function Chat({ displayState, focused, onToggleFocus, tasks, remote, tabs, onDiagnostics, notice, cli, model, picker, view, opening, title, findAt, onCloseFind, list, onToggleList, rail, onToggleRail, onRewind, onFork, onOrigin, skills = [] }: { displayState?: SessionView['state']; onOrigin?: () => void; focused?: boolean; onToggleFocus?: () => void; tasks?: ReactNode; remote?: RemoteActions; tabs?: ReactNode; onDiagnostics?: () => void; notice: ReactNode; cli: string; model: string; picker: PickerProps; view: SessionView; opening: AppState['opening']; title: string; findAt: number; onCloseFind: () => void; list: boolean; onToggleList: () => void; rail: boolean; onToggleRail: () => void; onRewind: (key: string, entryId: string) => void; onFork: (key: string, entryId: string, quote?: string) => void; skills?: SkillRef[] }) {
   const key = view.key
   // 다른 CLI의 새 세션으로 옮긴 뒤에도 강도를 이어서 고를 수 있게 한다.
   const [choosing, setChoosing] = useState(false)
@@ -1155,7 +1194,7 @@ export function Chat({ focused, onToggleFocus, tasks, remote, tabs, onDiagnostic
       document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true })
     } catch (err) { draftError(key, errorText(err)) }
   }, [key])
-  const busy = !!view.teamId || view.state === 'running' || view.state === 'requires_action'
+  const busy = !!view.teamId || !!view.outbox || isBusy(displayState ?? viewActivity(view))
   const rewinds = useMemo(() => (key && can ? {
     status: (id: string) => opening[forkId(key, id)], busy, quote: addQuote,
     native: view.agent === CLAUDE, marks: new Map(view.checkpoints?.map(p => [p.id, p])),
@@ -1187,10 +1226,10 @@ export function Chat({ focused, onToggleFocus, tasks, remote, tabs, onDiagnostic
             {context.percent}
           </span>
         )}
-        {!remote && !image && view.health ? <ConnectionStatus key={view.key} view={view} cli={cli} onDiagnostics={onDiagnostics} /> :
-        <span className={`chat-state chat-state-${view.state}`}>
-          <StateDot state={view.state} />
-          <span aria-hidden="true">{remote?.info.turns[0] ? STATUSES[remote.info.turns[0].status] : view.compacting ? '압축 중' : STATE_LABEL[view.state]}</span>
+        {!remote && !image && view.health ? <ConnectionStatus key={view.key} displayState={displayState} view={view} cli={cli} onDiagnostics={onDiagnostics} /> :
+        <span className={`chat-state chat-state-${displayState ?? view.state}`}>
+          <StateDot state={displayState ?? view.state} />
+          <span aria-hidden="true">{remote?.info.turns[0] ? STATUSES[remote.info.turns[0].status] : view.compacting ? '압축 중' : STATE_LABEL[displayState ?? view.state]}</span>
           {view.state === 'running' && view.turnStartedAt !== undefined && <Elapsed key={view.turnStartedAt} since={view.turnStartedAt} />}
         </span>}
         <Outline key={'outline:' + key} entries={view.entries} choose={row => navigate.current?.(row)} />
@@ -1221,7 +1260,7 @@ export function Chat({ focused, onToggleFocus, tasks, remote, tabs, onDiagnostic
       </Recover>
       {!remote && view.state === 'error' && <Failure view={view} onDiagnostics={onDiagnostics} />}
       {tasks}
-      <Composer remote={remote} cli={cli} choices={picker} notice={notice} key={`composer:${view.key}`} view={view} choosing={choosing} setChoosing={setChoosing} skills={skills} />
+      <Composer displayState={displayState} remote={remote} cli={cli} choices={picker} notice={notice} key={`composer:${view.key}`} view={view} choosing={choosing} setChoosing={setChoosing} skills={skills} />
     </main></TeamPreferences>
   )
 }

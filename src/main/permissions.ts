@@ -32,10 +32,11 @@ function toQuestions(raw: unknown): Question[] {
 
 export class PendingRequests {
   private waiting = new Map<string, Waiting>()
+  private closed = false
   private onChange: (pending: PendingRequest[]) => void
   private policy: AlwaysPolicy
 
-  constructor(onChange: (pending: PendingRequest[]) => void, policy: AlwaysPolicy = {}) {
+  constructor(onChange: (pending: PendingRequest[]) => void, policy: AlwaysPolicy = {}, private readonly isStopping?: () => boolean) {
     this.onChange = onChange
     this.policy = policy
   }
@@ -43,8 +44,8 @@ export class PendingRequests {
   // SDK의 canUseTool에 그대로 넘길 수 있는 모양
   ask(toolName: string, input: Record<string, unknown>, opts: { signal: AbortSignal; toolUseID: string } & AskOptions): Promise<AskResult> {
     const id = opts.toolUseID
+    if (this.closed || this.isStopping?.() || opts.signal.aborted || this.waiting.has(id)) return Promise.resolve({ behavior: 'deny', message: CANCEL_MESSAGE })
     const questions = toolName === 'AskUserQuestion' ? toQuestions(input.questions) : []
-    if (opts.signal.aborted || this.waiting.has(id)) return Promise.resolve({ behavior: 'deny', message: CANCEL_MESSAGE })
     if (toolName !== 'AskUserQuestion' && this.policy.autoAllow?.(toolName, input)) return Promise.resolve({ behavior: 'allow', updatedInput: input })
     const always = questions.length || toolName === 'AskUserQuestion' ? null : (this.policy.always?.(toolName, input, opts) ?? null)
     const request: PendingRequest = questions.length
@@ -72,8 +73,8 @@ export class PendingRequests {
       const done = this.settle(id, { behavior: 'allow', updatedInput: w.input })
       try {
         w.always.save()
-      } catch (err) {
-        console.error('WWG: 항상 허용 규칙 저장 실패', err)
+      } catch {
+        console.error('WWG: 항상 허용 규칙 저장 실패')
       }
       return done
     }
@@ -85,7 +86,17 @@ export class PendingRequests {
   }
 
   cancelAll(): void {
-    for (const id of [...this.waiting.keys()]) this.settle(id, { behavior: 'deny', message: CANCEL_MESSAGE })
+    if (!this.waiting.size) return
+    const waiting = [...this.waiting.values()]
+    this.waiting.clear()
+    for (const item of waiting) item.resolve({ behavior: 'deny', message: CANCEL_MESSAGE })
+    this.onChange([])
+  }
+
+  // 일시 중단은 현재 대기만 취소한다. 종료된 실행의 콜백은 다시 승인할 수 없다.
+  close(): void {
+    this.closed = true
+    this.cancelAll()
   }
 
   private settle(id: string, result: AskResult): boolean {

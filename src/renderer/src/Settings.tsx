@@ -198,6 +198,10 @@ function HarnessPanel({ onAgents, onSessionsChanged, providers, onProviders, mod
     setPage(next)
     if (body) requestAnimationFrame(() => {
       body.scrollTop = next === 'list' ? scroll.current : 0
+      // 행에서 이동하면 방금 누른 단추가 숨겨진다. 다음 Tab으로 새 설정에 진입하게 한다.
+      if (id && (document.activeElement === document.body || document.activeElement?.closest('[hidden]'))) {
+        nav.current?.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus({ preventScroll:true })
+      }
       if (next === 'accounts' && id && id !== 'claude') body.querySelector('.coral-settings')?.scrollIntoView({ block:'nearest' })
     })
   }

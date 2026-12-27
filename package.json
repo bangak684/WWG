@@ -1,7 +1,7 @@
 {
   "name": "wwg",
   "productName": "WWG",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "wwgGitUpdate": 1,
   "private": true,
   "author": "bangak684",
@@ -43,6 +43,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@electron/asar": "3.4.1",
     "@types/node": "24.19.5",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",

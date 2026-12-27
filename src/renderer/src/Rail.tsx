@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from 'react'
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react'
 import { ruleLabel } from '../../shared/allowRules'
 import { contextLabels } from '../../shared/context-window'
 import { tokenNumber, tokenSummary } from '../../shared/turn-tokens'
@@ -8,10 +8,12 @@ import { cliValue, switchCli, type CliChoice } from './cli'
 import { errorText, findModel, freshSession, modelStatus } from './chatLogic'
 import { DiffLines, DiffView, useDiff } from './DiffView'
 import { EffortSelect } from './EffortSelect'
+import { formState } from './formState'
 import { PermissionSelect, permissionChoices } from './PermissionSelect'
 import { Glyph } from './Mark'
-import { visibleModels } from './models'
+import { modelOptions, visibleModels } from './models'
 import { STATE_LABEL, StateDot } from './SessionList'
+import { isBusy, type SummaryRun } from './sessionActivity'
 import { completedSpeed, liveReading } from './TurnMeter'
 import { useStored } from './stored'
 import { FILE_PAGE, closedSections, filePage, fileRange, goalToggle, progressLabel } from './store'
@@ -33,7 +35,7 @@ export function useModels(view: SessionView | null) {
     if (!key || !cli) return
     let live = true
     const save = (result: ModelChoice[] | 'error') => live && setLoaded({ key, cli, result })
-    window.wwg.models(key).then(save, () => save('error'))
+    window.wwg.models(key).then(list => save(modelOptions(list)), () => save('error'))
     return () => {
       live = false
     }
@@ -58,7 +60,7 @@ function diffTotals(changes: FileChange[]) {
   return counted ? { added, deleted } : null
 }
 
-function Info({ view, clis, hidden, modelState, onResult, compactAt }: { compactAt?: number | null; view: SessionView; clis: CliChoice[]; hidden: string[]; modelState: ReturnType<typeof useModels>; onResult: (work: () => Promise<string | null>) => void }) {
+function Info({ view, displayState, clis, hidden, modelState, onResult, compactAt }: { displayState?: SessionView['state']; compactAt?: number | null; view: SessionView; clis: CliChoice[]; hidden: string[]; modelState: ReturnType<typeof useModels>; onResult: (work: () => Promise<string | null>) => void }) {
   const { models, status, retry } = modelState
   const [error, setError] = useState<string | null>(null)
   const change = (work: Promise<void>) => {
@@ -66,7 +68,7 @@ function Info({ view, clis, hidden, modelState, onResult, compactAt }: { compact
     work.catch((err) => setError(errorText(err)))
   }
   const current = findModel(models, view.model)
-  const busy = !!view.outbox || !!view.teamId || view.state === 'running' || view.state === 'requires_action'
+  const busy = !!view.outbox || !!view.teamId || isBusy(displayState ?? view.state)
   // 대화 기록은 CLI마다 따로 있어서, 다른 CLI로는 아직 대화가 없는 새 세션만 바꿀 수 있다. Claude Code의 연결끼리는 언제든 바꾼다
   const context = contextLabels(view)
   const stream = liveReading(view)
@@ -326,21 +328,39 @@ function SubagentTokens({ run }: { run: SubagentRun }) {
   </span>
 }
 
-function SubagentStart({ agents, onStart }: { agents: AgentChoice[]; onStart?: (agent: string, title: string, task: string) => void }) {
-  const [agent, setAgent] = useState(agents[0]?.id ?? '')
-  const [task, setTask] = useState('')
-  const pick = agents.some((a) => a.id === agent) ? agent : agents[0]?.id ?? ''
-  const submit = () => {
-    const text = task.trim()
-    if (!text || !pick || !onStart) return
-    onStart(pick, text.split('\n')[0].slice(0, 60), text)
-    setTask('')
+type StartSubagent = (agent: string, title: string, task: string) => Promise<void>
+
+// 요약과 Diff를 오가는 동안 부모별 위임 초안을 메모리에만 둔다.
+const assignments = new Map<string, ReturnType<typeof newAssignment>>()
+function newAssignment() {
+  return formState({ agent: '', task: '', pending: false, error: '' })
+}
+export function releaseAssignment(key: string) {
+  assignments.delete(key)
+}
+function SubagentStart({ parent, agents, onStart }: { parent: string; agents: AgentChoice[]; onStart?: StartSubagent }) {
+  let draft = assignments.get(parent)
+  if (!draft) assignments.set(parent, draft = newAssignment())
+  const { read, update, subscribe } = draft
+  const { task, agent, pending, error } = useSyncExternalStore(subscribe, read, read)
+  const pick = agents.some(a => a.id === agent) ? agent : agent && task ? '' : agents[0]?.id ?? ''
+  const submit = async () => {
+    const text = read().task.trim()
+    if (!text || !pick || !onStart || read().pending) return
+    update({ pending: true, error: '' })
+    try {
+      await onStart(pick, text.split('\n')[0].slice(0, 60), text)
+      update({ task: '', pending: false })
+    } catch (err) {
+      update({ error: errorText(err), pending: false })
+    }
   }
   return (
-    <form className="subagent-start" onSubmit={(e) => { e.preventDefault(); submit() }}>
+    <form className="subagent-start" onSubmit={(e) => { e.preventDefault(); void submit() }}>
       <label className="subagent-field">
         <span>새 하위 에이전트</span>
-        <select value={pick} onChange={(e) => setAgent(e.target.value)} aria-label="하위 에이전트 CLI">
+        <select value={pick} disabled={pending} onChange={(e) => update({ agent:e.target.value, error:'' })} aria-label="하위 에이전트 CLI">
+          {!pick && <option value="" disabled>CLI를 다시 선택하세요</option>}
           {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
         </select>
       </label>
@@ -348,23 +368,30 @@ function SubagentStart({ agents, onStart }: { agents: AgentChoice[]; onStart?: (
         aria-label="하위 에이전트에 맡길 일"
         placeholder="맡길 일을 적으세요. 부모 대화의 최근 맥락을 함께 넘깁니다."
         value={task}
+        disabled={pending}
         maxLength={32000}
-        onChange={(e) => setTask(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit() } }}
+        onChange={(e) => update({ task:e.target.value, agent:pick || agent, error:'' })}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.nativeEvent.isComposing || e.keyCode === 229) return
+          e.preventDefault()
+          if (!e.repeat) void submit()
+        }}
       />
+      {error && <p role="alert" className="notice notice-error">{error}</p>}
       <div className="subagent-start-foot">
         <small>⌘Enter로 맡기기</small>
-        <button type="submit" className="button button-small" disabled={!task.trim() || !pick}><Glyph name="plus" size={12} />맡기기</button>
+        <button type="submit" className="button button-small" disabled={!task.trim() || !pick || pending || !onStart}><Glyph name="plus" size={12} />{pending ? '시작 중…' : '맡기기'}</button>
       </div>
     </form>
   )
 }
 
-export function Rail({ view, clis, hidden, modelState, mode, onMode, onResult, compactAt, agents = [], onOpenSubagent, onStartSubagent }: { compactAt?: number | null; view: SessionView | null; modelState: ReturnType<typeof useModels>; clis: CliChoice[]; hidden: string[]; mode: RailMode; onMode: (mode: RailMode) => void; onResult: (work: () => Promise<string | null>) => void; agents?: AgentChoice[]; onOpenSubagent?: (run: SubagentRun) => void; onStartSubagent?: (agent: string, title: string, task: string) => void }) {
+export function Rail({ view, displayState, inspecting, clis, hidden, modelState, mode, onMode, onResult, compactAt, agents = [], onOpenSubagent, onStartSubagent }: { displayState?: SessionView['state']; inspecting?: string | null; compactAt?: number | null; view: SessionView | null; modelState: ReturnType<typeof useModels>; clis: CliChoice[]; hidden: string[]; mode: RailMode; onMode: (mode: RailMode) => void; onResult: (work: () => Promise<string | null>) => void; agents?: AgentChoice[]; onOpenSubagent?: (run: SubagentRun) => void; onStartSubagent?: StartSubagent }) {
   const [diffPath, setDiffPath] = useState<string | null>(null) // diff를 띄운 파일. 세션을 바꾸면 App이 Rail을 새로 만들어 닫힌다
   const [range, setRange] = useState({ query: '', limit: FILE_PAGE })
   const [closed, setClosed] = useStored<string[]>('wwg.railClosed', [])
   const summary = useRef<HTMLDivElement>(null)
+  const railId = useId()
   function reveal(id: 'todos' | 'files' | 'info') {
     const panel = summary.current?.querySelector<HTMLDetailsElement>(`[data-section="${id}"]`)
     if (!panel) return
@@ -380,25 +407,43 @@ export function Rail({ view, clis, hidden, modelState, mode, onMode, onResult, c
   const { goal, todos, todoDone, todoTotal } = view.summary
   const tasks = [...view.tasks].sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running'))
   const runningTasks = tasks.filter((t) => t.status === 'running').length
-  const subagents = view.subagents ?? []
+  const subagents: SummaryRun[] = view.subagents ?? []
   const runningSubagents = subagents.filter((r) => r.state === 'running' || r.state === 'requires_action').length
+  const waitingSubagents = subagents.filter(r => r.state === 'requires_action').length
   const subagentAgents = agents.filter((a) => a.id !== CLAUDE)
   const canStartSubagent = !view.subagent && !view.teamId && subagentAgents.length > 0
   const folder = view.dir.split('/').filter(Boolean).at(-1) ?? view.dir
   const files = <ChangedFiles sessionKey={view.key} git={view.git} mode={mode} range={range} onRange={setRange} onDiff={setDiffPath} />
+  const tabProps = (name: RailMode) => ({
+    id: railId + '-tab-' + name,
+    'aria-selected': name === mode,
+    'aria-controls': railId + '-panel-' + name,
+    tabIndex: name === mode ? 0 : -1,
+    onClick: () => onMode(name),
+  })
+  const panelProps = (name: RailMode) => ({ id: railId + '-panel-' + name, 'aria-labelledby': railId + '-tab-' + name })
   const tabs = (
     <div className="rail-head">
-      <div className="rail-tabs" role="tablist" aria-label="오른쪽에 보일 것">
-        <button role="tab" aria-selected={mode === 'summary'} onClick={() => onMode('summary')}>요약</button>
-        <button role="tab" aria-selected={mode === 'diff'} onClick={() => onMode('diff')}>Diff{changes.length > 0 && <span className="count">{changes.length}</span>}</button>
+      <div className="rail-tabs" role="tablist" aria-label="세션 정보" onKeyDown={e => {
+        if (e.metaKey || e.ctrlKey || e.altKey || e.nativeEvent.isComposing) return
+        const next = e.key === 'Home' ? 'summary' : e.key === 'End' ? 'diff'
+          : e.key === 'ArrowLeft' || e.key === 'ArrowRight' ? mode === 'summary' ? 'diff' : 'summary' : null
+        if (!next) return
+        e.preventDefault()
+        document.getElementById(tabProps(next).id)?.focus({ preventScroll: true })
+        onMode(next)
+      }}>
+        <button type="button" role="tab" {...tabProps('summary')}>요약</button>
+        <button type="button" role="tab" {...tabProps('diff')}>Diff{changes.length > 0 && <span className="count">{changes.length}</span>}</button>
       </div>
+      <div role="tabpanel" {...panelProps(mode === 'summary' ? 'diff' : 'summary')} hidden />
     </div>
   )
   if (mode === 'diff') {
     return (
       <>
         {tabs}
-        <div className="rail-summary rail-diff" role="tabpanel" aria-label="변경 내용">
+        <div className="rail-summary rail-diff" role="tabpanel" {...panelProps('diff')} aria-label="변경 내용" tabIndex={0}>
           {changes.length > 0 && (
             <div className="rail-diff-bar">
               <span>변경 파일 {changes.length}개</span>
@@ -427,7 +472,7 @@ export function Rail({ view, clis, hidden, modelState, mode, onMode, onResult, c
   return (
     <>
       {tabs}
-      <div ref={summary} className="rail-summary" role="tabpanel" aria-label="요약">
+      <div ref={summary} className="rail-summary" role="tabpanel" {...panelProps('summary')} tabIndex={0}>
         {/* 세션 전체 맥락을 한눈에 파악하는 요약 스트립 */}
         <div className="rail-pulse">
           <div className="rail-pulse-head">
@@ -435,9 +480,9 @@ export function Rail({ view, clis, hidden, modelState, mode, onMode, onResult, c
               <Glyph name={view.git?.branch ? 'branch' : 'folder'} size={12} />
               <span>{view.git?.branch ?? folder}</span>
             </span>
-            <span className={`rail-pulse-state rail-state-${view.state}`}>
-              <StateDot state={view.state} />
-              <span>{view.compacting ? '압축 중' : STATE_LABEL[view.state]}</span>
+            <span className={`rail-pulse-state rail-state-${displayState ?? view.state}`}>
+              <StateDot state={displayState ?? view.state} />
+              <span>{view.compacting ? '압축 중' : STATE_LABEL[displayState ?? view.state]}</span>
             </span>
           </div>
           <div className="rail-metrics">
@@ -473,6 +518,39 @@ export function Rail({ view, clis, hidden, modelState, mode, onMode, onResult, c
             </button>
           )}
         </div>
+
+        {(subagents.length > 0 || canStartSubagent) && (
+          <details {...(subagents.length ? section('subagents') : { 'data-section':'subagents' })}>
+            <summary>
+              <Glyph name="users" size={13} />
+              <span>하위 에이전트</span>
+              {waitingSubagents > 0 && <span className="badge badge-wait" role="status">응답 {waitingSubagents}</span>}
+              {subagents.length > 0 && <span className="count">{runningSubagents > 0 ? `${runningSubagents}/${subagents.length}` : subagents.length}</span>}
+              <span className="rail-chevron" aria-hidden="true"><Glyph name="chevronRight" size={12} /></span>
+            </summary>
+            {subagents.length > 0 && (
+              <ul className="subagents">
+                {subagents.map((run) => (
+                  <li key={run.key} className={`subagent-${run.state}`}>
+                    <button type="button" className="subagent-row" aria-current={inspecting === run.key ? 'true' : undefined}
+                      title={(run.title || '하위 에이전트') + (run.state === 'requires_action' ? ' · 승인·질문 보기' : ' · 대화 보기')}
+                      onClick={() => onOpenSubagent?.(run)}>
+                      <span aria-hidden="true"><StateDot state={run.state}/></span>
+                      <span className="subagent-title">{run.title || '하위 에이전트'}</span>
+                      <span className="subagent-state">{SUBAGENT_LABEL[run.state]}</span>
+                      <span className="subagent-detail">
+                        <span className="subagent-agent">{agents.find((a) => a.id === run.agent)?.name ?? run.agent}</span>
+                        {run.queueLabel && <span className="subagent-queue">{run.queueLabel}</span>}
+                        <SubagentTokens run={run} />
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {canStartSubagent && <SubagentStart parent={view.key} agents={subagentAgents} onStart={onStartSubagent} />}
+          </details>
+        )}
 
         <details {...section('goal')}>
           <summary>
@@ -520,38 +598,11 @@ export function Rail({ view, clis, hidden, modelState, mode, onMode, onResult, c
 
         {diffPath !== null && <DiffView sessionKey={view.key} path={diffPath} git={view.git} onClose={() => setDiffPath(null)} />}
 
-        {(subagents.length > 0 || canStartSubagent) && (
-          <details {...(subagents.length ? section('subagents') : { 'data-section':'subagents' })}>
-            <summary>
-              <Glyph name="users" size={13} />
-              <span>하위 에이전트</span>
-              {subagents.length > 0 && <span className="count">{runningSubagents > 0 ? `${runningSubagents}/${subagents.length}` : subagents.length}</span>}
-              <span className="rail-chevron" aria-hidden="true"><Glyph name="chevronRight" size={12} /></span>
-            </summary>
-            {subagents.length > 0 && (
-              <ul className="subagents">
-                {subagents.map((run) => (
-                  <li key={run.key} className={`subagent-${run.state}`}>
-                    <button type="button" className="subagent-row" title={run.title} onClick={() => onOpenSubagent?.(run)}>
-                      <StateDot state={run.state} />
-                      <span className="subagent-title">{run.title || '하위 에이전트'}</span>
-                      <span className="subagent-agent">{agents.find((a) => a.id === run.agent)?.name ?? run.agent}</span>
-                      <span className="subagent-state">{SUBAGENT_LABEL[run.state]}</span>
-                      <SubagentTokens run={run} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {canStartSubagent && <SubagentStart agents={subagentAgents} onStart={onStartSubagent} />}
-          </details>
-        )}
-
         {tasks.length > 0 && (
           <details {...section('tasks')}>
             <summary>
               <Glyph name="parallel" size={13} />
-              <span>하위 에이전트·작업</span>
+              <span>백그라운드 작업</span>
               <span className="count">{runningTasks > 0 ? `${runningTasks}/${tasks.length}` : tasks.length}</span>
               <span className="rail-chevron" aria-hidden="true"><Glyph name="chevronRight" size={12} /></span>
             </summary>
@@ -573,7 +624,7 @@ export function Rail({ view, clis, hidden, modelState, mode, onMode, onResult, c
             <span>정보</span>
             <span className="rail-chevron" aria-hidden="true"><Glyph name="chevronRight" size={12} /></span>
           </summary>
-          <Info compactAt={compactAt} view={view} clis={clis} hidden={hidden} modelState={modelState} onResult={onResult} />
+          <Info displayState={displayState} compactAt={compactAt} view={view} clis={clis} hidden={hidden} modelState={modelState} onResult={onResult} />
         </details>
 
         {view.allowRules.length > 0 && (

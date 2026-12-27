@@ -19,5 +19,7 @@ test('남은 날은 올림해서 센다', () => {
 test('보관 기록의 모양을 확인한다', () => {
   const ok = { sessionId: 's', agent: 'claude', dir: '/a', title: '제목', archivedAt: 1 }
   expect(isArchived(ok)).toBe(true)
-  for (const bad of [null, {}, { ...ok, sessionId: 1 }, { ...ok, archivedAt: '1' }, { ...ok, dir: undefined }]) expect(isArchived(bad)).toBe(false)
+  for (const bad of [null, {}, { ...ok, sessionId: 1 }, { ...ok, archivedAt: '1' },
+    { ...ok, dir: undefined }, { ...ok, sessionId:'  ' }, { ...ok, agent:'' }, { ...ok, dir:'' },
+    ...[-1,0.5,NaN,Infinity,Number.MAX_SAFE_INTEGER].map(archivedAt => ({...ok,archivedAt}))]) expect(isArchived(bad)).toBe(false)
 })

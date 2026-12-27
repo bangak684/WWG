@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import signing from '../sign-local.cjs'
-import { describe, loadPair, project, requireNew, save, sha256, zipName } from './files.mjs'
+import { describe, loadPair, project, releaseRevision, requireNew, save, sha256, zipName } from './files.mjs'
+import { checkAsar, checkManifests, safePath } from './payload.mjs'
 
 function read(command, ...args) {
   return execFileSync(command, args, { encoding: 'utf8', stdio: 'pipe', maxBuffer: 8 * 1024 * 1024 }).trim()
@@ -14,20 +15,31 @@ function ditto(...args) {
   execFileSync('/usr/bin/ditto', args, { env: { DITTOABORT: '1' }, stdio: 'inherit' })
 }
 
-function safePath(name) {
-  return name && !isAbsolute(name) && !/[\\:\x00-\x1f]/.test(name) && !name.split('/').includes('..')
-}
-
 export function checkArchive(names, listing) {
-  for (const name of names.split('\n')) {
-    if (!name.startsWith('WWG.app/') || !safePath(name)) throw Error('잘못된 ZIP 경로입니다. ' + name)
+  const paths = names.split('\n'), rows = listing.split('\n')
+  if (paths.length !== rows.length) throw Error('ZIP 경로와 권한 목록의 개수가 다릅니다.')
+  const entries = new Map()
+  for (const [index, name] of paths.entries()) {
+    const path = name.replace(/\/$/, '')
+    if (!name.startsWith('WWG.app/') || !safePath(path)) throw Error('잘못된 ZIP 경로입니다. ' + name)
+    const row = rows[index], type = row[0]
+    const [entry, link, extra] = row.split(' -> ')
+    if (!entry.endsWith(' ' + name) || (type === 'd') !== name.endsWith('/') ||
+        !/^[-dl][r-][w-][x-][r-][w-][x-][r-][w-][x-]\s/.test(row) || extra !== undefined) {
+      throw Error('ZIP의 파일 형식 또는 권한을 확인할 수 없습니다. ' + name)
+    }
+    if (type === 'l' ? !safePath(link) : link !== undefined || row[5] === 'w' || row[8] === 'w') {
+      throw Error('ZIP에 허용되지 않은 링크 또는 쓰기 권한이 있습니다. ' + name)
+    }
+    const key = path.normalize('NFC').toLowerCase()
+    if (entries.has(key)) throw Error('ZIP에 중복된 경로가 있습니다. ' + name)
+    entries.set(key, type)
   }
-  for (const row of listing.split('\n')) {
-    if (row.startsWith('l')) {
-      const parts = row.split(' -> ')
-      if (parts.length !== 2 || !safePath(parts[1])) throw Error('ZIP에 안전하지 않은 링크가 있습니다.')
-    } else if (!/^[-d]/.test(row) || row[5] === 'w' || row[8] === 'w') {
-      throw Error('ZIP에 허용되지 않은 파일 또는 쓰기 권한이 있습니다. ' + row)
+  // 링크나 파일보다 먼저 기록된 하위 항목도 압축 해제 전에 검사한다.
+  for (const path of entries.keys()) {
+    for (let end = path.indexOf('/'); end !== -1; end = path.indexOf('/', end + 1)) {
+      const type = entries.get(path.slice(0, end))
+      if (type && type !== 'd') throw Error('ZIP의 상위 경로가 폴더가 아닙니다. ' + path)
     }
   }
 }
@@ -77,15 +89,19 @@ export function inspectBundle(app, version, pin) {
   const info = JSON.parse(read('/usr/bin/plutil', '-convert', 'json', '-o', '-', join(app, 'Contents/Info.plist')))
   checkIdentity(info, version, read('/usr/bin/lipo', '-archs', join(app, 'Contents/MacOS/WWG')))
   signing.verifySignature(app, pin)
+  const commit = checkAsar(join(app, 'Contents/Resources/app.asar'), version, info.ElectronAsarIntegrity?.['Resources/app.asar'])
   const requirement = read('/usr/bin/codesign', '-d', '-r-', app)
   if (!requirement.startsWith('designated => ')) throw Error('유효한 앱 서명 요구사항이 없습니다.')
   const entitlements = new Map()
   for (const [name, entry] of tree) {
+    if (entry.sha256 && name.startsWith('Contents/Resources/app.asar.unpacked/') && /\.(node|dylib)$/.test(name)) {
+      read('/usr/bin/codesign', '--verify', '--strict', join(app, name))
+    }
     if (entry.directory && (name === '.' || /\.(app|xpc|appex)$/.test(name))) {
       entitlements.set(name, read('/usr/bin/codesign', '-d', '--entitlements', '-', '--xml', join(app, name)))
     }
   }
-  return { app, tree, requirement, entitlements }
+  return { app, tree, requirement, entitlements, commit }
 }
 
 export function checkCompatibility(before, after) {
@@ -114,9 +130,14 @@ export function loadBundle(work, version, pin) {
 
 export function buildZip(work, version, pin) {
   const name = zipName(version)
+  const json = file => JSON.parse(readFileSync(join(project, file), 'utf8'))
+  checkManifests(json('package.json'), json('package-lock.json'), version)
   requireNew(name)
   const output = join(work, 'build')
-  execFileSync('npm', ['run', 'package', '--', '--config.directories.output=' + output, '--config.buildVersion=' + version],
+  const commit = releaseRevision()
+  if (!commit) console.warn('공개용 커밋을 확인할 수 없어 로컬 설치용 ZIP만 만듭니다.')
+  const metadata = commit ? ['--config.extraMetadata.wwgReleaseCommit=' + commit] : []
+  execFileSync('npm', ['run', 'package', '--', '--config.directories.output=' + output, '--config.buildVersion=' + version, ...metadata],
     { cwd: project, stdio: 'inherit' })
   const built = inspectBundle(join(output, 'mac-arm64/WWG.app'), version, pin)
   const path = join(work, name)
@@ -126,6 +147,7 @@ export function buildZip(work, version, pin) {
   const zip = describe(path)
   const packed = unpack(work, zip, version, pin)
   compareTree(built.tree, packed.tree)
+  if (packed.commit !== commit || (commit && releaseRevision() !== commit)) throw Error('빌드 도중 소스 또는 앱의 커밋이 달라졌습니다.')
   save(zip)
   return zip
 }
